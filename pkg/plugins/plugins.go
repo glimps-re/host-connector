@@ -148,7 +148,8 @@ var (
 	ErrExtractorUnavailable = errors.New("the extractor is unavailable")
 	// ErrArchiveAnomaly is returned, wrapped, when the extractor recognized an
 	// archive and found it damaged or inconsistent (data error, listing that does
-	// not match what was extracted, data after the end, twin members). It is never
+	// not match what was extracted, data after the end (except the free space of a
+	// disk image after its file system), twin members). It is never
 	// returned for a timeout, a killed extractor, a cancelled context, an I/O
 	// error of the host or an unavailable extractor.
 	ErrArchiveAnomaly = errors.New("the archive is damaged or inconsistent")

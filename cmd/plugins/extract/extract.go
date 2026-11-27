@@ -274,6 +274,9 @@ func (sze *sevenZipExtract) list(ctx context.Context, archivePath string, passwo
 			return fmt.Errorf("%w: header or footer not found", errBadListing)
 		}
 		sink.finish()
+		if sink.toleratedTail > 0 && len(sink.anomalies) == 0 {
+			sze.logger.Debug("free space after the file system of a disk image ignored", slog.Uint64("bytes", sink.toleratedTail))
+		}
 		return nil
 	}
 	entries := 0
@@ -362,6 +365,15 @@ func nonZero(value []byte) bool {
 	return err != nil || n > 0
 }
 
+// attachedTail tells whether a Tail Size of the given value is data attached to
+// the archive: a value that is not zero, unless it is the free space of a disk
+// image after its file system (see archiveLevels). A value sizeValue does not
+// read is attached data.
+func attachedTail(value []byte, levels *archiveLevels) bool {
+	n, ok := sizeValue(string(bytes.TrimSpace(value)))
+	return !ok || (n > 0 && !levels.tailTolerated())
+}
+
 const technicalSeparator = "----------"
 
 // encryptionInfo reads the technical listing of the archive, by block. What is
@@ -372,6 +384,7 @@ const technicalSeparator = "----------"
 // the number the listing announced, when that is known.
 func (sze *sevenZipExtract) encryptionInfo(ctx context.Context, archivePath string, entries int) (info encryptionInfo, err error) {
 	var archiveType string
+	var levels archiveLevels
 	var records, separators, plain int
 	inBlock, sawEncrypted, sawAES := false, false, false
 	_, runErr := sze.runStream(ctx, "", []string{"-spd", "-slt", "--", "l", archivePath}, func(r io.Reader) error {
@@ -382,18 +395,19 @@ func (sze *sevenZipExtract) encryptionInfo(ctx context.Context, archivePath stri
 			line := sc.Bytes()
 			switch {
 			case separators == 0:
+				levels.note(string(line))
 				switch {
 				case string(line) == technicalSeparator:
 					separators++
-				case archiveType == "" && bytes.HasPrefix(line, []byte("Type = ")):
-					archiveType = string(bytes.TrimPrefix(line, []byte("Type = ")))
-				case bytes.HasPrefix(line, []byte("Tail Size = ")):
-					info.attached = info.attached || nonZero(bytes.TrimPrefix(line, []byte("Tail Size = ")))
+				case archiveType == "" && bytes.HasPrefix(line, []byte(szTypePrefix)):
+					archiveType = string(bytes.TrimPrefix(line, []byte(szTypePrefix)))
+				case bytes.HasPrefix(line, []byte(szTailSizePrefix)):
+					info.attached = info.attached || attachedTail(bytes.TrimPrefix(line, []byte(szTailSizePrefix)), &levels)
 				case bytes.HasPrefix(line, []byte("Offset = ")):
 					info.attached = info.attached || nonZero(bytes.TrimPrefix(line, []byte("Offset = ")))
 				case bytes.HasPrefix(line, []byte("Embedded Stub Size = ")):
 					info.attached = info.attached || nonZero(bytes.TrimPrefix(line, []byte("Embedded Stub Size = ")))
-				case bytes.HasPrefix(line, []byte("Warning: The archive is open with offset")):
+				case bytes.HasPrefix(line, []byte(szOffsetWarning)):
 					info.attached = true
 				}
 			case string(line) == technicalSeparator:

@@ -12,6 +12,7 @@ import (
 	"math"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -35,6 +36,14 @@ const (
 	szErrorsPrefix    = "ERRORS:"
 	szErrorsCount     = "Errors: "
 	szOpenErrorPrefix = "Open ERROR:"
+	szTailWarning     = "There are data after the end of archive"
+	// szWarningPrefix is the warning message of a level, szOpenWarningPrefix a type
+	// 7z tried and gave up, and szOffsetWarning an archive found after other data:
+	// none is in a WARNINGS: block.
+	szWarningPrefix      = "WARNING = "
+	szOpenWarningPrefix  = "Open WARNING:"
+	szOffsetWarning      = "Warning: The archive is open with offset"
+	szPhysicalSizePrefix = "Physical Size = "
 
 	truncationMarker = "..."
 	buffSize         = 64 * 1024
@@ -81,6 +90,29 @@ type listSink struct {
 	complete    bool
 	summary     int
 	hasSum      bool
+
+	// levels follows the nested levels of the header, before the first table.
+	levels archiveLevels
+	// warnings is the last WARNINGS: block of the header, held until its level
+	// says whether it only reports a tolerated tail.
+	warnings warningBlock
+	// ignoredWarnings counts the blocks so ignored; countIgnored says that the
+	// "Warnings: N" line matching them was read.
+	ignoredWarnings int
+	countIgnored    bool
+	// toleratedTail is the size of the last tolerated tail, logged at Debug: only
+	// the last one is logged when several levels have one.
+	toleratedTail uint64
+}
+
+// warningBlock is a WARNINGS: block of the header. It is ignored only when its
+// one line says there are data after the end of the archive and the tail of its
+// level is tolerated; otherwise it is an anomaly once its level ends.
+type warningBlock struct {
+	pending bool
+	// read counts the lines read after "WARNINGS:", up to 2.
+	read     int
+	onlyTail bool
 }
 
 type tableState struct {
@@ -220,6 +252,7 @@ func (s *listSink) scan(r io.Reader) error {
 	if err := sc.Err(); err != nil {
 		return fmt.Errorf("%w: %w", errBadListing, err)
 	}
+	s.flushWarnings()
 	s.complete = state == afterTable
 	return nil
 }
@@ -240,26 +273,97 @@ func (s *listSink) startTable() {
 	if s.tables > 1 {
 		s.anomalies = noteAnomaly(s.anomalies, "the listing holds several member tables")
 	}
+	s.flushWarnings()
 	s.table = tableState{imageType: imageFormat(s.archiveType)}
 	s.hasSum = false
 }
 
 // noteMeta records what 7z says outside the member table: data after the end
-// of the archive and warnings.
+// of the archive and warnings. The free space of a disk image after its file
+// system is not an anomaly (see archiveLevels), nor the warning that says only
+// that.
 func (s *listSink) noteMeta(line string) {
+	if s.tables == 0 && s.noteHeader(line) {
+		return
+	}
 	switch {
 	case strings.HasPrefix(line, szTypePrefix) && !s.typeSeen && s.tables == 0:
 		s.archiveType, s.typeSeen = strings.TrimPrefix(line, szTypePrefix), true
 	case strings.HasPrefix(line, szTailSizePrefix):
-		if v := strings.TrimSpace(strings.TrimPrefix(line, szTailSizePrefix)); v != "0" {
-			s.tail = true
-			s.anomalies = noteAnomaly(s.anomalies, "data after the end of the archive ("+v+" bytes)")
-		}
-	case strings.HasPrefix(line, szWarningsPrefix), strings.HasPrefix(line, szWarningsCount):
+		s.noteTail(strings.TrimSpace(strings.TrimPrefix(line, szTailSizePrefix)))
+	case strings.HasPrefix(line, szWarningsPrefix) && s.tables == 0:
+		s.flushWarnings()
+		s.warnings = warningBlock{pending: true}
+	case strings.HasPrefix(line, szWarningsCount) && s.tables > 0 && !s.countIgnored &&
+		s.ignoredWarnings > 0 && line == szWarningsCount+strconv.Itoa(s.ignoredWarnings):
+		s.countIgnored = true
+	case strings.HasPrefix(line, szWarningsPrefix), strings.HasPrefix(line, szWarningsCount),
+		strings.HasPrefix(line, szWarningPrefix), strings.HasPrefix(line, szOpenWarningPrefix),
+		strings.HasPrefix(line, szOffsetWarning):
 		s.anomalies = noteAnomaly(s.anomalies, "7z reported warnings")
 	case strings.HasPrefix(line, szErrorsPrefix), strings.HasPrefix(line, szErrorsCount), strings.HasPrefix(line, szOpenErrorPrefix):
 		s.anomalies = noteAnomaly(s.anomalies, "7z reported errors")
 		s.dataFailure = true
+	}
+}
+
+// noteHeader feeds a line of the header to the WARNINGS: block being read and to
+// the levels, and tells whether the line was the block's own. A level that opens
+// ends the pending block.
+func (s *listSink) noteHeader(line string) bool {
+	if s.readWarningBlock(line) {
+		return true
+	}
+	if s.levels.note(line) {
+		s.flushWarnings()
+	}
+	return false
+}
+
+// readWarningBlock reads the two lines that follow "WARNINGS:", and tells whether
+// the line is the block's own. The block says only the tail when its line is
+// szTailWarning and the next one the Physical Size that 7-Zip 25.01 prints after
+// it: any other line there, a property included, is one more warning.
+func (s *listSink) readWarningBlock(line string) bool {
+	w := &s.warnings
+	if !w.pending || w.read >= 2 {
+		return false
+	}
+	w.read++
+	if w.read == 1 && line == szTailWarning {
+		w.onlyTail = true
+		return true
+	}
+	if w.read == 1 || !strings.HasPrefix(line, szPhysicalSizePrefix) {
+		w.onlyTail = false
+	}
+	w.read = 2
+	return false
+}
+
+// noteTail records a Tail Size line of value v. A value sizeValue does not read
+// is data after the end of the archive.
+func (s *listSink) noteTail(v string) {
+	if v == "0" {
+		return
+	}
+	if n, ok := sizeValue(v); ok && n > 0 && s.tables == 0 && s.levels.tailTolerated() {
+		s.toleratedTail = n
+		if s.warnings.onlyTail {
+			s.warnings = warningBlock{}
+			s.ignoredWarnings++
+		}
+		return
+	}
+	s.tail = true
+	s.anomalies = noteAnomaly(s.anomalies, "data after the end of the archive ("+v+" bytes)")
+}
+
+// flushWarnings makes the pending WARNINGS: block an anomaly.
+func (s *listSink) flushWarnings() {
+	if s.warnings.pending {
+		s.warnings = warningBlock{}
+		s.anomalies = noteAnomaly(s.anomalies, "7z reported warnings")
 	}
 }
 

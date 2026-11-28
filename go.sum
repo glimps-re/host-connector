@@ -37,8 +37,8 @@ github.com/glimps-re/connector-integration v0.9.2-0.20261123133504-e74871f47cc1 
 github.com/glimps-re/connector-integration v0.9.2-0.20261123133504-e74871f47cc1/go.mod h1:RIP+bF67sDewM4sOBuEFkJHO20e0JqyQ25w9CStlyK8=
 github.com/glimps-re/go-gdetect v1.6.6 h1:hX4ZfPNY+k5SaiD6IOeR0KGrbShmiQffGem5UElffFs=
 github.com/glimps-re/go-gdetect v1.6.6/go.mod h1:Na5E0hT+XjRucZ8FSXQ+X9Ji3Y+YlpTnRjggwpGohYI=
-github.com/glimps-re/htmltopdf v0.1.0 h1:TjqVBuUHRFOBKn0LblAfBXlTkNFNZfbVjTNXZU8ZlHI=
-github.com/glimps-re/htmltopdf v0.1.0/go.mod h1:Xtpdu3WBgV8tMG+kyvTABRig229ZmPJaoeOZvvNuoWM=
+github.com/glimps-re/htmltopdf v0.2.0 h1:Gohn0scBplUbcQHgGufaq7kjnP1JaDN9WTc1vI/nj8A=
+github.com/glimps-re/htmltopdf v0.2.0/go.mod h1:Xtpdu3WBgV8tMG+kyvTABRig229ZmPJaoeOZvvNuoWM=
 github.com/glimps-re/rfsnotify v0.2.0 h1:rNV5I93/tyolfMJWS4QJSNE3+pYaBjaJ9Wlp0b5tH1M=
 github.com/glimps-re/rfsnotify v0.2.0/go.mod h1:8dYZsjCNqfgUPnWbbnEEIg8Ub1ARxNEd4EmpIB4j/wQ=
 github.com/go-playground/assert/v2 v2.2.0 h1:JvknZsQTYeFEAhQwI4qEt9cyV5ONwRHC+lYKSsYSR8s=

@@ -50,58 +50,68 @@
         --muted: #6B7280;
         --line: #E5E7EB;
         --soft: #F7F7F8;
+        --band: #1F2937;
+        --red-dark: var(--red-dark);
+        --pale-red: var(--pale-red);
+        --pale-amber: var(--pale-amber);
     }
     * { box-sizing: border-box; }
     body { margin: 0; font-family: 'Segoe UI', Arial, sans-serif; font-size: 13px; line-height: 1.45; color: var(--ink); }
-    .logo { background: linear-gradient(90deg, #E52521, #FAC003); border-radius: 50%; }
-    .logo svg { display: block; }
-
-    .top { display: flex; align-items: center; }
-    .top .logo { width: 34px; height: 34px; }
-    .top .who { margin-left: 10px; font-size: 15px; font-weight: bold; letter-spacing: 0.12em; }
-    .top .who span { font-weight: normal; letter-spacing: 0.02em; color: var(--muted); }
-    .top .when { margin-left: auto; text-align: right; font-size: 11px; color: var(--muted); }
+    .band { display: flex; align-items: center; padding: 14px 18px; border-radius: 10px 10px 0 0; color: #fff; background: var(--band); }
+    .band img { display: block; width: 42px; height: 42px; }
+    .brand { margin-left: 12px; }
+    .brand .name { margin: 0; font-size: 21px; font-weight: bold; line-height: 1.1; letter-spacing: 0.06em; }
+    .brand .name span { font-weight: normal; letter-spacing: 0.01em; }
+    .brand .sub { margin: 3px 0 0; font-size: 11.5px; color: #D1D5DB; }
+    .hmeta { min-width: 0; overflow-wrap: anywhere; margin-left: auto; text-align: right; font-size: 10.5px; line-height: 1.5; color: #D1D5DB; }
+    .hmeta p { margin: 0; }
+    .hmeta b { color: #fff; }
+    .rule { height: 4px; border-radius: 0 0 4px 4px; background: linear-gradient(90deg, var(--red), #FAC003); }
 
     .verdict {
-        margin-top: 14px;
+        margin-top: 18px;
         padding: 22px 26px;
         border-radius: 10px;
         color: #fff;
-        background: linear-gradient(90deg, #B91C1C, #E52521);
+        background: linear-gradient(90deg, var(--red-text), var(--red));
         break-inside: avoid;
     }
     .verdict.ok { background: linear-gradient(90deg, #15803D, #22C55E); }
-    .verdict.warn { background: linear-gradient(90deg, #B8470A, #EA5B0C); }
+    .verdict.warn { background: linear-gradient(90deg, var(--orange-text), var(--orange)); }
     .verdict .kicker { margin: 0; font-size: 11px; font-weight: bold; letter-spacing: 0.18em; text-transform: uppercase; }
     .verdict h1 { margin: 4px 0 6px; font-size: 26px; line-height: 1.15; }
-    .verdict p { margin: 0; font-size: 13px; }
+    .verdict p { margin: 0; }
     .verdict p + p { margin-top: 4px; }
-    .scan { margin: 8px 0 0; font-size: 11px; color: var(--muted); }
 
     .tiles { display: flex; margin-top: 14px; }
     .tile { flex: 1; margin-left: 10px; padding: 14px 12px 12px; border: 1px solid var(--line); border-top: 5px solid var(--line); border-radius: 8px; text-align: center; }
     .tile:first-child { margin-left: 0; }
-    .tile .n { margin: 0; font-size: 38px; font-weight: bold; line-height: 1.05; }
-    .tile .l { margin: 4px 0 0; font-size: 12px; font-weight: bold; color: var(--muted); }
-    .tile.bad { border-top-color: var(--red); background: #FDF2F2; }
+    .tile .n { margin: 0; font-size: 36px; font-weight: bold; line-height: 1.05; }
+    .tile .l { margin: 3px 0 0; font-size: 12px; font-weight: bold; color: var(--muted); }
+    .tile.bad { border-top-color: var(--red); background: var(--pale-red); }
     .tile.bad .n { color: var(--red-text); }
-    .tile.mal { border-top-color: #7F1D1D; background: #FDF2F2; }
-    .tile.mal .n { color: #7F1D1D; }
-    .tile.warn { border-top-color: var(--amber); background: #FFF8EC; }
+    .tile.mal { border-top-color: var(--red-dark); background: var(--pale-red); }
+    .tile.mal .n { color: var(--red-dark); }
+    .tile.warn { border-top-color: var(--amber); background: var(--pale-amber); }
     .tile.warn .n { color: var(--amber-text); }
     .tile.err { border-top-color: var(--muted); }
     .tile.err .n { color: var(--ink); }
+    .tile.zero { border-top-color: var(--line); background: #fff; }
+    .tile.zero .n { color: #9CA3AF; }
 
-    .facts { display: flex; margin-top: 12px; padding: 10px 6px; background: var(--soft); border-radius: 8px; }
-    .fact { flex: 1; padding: 0 8px; }
-    .fact .k { margin: 0; font-size: 10px; font-weight: bold; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
-    .fact .v { margin: 2px 0 0; font-size: 13px; font-weight: bold; }
+    .facts { display: flex; margin-top: 10px; padding: 10px 6px; background: var(--soft); border-radius: 8px; }
+    .fact { flex: 1; padding: 0 10px; border-left: 1px solid var(--line); }
+    .fact:first-child { border-left: 0; }
+    .fact.wide { flex: 1.45; }
+    .fact .k { margin: 0; font-size: 10px; font-weight: bold; color: var(--muted); }
+    .fact .v { margin: 1px 0 0; font-size: 14px; font-weight: bold; }
+    .facts-note { margin: 5px 0 0; text-align: right; font-size: 10px; color: var(--muted); }
 
-    .note { margin: 12px 0 0; padding: 10px 14px; border-left: 5px solid var(--amber); background: #FFF8EC; border-radius: 0 6px 6px 0; break-inside: avoid; }
+    .note { margin: 14px 0 0; padding: 10px 14px; border-left: 5px solid var(--amber); background: var(--pale-amber); border-radius: 0 6px 6px 0; break-inside: avoid; }
 
-    section { margin-top: 24px; }
-    h2 { margin: 0 0 10px; padding-bottom: 5px; border-bottom: 3px solid var(--orange); font-size: 17px; color: var(--ink); break-after: avoid; }
-    h2 .count { margin-left: 8px; padding: 2px 9px; border-radius: 999px; font-size: 11px; color: #fff; background: var(--orange); vertical-align: middle; }
+    section { margin-top: 26px; }
+    h2 { margin: 0 0 10px; padding-bottom: 6px; border-bottom: 2px solid var(--orange); font-size: 17px; color: var(--ink); break-after: avoid; }
+    h2 .count { display: inline-block; margin-left: 8px; padding: 1px 8px; border-radius: 10px; font-size: 11px; line-height: 1.5; color: #fff; background: var(--orange); vertical-align: 2px; }
     h2.bad .count { background: var(--red); }
     h2.warn .count { background: var(--amber-text); }
     h2.err .count { background: var(--muted); }
@@ -112,15 +122,15 @@
     thead th { padding: 6px 8px; text-align: left; font-size: 10px; font-weight: bold; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); border-bottom: 2px solid var(--ink); }
     td { padding: 7px 8px; vertical-align: top; border-bottom: 1px solid var(--line); overflow-wrap: break-word; }
     tbody tr { break-inside: avoid; }
-    .fname { font-weight: bold; overflow-wrap: break-word; }
+    .fname { font-weight: bold; }
     .sz { margin-top: 2px; color: var(--muted); }
     code { font-family: 'DejaVu Sans Mono', monospace; font-size: 8.5px; color: var(--muted); word-break: break-all; }
     .tree { color: var(--orange); }
     .pill { display: inline-block; margin: 0 2px 3px 0; padding: 2px 8px; border-radius: 999px; font-size: 10.5px; font-weight: bold; color: var(--red-text); background: #FDE8E8; overflow-wrap: break-word; }
     .muted { color: var(--muted); }
-    a { color: var(--orange-text); font-weight: bold; }
+    a { color: var(--orange-text); font-weight: bold; text-decoration: none; }
 
-    .archive { margin-top: 14px; padding: 12px 14px; border: 1px solid var(--line); border-left: 5px solid var(--red); border-radius: 8px; }
+    .archive { margin-top: 14px; padding: 12px 14px 6px; border: 1px solid var(--line); border-left: 5px solid var(--red); border-radius: 8px; }
     .archive .meta { margin: 0 0 8px; font-size: 11.5px; color: var(--muted); overflow-wrap: break-word; }
     .archive .meta b { color: var(--ink); }
     .more { margin: 8px 0 0; font-style: italic; color: var(--muted); }
@@ -128,13 +138,18 @@
 </head>
 <body>
 
-<div class="top">
-    <div class="logo"><svg width="34" height="34" viewBox="0 0 57.26 57.26"><path fill="#ffffff" d="m37.05,30.58h-9.58l5.16,5.14c.41.35.65.87.65,1.42v6.79c0,.52.21,1.01.59,1.37l5.04,4.7v-17.55c0-1.03-.84-1.87-1.87-1.87Z"/><path fill="#ffffff" d="m21.7,29.15c0-3.96,3.21-7.18,7.18-7.18,1.66,0,3.19.56,4.4,1.51l4.13-4.13c-2.27-2.01-5.26-3.23-8.53-3.23-7.11,0-12.88,5.77-12.88,12.88,0,6.64,5.02,12.1,11.47,12.8v-5.61c-3.29-.65-5.77-3.56-5.77-7.04Z"/><path fill="#ffffff" d="m16.76,21.49c.12.04.25,0,.34-.1.1-.12.09-.29,0-.41l.76-.97s.03-.01.05-.03c0-.01.01-.03.02-.04l1.54-1.44c.05.02.11,0,.15-.04.03-.04.03-.08.02-.13l1.35-1.31c.08.05.19.03.25-.04.04-.05.05-.1.04-.16l2.56-1.19s.02.02.03.03c.07.06.18.05.23-.02.03-.03.04-.08.04-.12l3.27-.9s0,.01.01.01c.06.05.15.04.2-.02,0,0,0-.01,0-.02l3.04.26s.02.04.04.06c.07.06.18.05.24-.02.05-.07.05-.16,0-.22l.27-.62,2.11-3.15c.1.05.22.04.29-.05.07-.09.06-.22,0-.3l.68-.71c.05.02.12.01.16-.04.05-.06.04-.14-.02-.19s-.14-.04-.19.02c0,0,0,0,0,0l-2.39-.59c0-.07-.02-.13-.08-.18-.09-.08-.23-.06-.31.03-.03.04-.04.09-.05.13l-2.1.12s-.02-.06-.05-.08c-.06-.05-.15-.04-.2.02-.02.03-.03.06-.03.09l-1.63.22-2.99.37s-.03-.08-.06-.11c-.09-.07-.21-.06-.28.03-.05.06-.05.13-.03.19l-3.56,1.69-2.95,2.29s0,0-.01-.01c-.09-.07-.21-.06-.28.03-.06.07-.06.18,0,.25l-1.09,1.17c-.07,0-.15.02-.2.08-.04.05-.06.12-.05.19l-1.25,1.34c-.06-.04-.15-.03-.2.03-.05.06-.04.16.02.21,0,0,.01,0,.02,0l-.25.65s-.04.02-.06.04c-.03.04-.03.08-.02.12l-.57,1c-.08-.03-.16,0-.22.06-.07.08-.05.2.03.27,0,0,.02,0,.03.01l-.42,1.09-.83,2.04c-.09-.03-.2,0-.26.08-.09.11-.07.27.04.36.05.04.11.05.16.05l.12.81-.18,1.71c-.06,0-.11.02-.15.07-.07.09-.06.21.03.28.09.07.21.06.28-.03.01-.02.02-.04.03-.06l1.42.06s0,0,0,0c0,0,0,0,0,0,0,0,0,0,0,0h0s1.25-.07,1.25-.07c0,0,0,0,0,0,.03.03.08.02.11-.01.02-.03.02-.07,0-.1l1.73-4.14Zm-2.37-3.56l.95-1.22.64-.34s.05,0,.07-.01l.49.03.81,1.31-1.29.31s-.02-.02-.03-.03c-.06-.05-.16-.04-.21.02-.02.03-.03.07-.03.1l-.97.43-.43-.54s.01-.04,0-.06Zm8.78-6.29s0,.01,0,.02l-.64,1.16c-.05-.02-.11-.01-.16.02l-1.02-1.24s.02-.03.02-.05l1.79.1Zm4.22-2.16l.56,1.01-2.6-.09c0-.05-.03-.1-.07-.13-.09-.07-.21-.06-.28.03-.01.02-.02.04-.03.05l-.56-.45s0-.04.01-.06l2.97-.37Zm5.81,1.26l-1.59.51s-.03-.05-.05-.07c-.02-.02-.05-.03-.08-.04l.04-.48,1.68.06s0,.01,0,.02Zm-6.77,4.03l-1.71-.32s0-.03-.01-.05l.82-.47c.06.05.15.04.2-.02,0,0,0,0,0,0l1.64.61s0,0,0,0l-.94.26Zm-2.36.63c-.05-.04-.12-.05-.18-.02l-.22-.16,2.02-.25-1.6.44s0-.01-.01-.01Zm-1.68-.14s-.02-.02-.03-.03c-.06-.05-.14-.04-.19.02,0,.01-.01.02-.02.03l-.5.02.07-.2s.07-.02.1-.06c.05-.07.04-.16-.02-.22-.04-.04-.1-.04-.15-.02l-.45-.48.44-.43,1.72,1.24-.98.12Zm-8.2,5.3l1.94,1.2-1.41.32s0-.01-.01-.01c-.01,0-.02-.01-.04-.02l-.5-1.47s0,0,.01-.01Zm.54,1.66s.03-.06.02-.09l1.3-.3-1.59,1.47.24-1.06s.02-.01.02-.02Zm1.48-.52s-.03,0-.04.01l-1.95-1.2s.01-.05,0-.08l1.47-.61.92,1.15s0,0,0,0c-.09.11-.09.26-.02.37l-.38.35Zm-.14-2.03l.49.09.21,1.12s-.04.01-.06.03l-.9-1.13.26-.11Zm-.3.06l-.1-.13.29.05-.19.08Zm.67-1.1s.03-.07.01-.1l.88-.72.08-.02.56.91s-.03.08-.03.12l-1.39.58-.14-.75s.02-.01.03-.02Zm-.12-2.93s.02-.03.03-.05l2.16-.1-.12.8-1.78-.09-.33-.54s.03-.02.04-.03Zm2.46-1.28l.7.98-.84.04.15-1.02Zm.77,1.09l.11.16-.67.65c-.06-.03-.13-.02-.17.03,0,.01-.02.03-.02.04l-.31-.02.12-.82.94-.04Zm.13,0h.15s-.09.08-.09.08l-.06-.08Zm.23-2.64s.03-.05.04-.07l.88.1-.19.83-.76-.82s.03-.02.04-.03Zm1.02.04l1.35.16s.01.03.02.05l-.54.52-.47-.14s-.02-.05-.04-.07c-.05-.04-.12-.03-.15.02-.03.04-.03.1,0,.14l-.17.46-.2-.22.21-.91Zm3.4-2.92l.63.5s0,0,0,0l-.52.33-.13-.82s.01-.01.02-.02Zm4.9-.67s.04-.02.05-.04c0,0,0,0,0,0l1.57.67-.42.54s-.07,0-.1.02l-1.13-.44.04-.76Zm2.22,1.35l-.04.47c-.05,0-.11.03-.14.07-.04.05-.05.12-.04.18l-2.06.89,1.22-1.57s.08,0,.11-.04c0-.01.02-.02.02-.04l.93.03Zm-1.72,2.37c-.08-.04-.19-.03-.25.05,0,0,0,.02-.01.03l-1.31-.31.81-.34s.1.02.14-.02c.02-.02.03-.05.02-.08l2.11-.91-1.51,1.58Zm-7.34.16c.07.03.14.02.2-.02l1.66,1.21-2.36-.69.51-.49Zm4.38-1.75c.07.04.15.02.2-.03l1.92.96-.86.37-1.25-.91s-.01-.05-.04-.07c-.02-.02-.06-.03-.08-.02l-1.42-1.14s.03-.02.04-.03l1.41.7c-.01.07.01.14.07.17Zm3.53-.8l-1.21,1.56.08-1.61,1.13.04s0,0,0,.01Zm-1.32,1.58l-.93-1.67,1.01.03-.08,1.63Zm-2.29-.29s.03,0,.04-.01l1.09.8-1.38-.33.25-.45Zm-.11-.12s0,.05,0,.07l-.27.48-1.39-.33.22-1.36,1.43,1.15Zm-.31.65l-.67,1.22s-.02,0-.03,0l-.7-1.27.05-.28,1.36.32Zm-1.49-.2l-.1-.18.12.03-.02.15Zm-.03.18l-.22,1.34.07-1.62.15.28Zm-.13,1.86s-.04-.02-.05-.03l.27-1.67.64,1.16s-.03.06-.02.09l-.82.47s-.01-.02-.02-.02Zm1.08-.57l.68-1.23,1.42.34-2.1.89Zm4.44-3.15l-.98-.03.02-.34.96.37Zm-1.09-.04l-1.04-.03-.53-.95,1.59.61-.02.37Zm-.13,1.73l-1.92-.96c0-.06-.02-.11-.08-.14-.06-.04-.13-.03-.18.01l-1.41-.71,2.64.09.95,1.71Zm-3.94-1.7s.01.02.02.03c.01.01.03.01.04.02l-.23,1.39-.16-.04s-.01-.03-.03-.04c0,0-.01,0-.02-.01l-.16-1.01.54-.34Zm-.48,1.37s0,0,0,0c0,0,0,0,0,0l-1.14-.33s0-.01,0-.02l1-.63.16.96Zm-1.24-.22s.04-.01.06-.03c0,0,0,0,0,0l1.14.33s.01.06.04.08c0,0,.02.01.03.02l-.09,2.15s-.09.03-.12.06l-1.68-1.22c.03-.07.01-.14-.04-.2l.65-1.17Zm-2.3,2.38l.18-.47s.05,0,.08,0l.32.23-.43.41-.15-.17Zm.11.21l-.3.29.17-.44.13.14Zm.32-.7l.31.09-.08.08-.23-.17Zm-.5.51l-.22.58-.2.19.23-.98.19.21Zm-.32.83l-.17.44h-.05s.07-.29.07-.29l.15-.14Zm-1.52,1.47l.66-.63.28.39s0,0,0,0c-.02.03-.03.06-.03.09l-.9.15Zm-.26.1s0,0,0,0l-.39.32.05-.34.33.02Zm1.57-1.02l-.08.2.05-.2h.03Zm-.12-.11h-.13s.17-.16.17-.16l-.04.16Zm-.03.11l-.14.6-.29-.4.2-.19h.23Zm-1.87.99l-.07.46-.86.71-.77-1.25,1.69.09Zm-.18,2.2s-.01,0-.02-.01l.16-1.09,2.53-.61-2.66,1.73s0,0-.01-.01Zm-.13-.04l-.53-.87.68-.16-.15,1.03Zm-.53-.98l.77-.63-.07.46-.7.17Zm.44,1.23s.02.02.03.03c0,0,0,0,.01,0l-.21.94-1.2-.21-.04-.19,1.41-.59Zm-1.43.76l-.28-.05.25-.1.03.15Zm.29,1.23l-.21-1.1,1.12.2-.74.94c-.06-.03-.12-.04-.18-.04Zm1.29-1.93s.07-.02.09-.05c.02-.02.03-.05.03-.08l1.06-.31-1.36,1.27.18-.82Zm1.29-.65s-.02.04-.03.06l-1.02.3,2.37-1.54-1.17,1.14c-.05-.02-.11,0-.15.04Zm1.52-1.57s-.04.08-.04.12l-2.54.61.08-.54.45-.37c.06.03.12.02.17-.03.01-.02.02-.04.03-.06l.92-.15s.02.05.04.06c.06.05.16.04.21-.02.05-.06.04-.16-.02-.21,0,0,0,0-.01,0v-.04s.25-.63.25-.63l1.1-.05-.44,1.23c-.07-.01-.15,0-.19.07Zm-.43-1.36l.2-.53.47-.45.44.47s-.01,0-.02.01c-.05.07-.04.16.02.22.02.01.03.02.05.03l-.07.21-1.1.05Zm1.24-1.53l.11-.11,2.42.71c-.01.08.01.16.08.21.1.08.24.07.33-.03.01-.02.02-.03.03-.05l1.37.26-2.53.31-1.8-1.3Zm5.9.66s-.02-.05-.05-.07c-.06-.05-.15-.04-.2.02,0,0,0,.01,0,.02l-1.63-.61s0-.02,0-.02l2.25-.95.07.02,1.91,1.39-2.32.22h-.02Zm.71-1.54l1.1.26c0,.06.03.11.07.15.06.05.15.06.22.02l.62.85-.22.02-1.79-1.31Zm2.05,1.34l.23.32-.42-.3.18-.02Zm.33.35l-.26-.36.54-.05-.17.39s-.07,0-.11.02Zm.3-.47l-.6.06-.64-.89s.01,0,.02-.01c.04-.05.05-.11.04-.16l1.9-.64-.71,1.65Zm.72-1.77s-.02.04-.02.07l-1.9.64s0,0,0,0l1.52-1.59s.08.03.13.02l.31.86s-.01,0-.02.02Zm-.23-1.8l.03-.36.9.39-.93-.03Zm-.06,0l-.94-.03s0-.01,0-.02l.44-.56.53.23-.03.38Zm-.46-.66l.55-.7s.02,0,.03.01l-.08.9-.5-.22Zm.46-.76l-.57.72-1.58-.68,2.1-.12s.02.06.04.08Zm-2.37.12s.03.02.04.02l-.03.71-1.51-.58,1.47-.2s.02.04.04.05Zm-4.9.73s.01,0,.02,0l.14.86-.96.6.8-1.47Zm-2.96,1.62s.02,0,.03,0l.84,1.02-.94-.69.08-.33Zm1.06,1.29s0,0,0,.01l-1.32-.15.16-.7,1.16.84Zm-1.43-.15l-.91-.11s-.01-.03-.02-.05l.64-.94.46.33-.18.76Zm-1.01-.23c-.07-.03-.16-.02-.22.04l-.16-.15.9,-1.69-.3s0,0,0,0l1.07-.48.62.77Zm-1.73-.15s.01-.02.02-.04l1.81.32.16.2-1.46.61s-.02-.02-.03-.03c-.04-.03-.08-.04-.13-.03l-.43-.99s.03-.02.05-.04Zm.37,1.32s.02,0,.04,0l.49,1.46s0,0-.01,0c-.01.01-.02.03-.02.04l-1.52.35,1.03-1.87Zm.5,1.58s.01.03.02.04l-1.42,1.91-.79-.45.63-1.14,1.57-.36Zm.01.24l-.23,1.02-.92.84-.16-.09,1.32-1.77Zm-.49,2.14s-.07.02-.09.05l-.47-.27.77-.71-.21.93Zm-.75-.2l-.66.61.51-.69.15.08Zm.1.06l.52.3s.02.08.05.11l-.3.75-.08-.26s0,0,0,0c.04-.05.04-.13-.02-.18s-.13-.04-.18.02c-.02.02-.03.05-.03.08l-1.15.35s-.01-.02-.02-.02l.07-.1,1.12-1.03Zm.02.9s.04.02.06.02l.1.33-1.17-.05,1-.31Zm.66-.47s.03,0,.04-.01l.72.77-1.1.06.33-.82Zm.89.73l-.76-.82c.03-.06.02-.14-.04-.18,0,0,0,0-.01,0l.25-1.09,1.79-1.65s.05,0,.06-.03c.01-.01.01-.03.02-.04l.38-.35s.03.02.04.03l-1.72,4.13Zm6.23-8.9s-.02-.01-.03-.02l.44-1.25.54-.02s.02.03.03.04c.06.05.14.04.19-.02.01-.01.02-.03.02-.04l1.1-.13.31.22s-.01.04-.01.06l-2.57,1.2s-.01-.02-.02-.03Zm6.78-2.17l2.06-.19.57.42-2.63-.23Zm3.86-1.96s.04-.01.06-.03c.04-.04.03-.11-.01-.14-.02-.02-.04-.02-.07-.02l-.3-.85s.04-.03.06-.05c.04-.05.05-.1.04-.16l1.59-.51s.03.06.05.08l-1.94,2.88.51-1.19Zm1.71-2.05c-.1-.07-.23-.05-.31.04-.02.03-.04.06-.04.1l-.48-.02,1.48-.79-.64.67Zm.65-.76s0,.01,0,.02l-1.6.86-1.05-.45.08-.92c.06,0,.12-.03.16-.08,0,0,0-.02.01-.02l2.4.59Zm-10.12.23l-.83,1.53s-.05.01-.06.03c0,0,0,.02-.01.03l-1.79-.1s-.02-.07-.05-.1c-.07-.05-.16-.04-.22.02-.05.06-.04.15.01.21l-.07.3-.44-.32,3.44-1.64s.02.03.03.04Zm-6.81,4.2c.09.06.2.04.27-.04.05-.06.05-.13.03-.19l2.04-1.08s0,0,.01.01l-.9,1.32s-.03.01-.04.02c0,0,0,.01-.01.02l-2.33,1.19s-.04-.06-.06-.08c-.02-.02-.05-.03-.07-.04l1.06-1.14Zm-1.31,1.55l-.7.89-.51.27,1.15-1.24s.03.06.06.08Zm-1.28,1.42s.04-.07.03-.11l.39-.2-.79,1s-.01,0-.02,0l.24-.63c.05,0,.11,0,.14-.05Zm-.49.9s.07.03.11.02l.41.51-1.05.47s-.01-.02-.02-.03c0,0,0,0,0,0l.55-.97Zm-.63,1.31l.43.99s-.02.02-.03.03c0,.01-.01.02-.02.04l-.86-.02.39-1.03s.06,0,.09,0Zm-.52,1.14l.9.02s.02.05.04.06l-1.05,1.91-.58.13s-.04-.08-.07-.11c-.01,0-.03-.01-.04-.02l.81-2Zm-.86,2.46s.1-.04.13-.08c.04-.05.06-.12.05-.19l.53-.12-.61,1.11s0,0,0,0l-.1-.72Zm.11.84l.78.44-.86,1.15-.09.08.17-1.68Z"/></svg></div>
-    <div class="who">GLIMPS <span>Malware · Rapport de session</span></div>
-    <div class="when">Début : {{ .ScanStartTime }}<br>Durée de session : {{ .Duration }}</div>
+<div class="band">
+    <img src="data:image/png;base64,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" width="42" height="42" alt="GLIMPS">
+    <div class="brand"><p class="name">GLIMPS <span>Malware</span></p><p class="sub">Rapport de session d'analyse</p></div>
+    <div class="hmeta">
+        <p>Analyse <b>{{ .ScanID }}</b></p>
+        <p>Début : {{ .ScanStartTimeDisplay }}</p>
+        <p>Durée de session : {{ .Duration }}</p>
+    </div>
 </div>
+<div class="rule"></div>
 
-{{ $cls := " ok" }}
+{{ $cls := "ok" }}
 {{ $title := "Aucune menace détectée" }}
 {{ $detail := "Aucun comportement suspect ou malveillant n'a été détecté dans les fichiers soumis." }}
 {{ if gt .TotalMitigated 0 }}
@@ -142,33 +157,32 @@
 {{ $title = printf "%d fichier(s) bloqué(s)" .TotalMitigated }}
 {{ $detail = "Un ou plusieurs fichiers ont été bloqués par les moteurs d'analyse." }}
 {{ else if or (gt .TotalErrors 0) (gt .NbFileNotAnalyzed 0) }}
-{{ $cls = " warn" }}
+{{ $cls = "warn" }}
 {{ $title = "Analyse incomplète" }}
 {{ $detail = "Aucun fichier n'a été bloqué, mais des fichiers sont en erreur ou n'ont pas été analysés (voir les rubriques ci-dessous)." }}
 {{ end }}
-<div class="verdict{{ $cls }}" id="conclusion">
+<div class="verdict {{ $cls }}" id="conclusion">
     <p class="kicker">Conclusion</p>
     <h1>{{ $title }}</h1>
     <p>{{ $detail }}</p>
     <p>Seuls les fichiers analysés comme sains ont pu être déplacés par l'application sur le support de destination.</p>
 </div>
-<p class="scan">Analyse {{ .ScanID }}</p>
 
 <div class="tiles" id="analysis-details">
-    <div class="tile bad"><p class="n">{{ .TotalMitigated }}</p><p class="l">Bloqués</p></div>
-    <div class="tile mal"><p class="n">{{ .TotalMalware }}</p><p class="l">Fichiers malveillants</p></div>
-    <div class="tile warn"><p class="n">{{ .NbFileNotAnalyzed }}</p><p class="l">Non analysés</p></div>
-    <div class="tile err"><p class="n">{{ .TotalErrors }}</p><p class="l">Fichiers en erreur</p></div>
+    <div class="tile bad{{ if eq .TotalMitigated 0 }} zero{{ end }}"><p class="n">{{ .TotalMitigated }}</p><p class="l">Bloqués</p></div>
+    <div class="tile mal{{ if eq .TotalMalware 0 }} zero{{ end }}"><p class="n">{{ .TotalMalware }}</p><p class="l">Fichiers malveillants</p></div>
+    <div class="tile warn{{ if eq .NbFileNotAnalyzed 0 }} zero{{ end }}"><p class="n">{{ .NbFileNotAnalyzed }}</p><p class="l">Non analysés</p></div>
+    <div class="tile err{{ if eq .TotalErrors 0 }} zero{{ end }}"><p class="n">{{ .TotalErrors }}</p><p class="l">Fichiers en erreur</p></div>
 </div>
 
 <div class="facts">
     <div class="fact"><p class="k">Fichiers listés</p><p class="v">{{ .NbFileSubmitted }}</p></div>
     <div class="fact"><p class="k">Fichiers analysés</p><p class="v">{{ .NbFileAnalyzed }}</p></div>
-    <div class="fact"><p class="k">Taille totale (avant extraction)</p><p class="v">{{ .FileVolume }}</p></div>
+    <div class="fact wide"><p class="k">Taille totale (avant extraction)</p><p class="v">{{ .FileVolume }}</p></div>
     <div class="fact"><p class="k">Volume analysé</p><p class="v">{{ .AnalyzedVolume }}</p></div>
     <div class="fact"><p class="k">Volume filtré</p><p class="v">{{ .FilteredVolume }}</p></div>
 </div>
-<p class="scan">Non analysés : membres d'archives inclus.</p>
+<p class="facts-note">Non analysés : membres d'archives inclus.</p>
 
 {{ if gt .NbFileNotAnalyzed 0 }}
 <p class="note">Des fichiers non analysés (voir la rubrique « Fichiers non analysés ») ont pu être transmis sans analyse complète, selon la politique choisie (<code>unanalyzable_policy</code>) : leur contenu n'a pas été vérifié.</p>

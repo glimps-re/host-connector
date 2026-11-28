@@ -3,7 +3,7 @@
 ## Embedded fonts
 
 The report plugin embeds these fonts in its binary
-(`cmd/plugins/report/fonts/`, from htmltopdf v0.1.0 `testdata/fonts`). Their
+(`cmd/plugins/report/fonts/`, from htmltopdf v0.2.0 `testdata/fonts`). Their
 licence texts are kept next to them; the fonts' name tables carry their
 licence, as the SIL OFL allows, so no licence file is shipped with the binary.
 
@@ -11,6 +11,12 @@ licence, as the SIL OFL allows, so no licence file is shipped with the binary.
 |---|---|---|---|
 | Liberation Sans 2.x | `LiberationSans-Regular.ttf`, `-Bold`, `-Italic`, `-BoldItalic` | SIL Open Font License 1.1 | `cmd/plugins/report/fonts/LICENSE-Liberation.txt` |
 | DejaVu Sans | `DejaVuSans.ttf`, `DejaVuSans-Bold.ttf` | Bitstream Vera Fonts licence; DejaVu changes in the public domain | `cmd/plugins/report/fonts/LICENSE-DejaVu.txt` |
+
+## Embedded images
+
+The report template (`cmd/plugins/report/report.html.tmpl`) embeds the GLIMPS
+logo as a `data:` PNG. It is a first-party GLIMPS asset, not a third-party
+licence.
 
 ## Go dependencies
 
@@ -35,7 +41,7 @@ passes).
 | `github.com/gabriel-vasile/mimetype` | v1.4.13 | MIT |
 | `github.com/glimps-re/connector-integration` | v0.9.2-0.20261123133504-e74871f47cc1 | MIT |
 | `github.com/glimps-re/go-gdetect` | v1.6.6 | MIT |
-| `github.com/glimps-re/htmltopdf` | v0.1.0 | MIT |
+| `github.com/glimps-re/htmltopdf` | v0.2.0 | MIT |
 | `github.com/glimps-re/rfsnotify` | v0.2.0 | MIT |
 | `github.com/go-playground/locales` | v0.14.1 | MIT |
 | `github.com/go-playground/universal-translator` | v0.18.1 | MIT |

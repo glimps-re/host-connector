@@ -278,8 +278,11 @@ type ReportData struct {
 	MitigatedFiles    []FileReportData
 	MitigatedArchives []ArchiveReportData
 	ErrorFiles        []ErrorFileData
-	ScanStartTime     string
-	Duration          string
+	// ScanStartTime is the session start in RFC 3339, for machines.
+	ScanStartTime string
+	// ScanStartTimeDisplay is the session start for readers, with its UTC offset, or "–" when unset.
+	ScanStartTimeDisplay string
+	Duration             string
 }
 
 // GenerateReport generates a PDF report from scan results. The reports are read
@@ -304,15 +307,26 @@ func toUint(n int64) uint64 {
 	return uint64(n)
 }
 
+// startTimeLayout is the session start format shown in the PDF, with its UTC offset.
+const startTimeLayout = "02/01/2006 15:04:05 (UTC-07:00)"
+
+func displayStartTime(start time.Time) string {
+	if start.IsZero() {
+		return "–"
+	}
+	return start.Format(startTimeLayout)
+}
+
 // reportDataFrom converts scan results to ReportData for template rendering, in
 // a single pass over the reports. A report that fails to be read, or the end of ctx, ends it. Every
 // section stops at maxRows rows; the More fields are what the counters hold
 // beyond what is listed.
 func reportDataFrom(ctx context.Context, reportContext datamodel.ScanContext, reports iter.Seq2[datamodel.Report, error]) (reportData ReportData, err error) {
 	reportData = ReportData{
-		ScanID:        reportContext.ScanID,
-		ScanStartTime: reportContext.Start.Format(time.RFC3339),
-		Duration:      reportContext.End.Sub(reportContext.Start).Round(time.Second).String(),
+		ScanID:               reportContext.ScanID,
+		ScanStartTime:        reportContext.Start.Format(time.RFC3339),
+		ScanStartTimeDisplay: displayStartTime(reportContext.Start),
+		Duration:             reportContext.End.Sub(reportContext.Start).Round(time.Second).String(),
 	}
 	var totalSizeAnalyzed, totalSizeFile, totalSizeFiltered int64
 	var blockedFiles, blockedArchives int

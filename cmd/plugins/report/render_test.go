@@ -193,7 +193,7 @@ func TestPDF_everyTextOfTheReportIsThere(t *testing.T) {
 	text := joined(pdfPageTexts(t, buf.Bytes()))
 
 	want := make([]string, 0, 64)
-	want = append(want, data.ScanID, data.FileVolume, data.AnalyzedVolume, data.ScanStartTime, data.Duration)
+	want = append(want, data.ScanID, data.FileVolume, data.AnalyzedVolume, data.ScanStartTimeDisplay, data.Duration)
 	for _, n := range []int{data.NbFileSubmitted, data.NbFileAnalyzed, data.NbFileNotAnalyzed, data.TotalMitigated, data.TotalMalware, data.TotalErrors} {
 		want = append(want, strconv.Itoa(n))
 	}
@@ -279,6 +279,28 @@ func TestPDF_hostileDataIsPrintedAsText(t *testing.T) {
 		switch code := fmt.Sprint(rec.attrs["code"]); code {
 		case "unsupported-element", "blocked-link", "unsupported-at-rule":
 			t.Errorf("hostile data was interpreted as markup: warning %s (%v)", code, rec.attrs["detail"])
+		}
+	}
+}
+
+func TestPDF_aHostileLongScanIDIsPrintedAsText(t *testing.T) {
+	p, logs, _ := recordedPlugin(t, &Config{})
+	id := "<b>x</b>" + strings.Repeat("A", 300)
+	reportContext := scanContext()
+	reportContext.ScanID = id
+	data := mustReportData(t, reportContext, nil)
+	buf, err := p.generatePDFReport(t.Context(), data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	texts := pdfPageTexts(t, buf.Bytes())
+	if text := joined(texts); !strings.Contains(text, "<b>x</b>"+strings.Repeat("A", 20)) {
+		t.Error("the scan ID is not printed as text")
+	}
+	assertFooters(t, texts)
+	for _, rec := range logs.all() {
+		if rec.msg == "report PDF warning" {
+			t.Errorf("unexpected warning %v (%v)", rec.attrs["code"], rec.attrs["detail"])
 		}
 	}
 }

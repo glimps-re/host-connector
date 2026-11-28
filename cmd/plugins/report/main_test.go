@@ -470,3 +470,36 @@ func TestReportPlugin_summaryShowsBlockedAndMalwareInTheirOwnTiles(t *testing.T)
 		})
 	}
 }
+
+func TestScanStartTimeDisplay_zeroStartShowsADash(t *testing.T) {
+	reportData := mustReportData(t, datamodel.ScanContext{ScanID: "id"}, nil)
+	if reportData.ScanStartTimeDisplay != "–" {
+		t.Errorf("ScanStartTimeDisplay = %q, want a dash", reportData.ScanStartTimeDisplay)
+	}
+}
+
+func TestScanStartTimeOffsets(t *testing.T) {
+	tests := []struct {
+		name string
+		zone *time.Location
+		want string
+		iso  string
+	}{
+		{"plus one hour", time.FixedZone("", 3600), "28/11/2026 09:42:17 (UTC+01:00)", "2026-11-28T09:42:17+01:00"},
+		{"utc", time.UTC, "28/11/2026 09:42:17 (UTC+00:00)", "2026-11-28T09:42:17Z"},
+		{"minus five thirty", time.FixedZone("", -(5*3600 + 30*60)), "28/11/2026 09:42:17 (UTC-05:30)", "2026-11-28T09:42:17-05:30"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			start := time.Date(2026, time.November, 28, 9, 42, 17, 0, tt.zone)
+			reportContext := datamodel.ScanContext{ScanID: "id", Start: start, End: start.Add(time.Second)}
+			reportData := mustReportData(t, reportContext, nil)
+			if reportData.ScanStartTimeDisplay != tt.want {
+				t.Errorf("ScanStartTimeDisplay = %q, want %q", reportData.ScanStartTimeDisplay, tt.want)
+			}
+			if reportData.ScanStartTime != tt.iso {
+				t.Errorf("ScanStartTime = %q, want %q", reportData.ScanStartTime, tt.iso)
+			}
+		})
+	}
+}

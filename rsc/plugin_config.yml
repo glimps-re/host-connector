@@ -136,7 +136,8 @@ report:
     #   - TotalMalware: Number of malware detected
     #   - MitigatedFiles: List of mitigated file details
     #   - MitigatedArchives: List of mitigated archive details
-    #   - ScanStartTime: Scan start timestamp
+    #   - ScanStartTime: Scan start timestamp (RFC 3339)
+    #   - ScanStartTimeDisplay: Scan start for display (02/01/2006 15:04:05 (UTC+01:00))
     #   - Duration: Session duration
     # template_path: /path/to/custom/template.html
     # template_path: ""

@@ -640,16 +640,16 @@ report:
     template_path: ""
 ```
 
-**Look of the PDF** (embedded template, GLIMPS colors): the verdict comes first, a red banner "N fichier(s) bloqué(s)", an amber one "Analyse incomplète" when nothing is blocked but a file is in error or not analyzed, or a green one "Aucune menace détectée" when everything was analyzed and nothing blocked, with the conclusion, then four tiles (Bloqués, Fichiers malveillants, Non analysés, Fichiers en erreur) and a line of the other figures (files listed and analyzed, volumes). The sections that follow (blocked files, blocked archives, not analyzed, in error) each have a counter; a file takes one row, its name in bold and its SHA-256 below, its threats as badges. The header is on the first page only; the footer `TLP:AMBER` and "Page N of M" are on every page. `template_path` still loads a custom template, which replaces this one entirely.
+**Look of the PDF** (embedded template, GLIMPS colors): the verdict comes first, a red banner "N fichier(s) bloqué(s)", an amber one "Analyse incomplète" when nothing is blocked but a file is in error or not analyzed, or a green one "Aucune menace détectée" when everything was analyzed and nothing blocked, with the conclusion, then four tiles (Bloqués, Fichiers malveillants, Non analysés, Fichiers en erreur) and a line of the other figures (files listed and analyzed, volumes). The sections that follow (blocked files, blocked archives, not analyzed, in error) each have a counter; a file takes one row, its name in bold and its SHA-256 below, its threats as badges. The header, a dark band with the official GLIMPS logo, the title, the scan ID, the start date and the duration, is on the first page only; the footer `TLP:AMBER` and "Page N of M" are on every page. `template_path` still loads a custom template, which replaces this one entirely.
 
 **Rendering:**
 - The fonts are embedded in the plugin (Liberation Sans, DejaVu Sans; licences in [LICENSES.md](LICENSES.md)): nothing to install on the host.
 - The renderer is checked on an empty page at every start and configuration; a failure refuses the start.
 - One PDF renders in at most 60 s and 64 MiB, with at most 2 renderings at a time; the renderer limits (boxes, styles, work) are bounded below the htmltopdf defaults. A report over a limit falls back to the JSON report.
-- No JavaScript, network or file access. A custom template must inline its styles (`<style>`); `<img>`, `url()`, `<script>` and `@font-face` are not supported and are dropped.
+- No JavaScript, network or file access. A custom template must inline its styles (`<style>`); `<img>` is accepted only with a `data:` base64 PNG or JPEG URL (nothing is downloaded; the htmltopdf caps apply); `url()`, `<script>` and `@font-face` are removed.
 
 **Template data:**
-- `ScanID`, `ScanStartTime`, `Duration`
+- `ScanID`, `ScanStartTime` (RFC 3339), `ScanStartTimeDisplay` (`02/01/2006 15:04:05 (UTC+01:00)`, as shown in the default template), `Duration`
 - `NbFileSubmitted`, `NbFileAnalyzed`, `NbFileNotAnalyzed`
 - `FileVolume`, `AnalyzedVolume`, `FilteredVolume`
 - `TotalMitigated`, `TotalMalware`, `TotalErrors`: `TotalMalware` counts the files detected as malware, not the refusals by path, type or policy

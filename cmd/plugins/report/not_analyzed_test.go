@@ -732,7 +732,7 @@ func TestThreatNames(t *testing.T) {
 // by the connector, by the analysis service or by the report itself.
 var exempt = map[string]bool{
 	"ScanID": true, "FileVolume": true, "AnalyzedVolume": true, "FilteredVolume": true,
-	"ScanStartTime": true, "Duration": true, "Size": true, "Reason": true,
+	"ScanStartTime": true, "ScanStartTimeDisplay": true, "Duration": true, "Size": true, "Reason": true,
 	"MitigationReason": true, "SHA256": true, "GMalwareURL": true,
 }
 
@@ -871,7 +871,7 @@ func TestReport_sectionBadgesCountOnlyWhatTheSectionHolds(t *testing.T) {
 }
 
 func TestReport_verdictBannerFollowsTheSession(t *testing.T) {
-	const red, green, amber = `class="verdict" id="conclusion"`, `class="verdict ok" id="conclusion"`, `class="verdict warn" id="conclusion"`
+	const red, green, amber = `class="verdict " id="conclusion"`, `class="verdict ok" id="conclusion"`, `class="verdict warn" id="conclusion"`
 	tests := []struct {
 		name string
 		data ReportData

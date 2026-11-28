@@ -451,6 +451,7 @@ Allowed types for extraction:
 "application/x-virtualbox-vdi"       // .vdi
 ```
 MIME type detection is done using https://github.com/gabriel-vasile/mimetype.
+A DMG (`application/x-apple-diskimage`) is recognized by its UDIF trailer (the last 512 bytes), only when the detector types its first bytes `application/octet-stream` or `application/zlib`: any other type is kept, so a trailer never retypes an executable or a text. A bzip2-compressed DMG (UDBZ) is typed `application/x-bzip2` and is not recognized: 7-Zip opens it as bzip2 and finds data after its end, so it is handled as damaged (`extract_error`). LZ4 and VMDK files are not typed from their content and are only tried as `application/octet-stream` above `extract_min_size`.
 
 **Important notes:**
 - If any member is malicious, the whole archive is malicious. Members are never removed from an archive.

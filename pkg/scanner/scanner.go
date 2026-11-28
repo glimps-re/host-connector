@@ -1522,13 +1522,16 @@ func (c *Connector) recursiveExtract(archive fileToAnalyze, depth int, totalExtr
 		if relErr != nil {
 			relPath = fileLocation
 		}
-		memberType, memberTypeErr := mimetype.DetectFile(fileLocation)
+		memberType, memberTypeErr := detectFileType(fileLocation, fileSize)
+		if memberTypeErr != nil {
+			fileLogger.Debug("type of the member could not be read", slog.String(logErrorKey, memberTypeErr.Error()))
+		}
 		memberInside := relErr == nil && pathutil.Under(outputDir, fileLocation)
 		subFile := fileToAnalyze{
 			location:           fileLocation,
 			archiveID:          archiveID,
 			filename:           relPath,
-			logicalPath:        memberLogicalPath(archive.logical(), relPath, relErr == nil && pathutil.Under(outputDir, fileLocation), fileLocation),
+			logicalPath:        memberLogicalPath(archive.logical(), relPath, memberInside, fileLocation),
 			archiveLocation:    archive.location,
 			sha256:             fileSHA256,
 			size:               fileSize,
@@ -1889,28 +1892,20 @@ func (c *Connector) typedOnce(f fileToAnalyze) fileToAnalyze {
 // detectType reads the type of the content of the file, from the verified
 // descriptor when there is one (no second open, and no other file). A file with
 // nothing to be typed has no type. An error says the type could not be read.
-func (c *Connector) detectType(input fileToAnalyze) (*mimetype.MIME, error) {
+func (c *Connector) detectType(input fileToAnalyze) (mtype *mimetype.MIME, err error) {
+	defer func() {
+		if err != nil {
+			logger.Debug("type of the content could not be read", slog.String("file", input.location), slog.String(logErrorKey, err.Error()))
+		}
+	}()
 	if input.input != nil {
-		buf, ok := probeBuffers.Get().(*[]byte)
-		if !ok {
-			return nil, errors.New("no probe buffer")
-		}
-		defer probeBuffers.Put(buf)
-		n, err := readProbe(input.input.f, *buf)
-		if err != nil && !errors.Is(err, io.EOF) {
-			// Never typed from bytes that were read before a failure.
-			return nil, err
-		}
-		if n == 0 {
-			return nil, nil
-		}
-		return mimetype.Detect((*buf)[:n]), nil
+		return typeReader(input.input.f, input.size)
 	}
 	path, err := c.readPath(input)
 	if err != nil {
 		return nil, err
 	}
-	return mimetype.DetectFile(path)
+	return detectFileType(path, input.size)
 }
 
 // smallTypeProbe is how many bytes of a small file are read to know its type

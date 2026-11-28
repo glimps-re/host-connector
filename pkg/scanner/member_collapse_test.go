@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/glimps-re/host-connector/pkg/plugins"
@@ -92,22 +93,23 @@ func TestCheckNoCollapse(t *testing.T) {
 	t.Run("two names that collapsed into one file", func(t *testing.T) {
 		out := t.TempDir()
 		writeFiles(t, out, "a")
-		err := checkNoCollapse(out, []string{filepath.Join(out, "a"), filepath.Join(out, "A")})
+		err := checkNoCollapse(out, 2)
 		if !errors.Is(err, plugins.ErrArchiveAnomaly) {
 			t.Errorf("error = %v, want ErrArchiveAnomaly", err)
 		}
 	})
-	t.Run("a file left aside is not a collision", func(t *testing.T) {
+	t.Run("a file not listed is an anomaly", func(t *testing.T) {
 		out := t.TempDir()
 		writeFiles(t, out, "a", "aside")
-		if err := checkNoCollapse(out, []string{filepath.Join(out, "a")}); err != nil {
-			t.Errorf("error = %v, want nil", err)
+		err := checkNoCollapse(out, 1)
+		if !errors.Is(err, plugins.ErrArchiveAnomaly) || !strings.Contains(err.Error(), "files not listed") {
+			t.Errorf("error = %v, want ErrArchiveAnomaly for a file not listed", err)
 		}
 	})
 	t.Run("as many files as members", func(t *testing.T) {
 		out := t.TempDir()
 		writeFiles(t, out, "a", "b")
-		if err := checkNoCollapse(out, []string{filepath.Join(out, "a"), filepath.Join(out, "b")}); err != nil {
+		if err := checkNoCollapse(out, 2); err != nil {
 			t.Errorf("error = %v, want nil", err)
 		}
 	})
@@ -115,13 +117,13 @@ func TestCheckNoCollapse(t *testing.T) {
 		out := t.TempDir()
 		writeFiles(t, out, "a")
 		symlinkOrSkip(t, "a", filepath.Join(out, "l"))
-		err := checkNoCollapse(out, []string{filepath.Join(out, "a"), filepath.Join(out, "A")})
+		err := checkNoCollapse(out, 2)
 		if !errors.Is(err, plugins.ErrArchiveAnomaly) {
 			t.Errorf("error = %v, want ErrArchiveAnomaly", err)
 		}
 	})
 	t.Run("an unreadable folder is an error", func(t *testing.T) {
-		if err := checkNoCollapse(filepath.Join(t.TempDir(), "missing"), nil); err == nil {
+		if err := checkNoCollapse(filepath.Join(t.TempDir(), "missing"), 0); err == nil {
 			t.Error("no error")
 		}
 	})

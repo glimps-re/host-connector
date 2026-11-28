@@ -91,7 +91,7 @@ func TestUnopenedArchive_withoutThePluginTheRealRPMIsExtractedAndItsLinkListed(t
 		t.Fatal(err)
 	}
 	out := t.TempDir()
-	ex, err := ExtractFile(path, out, plugins.ExtractLimits{MaxFileSize: 1 << 30, MaxFiles: 100, MaxTotalSize: 1 << 30})
+	ex, err := extractSettled(path, out, plugins.ExtractLimits{MaxFileSize: 1 << 30, MaxFiles: 100, MaxTotalSize: 1 << 30})
 	if err != nil {
 		t.Fatalf("ExtractFile() error = %v, want the rpm extracted", err)
 	}
@@ -283,8 +283,22 @@ func TestDefaultExtractor_aReadOnlyMemberWrittenTwiceIsTheArchivesDoing(t *testi
 		t.Skip("root writes over a read-only file")
 	}
 	limits := plugins.ExtractLimits{MaxFileSize: 1 << 30, MaxFiles: 100, MaxTotalSize: 1 << 30}
-	_, err := ExtractFile(twoMembersNamedA(t, 0o400), t.TempDir(), limits)
+	_, err := extractSettled(twoMembersNamedA(t, 0o400), t.TempDir(), limits)
 	if !errors.Is(err, plugins.ErrArchiveAnomaly) {
 		t.Errorf("ExtractFile() error = %v, want ErrArchiveAnomaly", err)
 	}
 }
+
+// extractSettled runs the default extractor on archive and settles its result
+// as runExtractor does.
+func extractSettled(archive, out string, limits plugins.ExtractLimits) (plugins.Extraction, error) {
+	ex, err := ExtractFile(archive, out, limits)
+	if err == nil {
+		ex, err = finishExtraction(out, limits, ex)
+	}
+	return ex, err
+}
+
+// maxMemberFolders is the depth rule of the extract plugin, written down
+// independently of extractrule so that a change of the rule fails the tests.
+const maxMemberFolders = 64

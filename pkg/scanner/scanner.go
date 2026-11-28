@@ -548,20 +548,29 @@ func (c *Connector) Start() (err error) {
 
 // ExtractFile can be used to override xtract.ExtractFile method
 //
-// The default extractor applies no limit of its own. A file it cannot extract is
-// reported as plugins.ErrUnsupportedFormat (analyzed whole up to MaxFileSize,
-// damaged above it), whatever its content made fail; only a failure of the host
-// (isEnvironmentError) is returned as is, and retried. With CheckOnly it checks
-// nothing: it reports nothing and writes nothing, so that the documents and
-// packages are submitted unchecked.
+// Whatever the extractor, the core then checks what it listed in Files against
+// the disk and applies the limits again (settleExtraction): Size is measured by
+// the core.
+//
+// The default extractor applies the limits: with no budget left, or once
+// xtractr reaches MaxFiles or MaxTotalSize, it keeps nothing it wrote and
+// reports one skipped entry, unlistedMembers, with Reason NotAnalyzedExtractLimit and
+// no error. A file it cannot extract is reported as plugins.ErrUnsupportedFormat
+// (analyzed whole up to MaxFileSize, damaged above it), whatever its content
+// made fail, unless it already wrote an entry: it is then an anomaly with
+// an encryption possible, as with the extract plugin. Only a failure of the
+// host (isEnvironmentError) is returned as is, and retried. With CheckOnly it
+// checks nothing: it reports nothing and writes nothing, so that the documents
+// and packages are submitted unchecked.
 var ExtractFile plugins.ExtractFile = func(archiveLocation, outputDir string, limits plugins.ExtractLimits) (plugins.Extraction, error) {
 	if limits.NamesOnly {
 		return plugins.Extraction{}, plugins.ErrListingUnsupported
 	}
 	if limits.CheckOnly {
-		// This extractor tells nothing of encryption: nothing to report, and nothing
-		// is written.
 		return plugins.Extraction{}, nil
+	}
+	if limits.MaxFiles <= 0 || limits.MaxTotalSize <= 0 {
+		return overBudget(), nil
 	}
 	xFile := &xtractr.XFile{
 		FilePath:  archiveLocation,
@@ -570,25 +579,90 @@ var ExtractFile plugins.ExtractFile = func(archiveLocation, outputDir string, li
 		DirMode:   0o700,
 		// The core hands the archive as a /proc/self/fd link (extractSource).
 		AllowSymlinks: true,
+		MaxFiles:      limits.MaxFiles,
+		MaxBytes:      uint64(limits.MaxTotalSize),
 	}
 	size, files, _, err := xtractr.ExtractFile(xFile)
-	var members []string
-	var links []datamodel.NotAnalyzedFile
-	var linkCount int
-	if err == nil {
-		members, links, linkCount, err = splitExtracted(outputDir, files)
-	}
 	switch {
 	case err == nil:
-		return plugins.Extraction{Size: size, Files: members, Links: links, LinksCount: linkCount}, nil
-	case errors.Is(err, plugins.ErrArchiveAnomaly):
-		return plugins.Extraction{}, err
+		return plugins.Extraction{Size: size, Files: files}, nil
+	case errors.Is(err, xtractr.ErrMaxFiles), errors.Is(err, xtractr.ErrMaxBytes):
+		// The last member written may be cut, and xtractr does not tell which:
+		// nothing written is kept.
+		emptyFolder(outputDir)
+		return overBudget(), nil
 	case isEnvironmentError(err, archiveLocation, outputDir):
 		return plugins.Extraction{}, err
+	}
+	wrote, wroteErr := wroteAnything(outputDir)
+	switch {
+	case wroteErr != nil && isEnvironmentError(wroteErr, archiveLocation, outputDir):
+		return plugins.Extraction{}, wroteErr
+	case wroteErr != nil || wrote:
+		// Recognized, an entry written (file, folder or link), then refused: like
+		// an archive the extract plugin listed and then failed on (D-053, D-057).
+		return plugins.Extraction{}, fmt.Errorf("%w: %w: %w", plugins.ErrArchiveAnomaly, plugins.ErrEncryptionPossible, err)
 	default:
 		// The failures of the content (rpm, cpio, tar, compression, a link of a
 		// member) cannot be listed: a list would miss the next sample.
 		return plugins.Extraction{}, fmt.Errorf("%w: %w", plugins.ErrUnsupportedFormat, err)
+	}
+}
+
+// wroteAnything tells whether outputDir holds any entry; a missing outputDir
+// holds none.
+func wroteAnything(outputDir string) (bool, error) {
+	dir, err := os.Open(filepath.Clean(outputDir))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer func() {
+		if closeErr := dir.Close(); closeErr != nil {
+			logger.Warn("cannot close the extraction folder", slog.String("folder", outputDir), slog.String(logErrorKey, closeErr.Error()))
+		}
+	}()
+	names, err := dir.Readdirnames(1)
+	if errors.Is(err, io.EOF) {
+		return false, nil
+	}
+	return len(names) > 0, err
+}
+
+// unlistedMembers is the name of the one skipped entry of an archive the
+// default extractor gave up over the budget: xtractr does not name the members
+// past it.
+const unlistedMembers = "(members not listed)"
+
+// overBudget is the extraction of an archive whose members are over the
+// remaining budget.
+func overBudget() plugins.Extraction {
+	return plugins.Extraction{
+		Skipped:      []datamodel.NotAnalyzedFile{{FileName: unlistedMembers, Reason: datamodel.NotAnalyzedExtractLimit}},
+		SkippedCount: 1,
+	}
+}
+
+// emptyFolder removes what lies in dir, dir itself kept. What it cannot remove
+// goes with dir, which its owner removes.
+func emptyFolder(dir string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		logger.Warn("cannot empty the extraction folder", slog.String("folder", dir), slog.String(logErrorKey, err.Error()))
+		return
+	}
+	failed := 0
+	for _, entry := range entries {
+		if err = os.RemoveAll(filepath.Join(dir, entry.Name())); err != nil {
+			if failed++; failed <= maxEntryWarnings {
+				logger.Warn("cannot empty the extraction folder", slog.String("folder", dir), slog.String(logErrorKey, err.Error()))
+			}
+		}
+	}
+	if failed > maxEntryWarnings {
+		logger.Warn("extraction folder left partly full", slog.String("folder", dir), slog.Int("entries_not_removed", failed))
 	}
 }
 
@@ -1873,12 +1947,11 @@ func (f fileToAnalyze) limited() fileToAnalyze {
 	return f
 }
 
-// runExtractor has the extractor work on the file through its verified descriptor
-// and gives its answer back once the link to the descriptor is gone, so that the
-// answer is never used while that link can still be followed. An extraction that
-// reports an extract-error entry without an error is damage. stopped says that the
-// extractor could not be asked or is down: the returned error is then the one to
-// return, and nothing is decided of the file.
+// runExtractor has the extractor work on the file through its verified
+// descriptor and returns its answer, finished by the core (finishExtraction),
+// once the link to the descriptor is gone. stopped says that the extractor could not be asked or is
+// down: the returned error is then the one to return, and nothing is decided
+// of the file.
 func (c *Connector) runExtractor(file fileToAnalyze, outputDir string, limits plugins.ExtractLimits, fileLogger *slog.Logger) (extraction plugins.Extraction, extractErr error, stopped bool) {
 	source, cleanup, err := c.extractSource(file)
 	if err != nil {
@@ -1888,7 +1961,7 @@ func (c *Connector) runExtractor(file fileToAnalyze, outputDir string, limits pl
 	extraction, extractErr = ExtractFile(source, outputDir, limits)
 	cleanup()
 	if extractErr == nil {
-		extractErr = extractionAnomaly(extraction)
+		extraction, extractErr = finishExtraction(outputDir, limits, extraction)
 	}
 	if err = c.extractorState(extractErr, fileLogger); err != nil {
 		return extraction, err, true

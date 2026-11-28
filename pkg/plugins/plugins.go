@@ -66,6 +66,7 @@ type Extraction struct {
 	// Size is the total size in bytes of Files.
 	Size uint64
 	// Files are the extracted files, as absolute paths under the output directory.
+	// The core checks Files against the disk and measures Size again.
 	Files []string
 	// Skipped lists what was not extracted, at most datamodel.MaxListedSubfiles
 	// entries with names truncated to datamodel.MaxListedNameLen bytes.

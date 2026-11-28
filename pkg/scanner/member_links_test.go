@@ -192,9 +192,24 @@ func (r *leakRun) listedAs(name string) (datamodel.NotAnalyzedFile, bool) {
 	return datamodel.NotAnalyzedFile{}, false
 }
 
+// damaged tells whether an archive ended as damaged (errExtractAnomaly).
+func (r *leakRun) damaged() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.ContainsFunc(r.reports, func(rep *datamodel.Report) bool {
+		return rep.Error == errExtractAnomaly.Error()
+	})
+}
+
 // runDefault deposits archive as name and scans it with the extractor that
 // ExtractFile is at the call, whatever extract.
 func runDefault(t *testing.T, name string, archive []byte, extract plugins.ExtractFile) *leakRun {
+	t.Helper()
+	return runDefaultWith(t, name, archive, extract, nil)
+}
+
+// runDefaultWith is runDefault with tune applied to the configuration.
+func runDefaultWith(t *testing.T, name string, archive []byte, extract plugins.ExtractFile, tune func(*Config)) *leakRun {
 	t.Helper()
 	noOpenInputs(t)
 	run := &leakRun{}
@@ -248,12 +263,16 @@ func runDefault(t *testing.T, name string, archive []byte, extract plugins.Extra
 		run.mu.Unlock()
 		return nil
 	}}
-	c, err := NewConnector(Config{
+	cfg := Config{
 		Extract: true, WorkDir: t.TempDir(), RecursiveExtractMaxDepth: 3, ExtractMinThreshold: 1,
 		MaxFileSize: 1 << 20, Workers: 2, ExtractWorkers: 1,
 		Actions: Actions{Move: true}, MoveFrom: in, MoveTo: out, MoveMode: MoveModeCopy,
 		Roots: []string{in}, CustomActions: []Action{capture}, OnFileDone: done.add,
-	}, nil, submitter)
+	}
+	if tune != nil {
+		tune(&cfg)
+	}
+	c, err := NewConnector(cfg, nil, submitter)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -323,8 +342,9 @@ func linkArchive(t *testing.T, format, target string) []byte {
 
 // A link to a file of the host, from each format whose payload is
 // a cpio or a tar, never gets its target read. xtractr v0.10.0 refuses such a
-// link and the archive is then analyzed whole; a link that was let through is
-// listed as not analyzed.
+// link: the archive is then analyzed whole, or damaged once a member was
+// written before (D-053); a link that was let through is listed as not
+// analyzed.
 func TestMemberLinks_linkToAHostFileIsNeverRead(t *testing.T) {
 	for _, format := range []string{"cpio", "tar", "rpm"} {
 		for _, kind := range []string{"absolute", "relative", "folder"} {
@@ -341,8 +361,9 @@ func TestMemberLinks_linkToAHostFileIsNeverRead(t *testing.T) {
 				canary.assertUntouched(t)
 				_, listed := run.listedAs("leak")
 				whole := slices.Contains(run.contents(), string(archive))
-				if listed == whole {
-					t.Errorf("link listed = %v, archive analyzed whole = %v: want exactly one of them", listed, whole)
+				damaged := run.damaged()
+				if outcomes := btoi(listed) + btoi(whole) + btoi(damaged); outcomes != 1 {
+					t.Errorf("link listed = %v, archive analyzed whole = %v, damaged = %v: want exactly one of them", listed, whole, damaged)
 				}
 			})
 		}
@@ -387,7 +408,7 @@ func TestMemberLinks_defaultExtractorReturnsLinksAndAbsoluteNames(t *testing.T) 
 		t.Run(format, func(t *testing.T) {
 			canary := newCanary(t)
 			out := t.TempDir()
-			ex, err := ExtractFile(writeArchive(t, "a."+format, linkArchive(t, format, "sub/ok.bin")), out, testLimits)
+			ex, err := extractSettled(writeArchive(t, "a."+format, linkArchive(t, format, "sub/ok.bin")), out, testLimits)
 			if err != nil {
 				t.Fatalf("ExtractFile() error = %v", err)
 			}
@@ -416,7 +437,7 @@ func TestMemberLinks_memberWrittenThroughAnInsideLinkIsAnAnomaly(t *testing.T) {
 	}
 	for format, archive := range cases {
 		t.Run(format, func(t *testing.T) {
-			_, err := ExtractFile(writeArchive(t, "through."+format, archive), freshOut(t), testLimits)
+			_, err := extractSettled(writeArchive(t, "through."+format, archive), freshOut(t), testLimits)
 			if !errors.Is(err, plugins.ErrArchiveAnomaly) {
 				t.Errorf("ExtractFile() error = %v, want ErrArchiveAnomaly", err)
 			}
@@ -450,7 +471,7 @@ func TestMemberLinks_duplicateMembersAreAnAnomaly(t *testing.T) {
 	}
 	for format, archive := range cases {
 		t.Run(format, func(t *testing.T) {
-			_, err := ExtractFile(writeArchive(t, "dup."+format, archive), freshOut(t), testLimits)
+			_, err := extractSettled(writeArchive(t, "dup."+format, archive), freshOut(t), testLimits)
 			if !errors.Is(err, plugins.ErrArchiveAnomaly) {
 				t.Errorf("ExtractFile() error = %v, want ErrArchiveAnomaly", err)
 			}
@@ -497,7 +518,7 @@ func TestMemberLinks_nothingIsWrittenThroughALink(t *testing.T) {
 			out := freshOut(t)
 			parent := filepath.Dir(out)
 			parentBefore := siblingsOf(t, parent)
-			_, err := ExtractFile(writeArchive(t, "w.bin", archive), out, testLimits)
+			_, err := extractSettled(writeArchive(t, "w.bin", archive), out, testLimits)
 			if err != nil && !errors.Is(err, plugins.ErrUnsupportedFormat) {
 				t.Fatalf("ExtractFile() error = %v, want nil or ErrUnsupportedFormat", err)
 			}
@@ -574,8 +595,9 @@ func TestMemberLinks_hardLinksAbsoluteAndDotDotNames(t *testing.T) {
 			parent := filepath.Dir(out)
 			parentBefore := siblingsOf(t, parent)
 			archive := tarOf(t, entries...)
-			ex, err := ExtractFile(writeArchive(t, "h.tar", archive), out, testLimits)
-			if err != nil && !errors.Is(err, plugins.ErrUnsupportedFormat) {
+			ex, err := extractSettled(writeArchive(t, "h.tar", archive), out, testLimits)
+			// A member refused after others were written is an anomaly (D-053).
+			if err != nil && !errors.Is(err, plugins.ErrUnsupportedFormat) && !errors.Is(err, plugins.ErrArchiveAnomaly) {
 				t.Fatalf("ExtractFile() error = %v", err)
 			}
 			for _, f := range ex.Files {
@@ -600,8 +622,10 @@ func TestMemberLinks_hardLinksAbsoluteAndDotDotNames(t *testing.T) {
 	}
 }
 
-// an extractor that breaks the contract (plugin or not) does not make the
-// core read the host.
+// an extractor that breaks the contract (plugin or not) never makes the core
+// read the host: a relative name is joined under the output folder (where the
+// member was written), a path of the host is a member missing from it, so the
+// archive is damaged (settleExtraction).
 func TestMemberLinks_theCoreGateRefusesWhatAnExtractorLeavesBehind(t *testing.T) {
 	canary := newCanary(t)
 	other := t.TempDir()
@@ -614,42 +638,75 @@ func TestMemberLinks_theCoreGateRefusesWhatAnExtractorLeavesBehind(t *testing.T)
 		t.Fatal(err)
 	}
 	t.Chdir(cwd)
-	extract := func(_, out string, _ plugins.ExtractLimits) (plugins.Extraction, error) {
-		good := filepath.Join(out, "good.bin")
-		if err := os.WriteFile(good, []byte("a good member"), 0o600); err != nil {
-			return plugins.Extraction{}, err
-		}
-		if err := os.Symlink(canary.path, filepath.Join(out, "link")); err != nil {
-			return plugins.Extraction{}, err
-		}
-		if err := os.Symlink(other, filepath.Join(out, "dirlink")); err != nil {
-			return plugins.Extraction{}, err
-		}
-		return plugins.Extraction{Size: 13, Files: []string{
-			good,
-			filepath.Join(out, "link"),
-			canary.path,
-			filepath.Join(out, "dirlink", "inner"),
-			"rel.bin",
-			filepath.Join(out, "..", "..", canary.path),
-		}}, nil
+	hostEntries := map[string]func(out string) string{
+		"absolute path of a file of the host": func(string) string { return canary.path },
+		"through a link to a folder of the host": func(out string) string {
+			return filepath.Join(out, "dirlink", "inner")
+		},
+		"climbing out of the output folder": func(out string) string {
+			return filepath.Join(out, "..", "..", canary.path)
+		},
+		"the link to the canary itself": func(out string) string { return filepath.Join(out, "link") },
 	}
-	run := runDefault(t, "mock.zip", realZip(t), extract)
-	run.assertNoLeak(t, canary)
-	for _, c := range run.contents() {
-		if strings.Contains(c, "behind a linked folder") || strings.Contains(c, "in the cwd") {
-			t.Errorf("a file outside of the output folder was submitted: %q", c)
+	extractWith := func(entry func(out string) string) plugins.ExtractFile {
+		return func(_, out string, _ plugins.ExtractLimits) (plugins.Extraction, error) {
+			good := filepath.Join(out, "good.bin")
+			if err := os.WriteFile(good, []byte("a good member"), 0o600); err != nil {
+				return plugins.Extraction{}, err
+			}
+			if err := os.Symlink(canary.path, filepath.Join(out, "link")); err != nil {
+				return plugins.Extraction{}, err
+			}
+			if err := os.Symlink(other, filepath.Join(out, "dirlink")); err != nil {
+				return plugins.Extraction{}, err
+			}
+			return plugins.Extraction{Size: 13, Files: []string{good, entry(out)}}, nil
 		}
 	}
-	if !slices.Contains(run.contents(), "a good member") {
-		t.Errorf("the good member was not submitted: %q", run.contents())
+	assertSafe := func(t *testing.T, run *leakRun) {
+		t.Helper()
+		run.assertNoLeak(t, canary)
+		for _, c := range run.contents() {
+			if strings.Contains(c, "behind a linked folder") || strings.Contains(c, "in the cwd") {
+				t.Errorf("a file outside of the output folder was submitted: %q", c)
+			}
+		}
+		canary.assertUntouched(t)
+		assertContent(t, inner, canaryMarker+" behind a linked folder")
+		assertContent(t, filepath.Join(cwd, "rel.bin"), canaryMarker+" in the cwd")
 	}
-	if f, ok := run.listedAs("link"); !ok || f.Reason != datamodel.NotAnalyzedSymlink {
-		t.Errorf("link listed = %v/%+v, want %s", ok, f, datamodel.NotAnalyzedSymlink)
+	for name, entry := range hostEntries {
+		t.Run(name, func(t *testing.T) {
+			run := runDefault(t, "mock.zip", realZip(t), extractWith(entry))
+			assertSafe(t, run)
+			if f, listedAsLink := run.listedAs("link"); name == "the link to the canary itself" && (!listedAsLink || f.Reason != datamodel.NotAnalyzedSymlink) {
+				t.Errorf("link listed = %v/%+v, want %s", listedAsLink, f, datamodel.NotAnalyzedSymlink)
+			}
+			if name != "the link to the canary itself" && !run.damaged() {
+				t.Errorf("the archive is not damaged: %+v", run.reports)
+			}
+		})
 	}
-	canary.assertUntouched(t)
-	assertContent(t, inner, canaryMarker+" behind a linked folder")
-	assertContent(t, filepath.Join(cwd, "rel.bin"), canaryMarker+" in the cwd")
+	t.Run("relative name", func(t *testing.T) {
+		extract := func(_, out string, _ plugins.ExtractLimits) (plugins.Extraction, error) {
+			if err := os.WriteFile(filepath.Join(out, "rel.bin"), []byte("the member, not the cwd"), 0o600); err != nil {
+				return plugins.Extraction{}, err
+			}
+			return plugins.Extraction{Size: 23, Files: []string{"rel.bin"}}, nil
+		}
+		run := runDefault(t, "mock.zip", realZip(t), extract)
+		assertSafe(t, run)
+		if !slices.Contains(run.contents(), "the member, not the cwd") || run.damaged() {
+			t.Errorf("the relative member was not joined under the output folder and analyzed: %q", run.contents())
+		}
+	})
+}
+
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 func assertContent(t *testing.T, path, want string) {
@@ -745,7 +802,7 @@ func TestSplitExtracted(t *testing.T) {
 		t.Fatalf("splitExtracted() error = %v", err)
 	}
 	wantMembers := []string{reg, nested, fifo}
-	if !slices.Equal(members, wantMembers) {
+	if got := memberLocations(members); !slices.Equal(got, wantMembers) {
 		t.Errorf("members = %v, want %v", members, wantMembers)
 	}
 	linkNames := make([]string, 0, len(links))
@@ -802,6 +859,15 @@ func TestSplitExtracted_manyLinksAreBoundedAndCounted(t *testing.T) {
 		t.Errorf("links left on disk: %d, %v", len(left), err)
 	}
 	canary.assertUntouched(t)
+}
+
+// memberLocations is the location of each member.
+func memberLocations(members []settledMember) []string {
+	locations := make([]string, 0, len(members))
+	for _, m := range members {
+		locations = append(locations, m.location)
+	}
+	return locations
 }
 
 func TestSplitExtracted_nothing(t *testing.T) {
@@ -930,7 +996,7 @@ func TestMemberLinks_theSourceMayBeAProcFdLink(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := t.TempDir()
-	ex, err := ExtractFile(source, out, testLimits)
+	ex, err := extractSettled(source, out, testLimits)
 	if err != nil {
 		t.Fatalf("ExtractFile() error = %v", err)
 	}

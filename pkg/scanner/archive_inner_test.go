@@ -253,11 +253,21 @@ func TestFinishArchiveAnalysis_changedArchiveNotifiesObserversWithError(t *testi
 	}
 }
 
+// A member the core gate refuses (a named pipe; a listed member missing from
+// disk is an anomaly of the whole archive, settleExtraction) is an error of the
+// archive, which lives on.
 func TestRecursiveExtract_lostMemberKeepsArchiveInError(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no named pipes")
+	}
 	prev := ExtractFile
 	t.Cleanup(func() { ExtractFile = prev })
 	ExtractFile = fakeExtractor(func(outputDir string) (uint64, []string, error) {
-		return 1, []string{filepath.Join(outputDir, "sub", "missing.bin")}, nil
+		member := filepath.Join(outputDir, "sub", "missing.bin")
+		if err := os.Mkdir(filepath.Dir(member), 0o700); err != nil {
+			return 0, nil, err
+		}
+		return 1, []string{member}, mkfifoFile(member)
 	})
 
 	var mu sync.Mutex
@@ -703,6 +713,9 @@ func TestArchive_noMutationOnceFinishIsClaimed(t *testing.T) {
 }
 
 func TestRecursiveExtract_lastMemberLostWhileOthersAreInFlight(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no named pipes")
+	}
 	prev := ExtractFile
 	t.Cleanup(func() { ExtractFile = prev })
 	ExtractFile = fakeExtractor(func(outputDir string) (uint64, []string, error) {
@@ -718,7 +731,10 @@ func TestRecursiveExtract_lastMemberLostWhileOthersAreInFlight(t *testing.T) {
 		if err := root.WriteFile("ok.bin", []byte("fine content"), 0o600); err != nil {
 			return 0, nil, err
 		}
-		return 12, []string{filepath.Join(outputDir, "ok.bin"), filepath.Join(outputDir, "lost.bin")}, nil
+		// Refused by the core gate, not missing: a missing member is an anomaly
+		// of the whole archive (settleExtraction).
+		lost := filepath.Join(outputDir, "lost.bin")
+		return 12, []string{filepath.Join(outputDir, "ok.bin"), lost}, mkfifoFile(lost)
 	})
 	var mu sync.Mutex
 	var handled []datamodel.Result
@@ -868,7 +884,7 @@ func TestDefaultExtractor_onlyAnUnknownTypeIsAPlainFile(t *testing.T) {
 	if err := os.WriteFile(text, []byte("just text"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ExtractFile(text, t.TempDir(), plugins.ExtractLimits{}); !errors.Is(err, plugins.ErrUnsupportedFormat) {
+	if _, err := ExtractFile(text, t.TempDir(), plugins.ExtractLimits{MaxFileSize: 1 << 20, MaxFiles: 100, MaxTotalSize: 1 << 20}); !errors.Is(err, plugins.ErrUnsupportedFormat) {
 		t.Errorf("ExtractFile(text) error = %v, want ErrUnsupportedFormat", err)
 	}
 
@@ -891,7 +907,7 @@ func TestDefaultExtractor_onlyAnUnknownTypeIsAPlainFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	cut = filepath.Join(dir, cut)
-	if _, err := ExtractFile(cut, t.TempDir(), plugins.ExtractLimits{}); !errors.Is(err, plugins.ErrUnsupportedFormat) {
+	if _, err := ExtractFile(cut, t.TempDir(), plugins.ExtractLimits{MaxFileSize: 1 << 20, MaxFiles: 100, MaxTotalSize: 1 << 20}); !errors.Is(err, plugins.ErrUnsupportedFormat) {
 		t.Errorf("ExtractFile(truncated zip) error = %v, want ErrUnsupportedFormat: a failure of the content is an archive it cannot open", err)
 	}
 }
@@ -1290,7 +1306,9 @@ func TestRecursiveExtract_budgetShrinksFromOneLevelToTheNext(t *testing.T) {
 		t.Fatalf("ExtractFile called %d times, want the sub-archive extracted too", len(seen))
 	}
 	want0 := plugins.ExtractLimits{MaxFileSize: 5000, MaxFiles: 10, MaxTotalSize: 5000}
-	want1 := plugins.ExtractLimits{MaxFileSize: 4900, MaxFiles: 8, MaxTotalSize: 4900}
+	// The size the core measured, not the 100 the extractor claims.
+	left := int64(5000 - len("aaaa") - len(innerBytes))
+	want1 := plugins.ExtractLimits{MaxFileSize: left, MaxFiles: 8, MaxTotalSize: left}
 	if seen[0] != want0 || seen[1] != want1 {
 		t.Errorf("limits = %+v then %+v, want %+v then %+v: the budget of the second level is what the first one left", seen[0], seen[1], want0, want1)
 	}

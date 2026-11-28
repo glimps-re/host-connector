@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 
 	"github.com/gabriel-vasile/mimetype"
+	"github.com/glimps-re/host-connector/internal/extractrule"
 	"github.com/glimps-re/host-connector/internal/safepath"
 	"github.com/glimps-re/host-connector/pkg/datamodel"
 	"github.com/glimps-re/host-connector/pkg/plugins"
@@ -22,22 +23,106 @@ var errMemberOutside = errors.New("extracted member outside the output folder")
 // archive can list millions of entries.
 const maxEntryWarnings = 16
 
-// splitExtracted turns what xtractr lists into members: absolute paths under
-// outputDir, directories dropped, symbolic links removed from disk and returned
-// as NotAnalyzedSymlink (links bounded by datamodel.MaxListedSubfiles,
-// linkCount exact). A duplicate entry, an entry missing once the links are
-// removed, or fewer files on disk than members wraps plugins.ErrArchiveAnomaly.
-func splitExtracted(outputDir string, listed []string) (members []string, links []datamodel.NotAnalyzedFile, linkCount int, err error) {
+// settledMember is a member as the core found it on disk.
+type settledMember struct {
+	// location is absolute, strictly under the output folder.
+	location string
+	// size is the Lstat size: the apparent size, a sparse member counts whole.
+	size int64
+}
+
+// bytes is the size of m counted in a budget: never negative.
+func (m settledMember) bytes() int64 {
+	return max(m.size, 0)
+}
+
+// finishExtraction is what the core makes of an extractor's answer e given
+// without error: an extract-error entry is damage (extractionAnomaly), and
+// outside CheckOnly and NamesOnly the answer is settled (settleExtraction).
+func finishExtraction(outputDir string, limits plugins.ExtractLimits, e plugins.Extraction) (plugins.Extraction, error) {
+	if err := extractionAnomaly(e); err != nil {
+		return e, err
+	}
+	if limits.CheckOnly || limits.NamesOnly {
+		return e, nil
+	}
+	return settleExtraction(outputDir, limits, e)
+}
+
+// settleExtraction checks what any extractor listed in e against outputDir,
+// once it returned without error (not in CheckOnly or NamesOnly mode). Files
+// are absolute paths under outputDir with folders and links left out, links
+// are listed, members over limits are removed and listed as skipped
+// (extract-limit), and Size is measured. A list longer than
+// extractrule.TooManyEntries allows gives overBudget with outputDir emptied. Errors: plugins.ErrArchiveAnomaly for an
+// archive the core refuses, a failure of the host (isEnvironmentError) as is,
+// anything else wraps plugins.ErrArchiveAnomaly and
+// plugins.ErrEncryptionPossible (D-053).
+func settleExtraction(outputDir string, limits plugins.ExtractLimits, e plugins.Extraction) (plugins.Extraction, error) {
+	// A cost guard, not the budget (enforceBudget counts the members): xtractr
+	// lists "./" and the folders a tar repeats beyond MaxFiles, so the list may
+	// be longer, but not past the slack the extract plugin allows (D-052).
+	if extractrule.TooManyEntries(len(e.Files), limits.MaxFiles) {
+		emptyFolder(outputDir)
+		return overBudget(), nil
+	}
+	members, links, linkCount, err := splitExtracted(outputDir, e.Files)
+	var skipped []datamodel.NotAnalyzedFile
+	var skippedCount int
+	if err == nil {
+		members, skipped, skippedCount, err = enforceBudget(outputDir, members, limits)
+	}
+	switch {
+	case err == nil:
+	case errors.Is(err, plugins.ErrArchiveAnomaly), isEnvironmentError(err, "", outputDir):
+		return plugins.Extraction{}, err
+	default:
+		return plugins.Extraction{}, fmt.Errorf("%w: %w: %w", plugins.ErrArchiveAnomaly, plugins.ErrEncryptionPossible, err)
+	}
+	settled := plugins.Extraction{
+		Files:        make([]string, 0, len(members)),
+		Links:        appendBounded(e.Links, links),
+		LinksCount:   datamodel.AddCount(max(e.LinksCount, len(e.Links)), linkCount),
+		Skipped:      appendBounded(e.Skipped, skipped),
+		SkippedCount: datamodel.AddCount(max(e.SkippedCount, len(e.Skipped)), skippedCount),
+	}
+	var total int64
+	for _, m := range members {
+		settled.Files = append(settled.Files, m.location)
+		total += m.bytes()
+	}
+	if total > 0 {
+		settled.Size = uint64(total)
+	}
+	return settled, nil
+}
+
+// appendBounded is first then more, at most datamodel.MaxListedSubfiles
+// entries, in a new slice.
+func appendBounded(first, more []datamodel.NotAnalyzedFile) []datamodel.NotAnalyzedFile {
+	n := min(len(first)+len(more), datamodel.MaxListedSubfiles)
+	if n == 0 {
+		return nil
+	}
+	out := make([]datamodel.NotAnalyzedFile, 0, n)
+	out = append(out, first[:min(len(first), n)]...)
+	return append(out, more[:n-len(out)]...)
+}
+
+// splitExtracted turns what an extractor lists into members: absolute paths
+// under outputDir with their size, directories dropped, symbolic links removed
+// from disk and returned as NotAnalyzedSymlink (links bounded by
+// datamodel.MaxListedSubfiles, linkCount exact). An entry name the core
+// refuses (checkEntryName), a duplicate entry, an entry missing once the links
+// are removed, or not as many files on disk as members wraps
+// plugins.ErrArchiveAnomaly.
+func splitExtracted(outputDir string, listed []string) (members []settledMember, links []datamodel.NotAnalyzedFile, linkCount int, err error) {
 	root, err := os.OpenRoot(outputDir)
 	if err != nil {
 		return nil, nil, 0, err
 	}
-	defer func() {
-		if closeErr := root.Close(); closeErr != nil {
-			logger.Warn("cannot close the extraction folder", slog.String("folder", outputDir), slog.String(logErrorKey, closeErr.Error()))
-		}
-	}()
-	members = make([]string, 0, len(listed))
+	defer closeRoot(root, outputDir)
+	members = make([]settledMember, 0, len(listed))
 	memberRels := make([]string, 0, len(listed))
 	var linkRels []string
 	seen := make(map[string]struct{}, len(listed))
@@ -48,6 +133,9 @@ func splitExtracted(outputDir string, listed []string) (members []string, links 
 		}
 	}()
 	for _, entry := range listed {
+		if isOutputRoot(outputDir, entry) {
+			continue
+		}
 		location := memberLocation(outputDir, entry)
 		if location == "" {
 			if outside++; outside <= maxEntryWarnings {
@@ -62,6 +150,9 @@ func splitExtracted(outputDir string, listed []string) (members []string, links 
 		if statErr == nil && info.IsDir() {
 			continue
 		}
+		if err = checkEntryName(rel); err != nil {
+			return nil, nil, 0, err
+		}
 		if _, dup := seen[location]; dup {
 			return nil, nil, 0, memberAnomaly("members that share a name", rel)
 		}
@@ -72,7 +163,16 @@ func splitExtracted(outputDir string, listed []string) (members []string, links 
 		case statErr == nil && info.Mode()&fs.ModeSymlink != 0:
 			linkRels = append(linkRels, rel)
 		default:
-			members = append(members, location)
+			if statErr != nil {
+				if statErr = atLocation(statErr, location); isEnvironmentError(statErr, "", outputDir) {
+					return nil, nil, 0, statErr
+				}
+			}
+			member := settledMember{location: location}
+			if statErr == nil {
+				member.size = info.Size()
+			}
+			members = append(members, member)
 			memberRels = append(memberRels, rel)
 		}
 	}
@@ -88,16 +188,98 @@ func splitExtracted(outputDir string, listed []string) (members []string, links 
 		linkCount++
 	}
 	// A member written through a link is gone once the link is removed
-	// (D-048); two names the file system merged are checkNoCollapse's (D-049).
-	for _, rel := range memberRels {
-		if _, statErr := root.Lstat(rel); errors.Is(statErr, fs.ErrNotExist) {
-			return nil, nil, 0, memberAnomaly("member written through a link", rel)
+	// (D-048), so only a removal can make one; two names the file system merged
+	// are checkNoCollapse's (D-049).
+	for i := 0; len(linkRels) > 0 && i < len(memberRels); i++ {
+		if _, statErr := root.Lstat(memberRels[i]); errors.Is(statErr, fs.ErrNotExist) {
+			return nil, nil, 0, memberAnomaly("member written through a link", memberRels[i])
 		}
 	}
-	if err = checkNoCollapse(outputDir, members); err != nil {
+	if err = checkNoCollapse(outputDir, len(members)); err != nil {
 		return nil, nil, 0, err
 	}
 	return members, links, linkCount, nil
+}
+
+// checkEntryName fails, wrapping plugins.ErrArchiveAnomaly, on an entry
+// (member or link) whose name rel, relative to the output folder, the extract
+// plugin refuses too (extractrule): too long, a component too long, too deep,
+// or a control character.
+func checkEntryName(rel string) error {
+	rel = filepath.ToSlash(rel)
+	switch {
+	case len(rel) > extractrule.MaxNameLen:
+		return memberAnomaly(fmt.Sprintf("a member name is longer than %d bytes", extractrule.MaxNameLen), rel)
+	case extractrule.LongComponent(rel):
+		return memberAnomaly(fmt.Sprintf("a member name has a component longer than %d bytes", extractrule.MaxNameComponent), rel)
+	case extractrule.TooDeep(rel):
+		return memberAnomaly(fmt.Sprintf("a member path has %d folders or more", extractrule.MaxDepth), rel)
+	case extractrule.HasControl(rel):
+		return memberAnomaly("a member name contains a control character", rel)
+	}
+	return nil
+}
+
+// closeRoot closes root, opened on dir, and logs a failure.
+func closeRoot(root *os.Root, dir string) {
+	if err := root.Close(); err != nil {
+		logger.Warn("cannot close the extraction folder", slog.String("folder", dir), slog.String(logErrorKey, err.Error()))
+	}
+}
+
+// isOutputRoot tells whether entry names outputDir itself ("./" of a tar,
+// the folder in full, or an empty name): the root folder, nothing to read.
+func isOutputRoot(outputDir, entry string) bool {
+	name := filepath.Clean(entry)
+	return name == "." || name == filepath.Clean(outputDir)
+}
+
+// enforceBudget keeps members in listed order while they fit limits, with the
+// selection rule of the extract plugin listing: a member over MaxFileSize, or
+// once MaxFiles are kept, or that would bring the kept total over
+// MaxTotalSize, is removed from disk and returned as skipped with Reason
+// NotAnalyzedExtractLimit and its size (skipped bounded by
+// datamodel.MaxListedSubfiles, skippedCount exact).
+func enforceBudget(outputDir string, members []settledMember, limits plugins.ExtractLimits) (kept []settledMember, skipped []datamodel.NotAnalyzedFile, skippedCount int, err error) {
+	var root *os.Root
+	defer func() {
+		if root != nil {
+			closeRoot(root, outputDir)
+		}
+	}()
+	kept = members[:0:0]
+	var keptSize int64
+	for _, m := range members {
+		if extractrule.FitsBudget(m.bytes(), len(kept), keptSize, limits.MaxFileSize, limits.MaxFiles, limits.MaxTotalSize) {
+			kept = append(kept, m)
+			keptSize += m.bytes()
+			continue
+		}
+		if root == nil {
+			if root, err = os.OpenRoot(outputDir); err != nil {
+				return nil, nil, 0, err
+			}
+		}
+		rel := innerName(outputDir, m.location)
+		if err = root.Remove(rel); err != nil {
+			return nil, nil, 0, atLocation(err, m.location)
+		}
+		if len(skipped) < datamodel.MaxListedSubfiles {
+			skipped = append(skipped, datamodel.NotAnalyzedFile{FileName: shownName(rel), Size: m.bytes(), Reason: datamodel.NotAnalyzedExtractLimit})
+		}
+		skippedCount = datamodel.AddCount(skippedCount, 1)
+	}
+	return kept, skipped, skippedCount, nil
+}
+
+// atLocation is err with the path of a *fs.PathError replaced by location:
+// os.Root reports paths relative to its folder, which isEnvironmentError would
+// take for paths outside of it.
+func atLocation(err error, location string) error {
+	if pathErr, ok := errors.AsType[*fs.PathError](err); ok {
+		return &fs.PathError{Op: pathErr.Op, Path: location, Err: pathErr.Err}
+	}
+	return err
 }
 
 // memberAnomaly is the anomaly of the archive found on the member rel.
@@ -126,30 +308,31 @@ func countFiles(outputDir string) (int, error) {
 	return count, err
 }
 
-// checkNoCollapse fails, wrapping plugins.ErrArchiveAnomaly ("members that
-// share a location"), when fewer files lie under outputDir than members were
-// listed: the file system merged two names and one member overwrote another.
-func checkNoCollapse(outputDir string, members []string) error {
+// checkNoCollapse fails, wrapping plugins.ErrArchiveAnomaly, when the files
+// under outputDir are not as many as the members listed: fewer means that the
+// file system merged two names and one member overwrote another ("members
+// that share a location"), more that the extractor wrote files it did not
+// list ("files not listed by the extractor", D-056).
+func checkNoCollapse(outputDir string, members int) error {
 	count, err := countFiles(outputDir)
 	if err != nil {
 		return err
 	}
-	// Fewer, not different: a file xtractr left aside, or one it did not list,
-	// is not a collision.
-	if count < len(members) {
+	switch {
+	case count < members:
 		return fmt.Errorf("%w: members that share a location", plugins.ErrArchiveAnomaly)
+	case count > members:
+		logger.Error("the extractor wrote files it did not list", slog.String("folder", outputDir), slog.Int("files", count), slog.Int("members", members))
+		return fmt.Errorf("%w: files not listed by the extractor", plugins.ErrArchiveAnomaly)
 	}
 	return nil
 }
 
-// memberLocation is where xtractr wrote the member it lists as entry, or "" if
-// that is outside outputDir. xtractr writes every member to
-// Join(outputDir, name) but lists some by that path (cpio) and others by the
-// name the archive declares (tar: relative, or absolute like "/evil.exe"), so
-// an absolute entry not under outputDir is joined too: dropping it would leave
-// a written member unanalyzed. An absolute name that happens to fall under
-// outputDir can only end in an anomaly (duplicate or missing member), never in
-// a member read from elsewhere.
+// memberLocation is where the extractor wrote the member it lists as entry,
+// or "" if that is outside outputDir. An entry that is not an absolute path
+// under outputDir is joined under it, as xtractr writes it (tar names are
+// relative or absolute like "/evil.exe"): a path of the host never leads to a
+// file outside outputDir.
 func memberLocation(outputDir, entry string) string {
 	location := filepath.Clean(entry)
 	if !filepath.IsAbs(location) || !strictlyUnder(outputDir, location) {

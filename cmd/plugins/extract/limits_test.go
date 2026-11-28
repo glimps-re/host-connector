@@ -464,13 +464,13 @@ func TestRealSevenZip_zipWithDeepPathsCreatesNoFolders(t *testing.T) {
 
 func TestGuard_budgetCountsFolders(t *testing.T) {
 	dir := t.TempDir()
-	for i := range 50 {
-		if err := os.MkdirAll(filepath.Join(dir, strconv.Itoa(i), "x"), 0o700); err != nil {
+	for i := range maxDirSlack {
+		if err := os.Mkdir(filepath.Join(dir, strconv.Itoa(i)), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
-	// 2*maxFiles+maxDirSlack = 0 folders allowed.
-	g := &guard{dir: dir, maxFileSize: mib, maxTotal: mib, maxFiles: -maxDirSlack / 2, logger: slog.New(slog.DiscardHandler)}
+	// No file: maxDirSlack folders allowed, and dir itself is one more.
+	g := &guard{dir: dir, maxFileSize: mib, maxTotal: mib, maxFiles: 0, logger: slog.New(slog.DiscardHandler)}
 	if hit := g.measure(); hit == nil || !hit.budget {
 		t.Errorf("measure() = %+v, want a budget breach for the folders created", hit)
 	}

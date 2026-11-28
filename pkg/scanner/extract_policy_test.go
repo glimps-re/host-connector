@@ -98,17 +98,26 @@ var limitSkips = []datamodel.NotAnalyzedFile{
 }
 
 // nestedExtractor yields a member and an inner archive on its first call, and
-// whatever inner does on the next ones.
+// whatever inner does on the next ones. As a compliant extractor, it leaves the
+// inner archive out as skipped when only one file is left in the budget.
 func nestedExtractor(t *testing.T, inner func(outputDir string) (plugins.Extraction, error)) (plugins.ExtractFile, *int) {
 	t.Helper()
 	calls := new(int)
-	return func(_, outputDir string, _ plugins.ExtractLimits) (plugins.Extraction, error) {
+	return func(_, outputDir string, limits plugins.ExtractLimits) (plugins.Extraction, error) {
 		*calls++
 		if *calls == 1 {
 			innerZip, _ := createArchive(t, []string{"inner"})
 			raw, err := os.ReadFile(filepath.Clean(innerZip))
 			if err != nil {
 				return plugins.Extraction{}, err
+			}
+			if limits.MaxFiles < 2 {
+				return plugins.Extraction{
+					Files:        []string{writeMember(t, outputDir, "ok.txt", "fine content")},
+					Size:         12,
+					Skipped:      []datamodel.NotAnalyzedFile{{FileName: "b.zip", Size: int64(len(raw)), Reason: datamodel.NotAnalyzedExtractLimit}},
+					SkippedCount: 1,
+				}, nil
 			}
 			return plugins.Extraction{
 				Files: []string{writeMember(t, outputDir, "ok.txt", "fine content"), writeMember(t, outputDir, "b.zip", string(raw))},
@@ -138,20 +147,25 @@ func TestRecursiveExtract_anArchiveBeyondTheLimitsFollowsTheTooBigPolicy(t *test
 				})
 				f := newPolicyFixture(t, Unanalyzable{TooBig: policy, Encrypted: policy})
 				limit(&f.c.config)
-				if err := f.extract(t); err != nil {
+				err := f.extract(t)
+				if *calls != 1 {
+					t.Errorf("%d extractions, want only the top-level one", *calls)
+				}
+				if policy == PolicyError {
+					// b.zip is left out of the top-level extraction: the archive
+					// fails for good there.
+					if !errors.Is(err, errInnerPermanent) {
+						t.Errorf("recursiveExtract() error = %v, want the archive in error for good", err)
+					}
+					return
+				}
+				if err != nil {
 					t.Fatal(err)
 				}
 				f.drain()
 				f.drain()
 				r := f.only(t)
-				if *calls != 1 {
-					t.Errorf("%d extractions, want only the top-level one", *calls)
-				}
 				switch policy {
-				case PolicyError:
-					if r.Error == nil {
-						t.Errorf("result = %+v, want the archive in error", r)
-					}
 				case PolicyPass:
 					if r.Error != nil || r.Malware || len(r.NotAnalyzedSubfiles) != 1 || r.NotAnalyzedSubfiles[0].FileName != "b.zip" || r.NotAnalyzedSubfiles[0].Reason != datamodel.NotAnalyzedExtractLimit {
 						t.Errorf("result = %+v, want b.zip listed as left out by the limits", r)

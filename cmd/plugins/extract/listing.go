@@ -14,20 +14,16 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
+	"github.com/glimps-re/host-connector/internal/extractrule"
 	"github.com/glimps-re/host-connector/pkg/datamodel"
 )
 
 const (
-	// maxMemberNameLen is the longest member name accepted: no path is longer.
-	maxMemberNameLen = 4096
-	// maxNameComponent is the longest name a file system takes (NAME_MAX).
-	maxNameComponent = 255
-	// maxMemberDepth is the number of path separators from which a member is an
-	// anomaly: nothing legitimate is nested that deep.
-	maxMemberDepth = 64
+	maxMemberNameLen = extractrule.MaxNameLen
+	maxNameComponent = extractrule.MaxNameComponent
+	maxMemberDepth   = extractrule.MaxDepth
 
 	szTypePrefix      = "Type = "
 	szTailSizePrefix  = "Tail Size ="
@@ -398,22 +394,6 @@ func imageFormat(archiveType string) bool {
 	return slices.Contains(imageFormats, archiveType)
 }
 
-// longComponent tells whether a path component of the name is longer than a file
-// system takes (NAME_MAX). 7-Zip lists a backslash as a slash on Linux, so the
-// names it prints are split on "/" only.
-func longComponent(name string) bool {
-	for part := range strings.SplitSeq(name, "/") {
-		if len(part) > maxNameComponent {
-			return true
-		}
-	}
-	return false
-}
-
-func hasControl(name string) bool {
-	return strings.ContainsFunc(name, unicode.IsControl)
-}
-
 func (s *listSink) addLine(line string) error {
 	t := &s.table
 	t.entries++
@@ -435,7 +415,7 @@ func (s *listSink) addLine(line string) error {
 		}
 		zip := s.archiveType == zipType
 		switch {
-		case fp.Name == "" || len(fp.Name) > maxMemberNameLen || longComponent(fp.Name):
+		case fp.Name == "" || len(fp.Name) > maxMemberNameLen || extractrule.LongComponent(fp.Name):
 			s.anomalies = noteAnomaly(s.anomalies, "a folder entry has a name no file system takes")
 			t.unexamined++
 		case fp.Size > 0 || (fp.CompressedSize > 0 && (!zip || fp.CompressedSize != deflateEmptyPacked)):
@@ -473,27 +453,24 @@ func (s *listSink) addLine(line string) error {
 		t.unexamined++
 		return nil
 	}
-	if longComponent(fp.Name) {
+	if extractrule.LongComponent(fp.Name) {
 		// 7z lists it, the extraction cannot create it (NAME_MAX): left alone it
 		// would fail and be retried for ever.
 		s.anomalies = noteAnomaly(s.anomalies, fmt.Sprintf("a member name has a component longer than %d bytes", maxNameComponent))
 		t.unexamined++
 		return nil
 	}
-	if strings.Count(fp.Name, "/") >= maxMemberDepth {
+	if extractrule.TooDeep(fp.Name) {
 		// Not extracted: a path of that depth only serves to create folders.
 		s.anomalies = noteAnomaly(s.anomalies, fmt.Sprintf("a member path has %d folders or more", maxMemberDepth))
 		t.unexamined++
 		return nil
 	}
-	if hasControl(fp.Name) {
+	if extractrule.HasControl(fp.Name) {
 		s.anomalies = noteAnomaly(s.anomalies, "a member name contains a control character")
 	}
 	switch {
-	case size > s.maxFileSize:
-		t.skipped.add(fp.Name, int64(fp.Size), datamodel.NotAnalyzedExtractLimit)
-		t.skippedHashes = append(t.skippedHashes, maphash.String(s.seed, fp.Name))
-	case t.selectedCount >= s.maxFiles || t.selectedSize+max(size, 0) > s.maxTotal:
+	case !extractrule.FitsBudget(size, t.selectedCount, t.selectedSize, s.maxFileSize, s.maxFiles, s.maxTotal):
 		t.skipped.add(fp.Name, int64(fp.Size), datamodel.NotAnalyzedExtractLimit)
 		t.skippedHashes = append(t.skippedHashes, maphash.String(s.seed, fp.Name))
 	default:

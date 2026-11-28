@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/glimps-re/host-connector/internal/extractrule"
 )
 
 // guardInterval is how often the output folder is measured while 7z writes.
@@ -21,9 +23,7 @@ var guardInterval = 250 * time.Millisecond
 // guardEnabled is false only in tests that exercise the check made after 7z.
 var guardEnabled = true
 
-// maxDirSlack is how many folders an extraction may create beyond twice the
-// file budget: folders cost inodes, and RAM on a memory file system.
-const maxDirSlack = 1000
+const maxDirSlack = extractrule.MaxDirSlack
 
 // limitHit is the error of a 7z run that wrote more than the limits allow.
 type limitHit struct {
@@ -79,7 +79,7 @@ func (g *guard) measure() *limitHit {
 		}
 		if d.IsDir() {
 			dirs++
-			if files > g.maxFiles || files+dirs > 2*g.maxFiles+maxDirSlack {
+			if files > g.maxFiles || extractrule.TooManyEntries(files+dirs, g.maxFiles) {
 				hit = &limitHit{budget: true}
 				return fs.SkipAll
 			}

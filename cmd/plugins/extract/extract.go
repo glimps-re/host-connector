@@ -24,6 +24,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/glimps-re/host-connector/internal/extractrule"
 	"github.com/glimps-re/host-connector/pkg/datamodel"
 	"github.com/glimps-re/host-connector/pkg/plugins"
 )
@@ -822,7 +823,7 @@ func (sze *sevenZipExtract) extract(ctx context.Context, archivePath string, ext
 			producedBytes += info.Size()
 		}
 		produced++
-		if hasControl(relPath) {
+		if extractrule.HasControl(relPath) {
 			extraction.anomalies = noteAnomaly(extraction.anomalies, "an extracted file name contains a control character")
 		}
 		return extraction.update(path, relPath)

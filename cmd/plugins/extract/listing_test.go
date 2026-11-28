@@ -261,30 +261,6 @@ func TestScan_errorsLineUnderTheTableIsAnAnomaly(t *testing.T) {
 	}
 }
 
-func TestLongComponent(t *testing.T) {
-	tests := []struct {
-		name string
-		path string
-		want bool
-	}{
-		{name: "short", path: "a/b/c.txt"},
-		{name: "255 bytes", path: "d/" + strings.Repeat("n", maxNameComponent)},
-		{name: "256 bytes", path: strings.Repeat("n", maxNameComponent+1), want: true},
-		{name: "long folder", path: strings.Repeat("n", 300) + "/a.txt", want: true},
-		{name: "254 bytes", path: strings.Repeat("n", maxNameComponent-1)},
-		{name: "128 two-byte runes are 256 bytes", path: strings.Repeat("é", 128), want: true},
-		{name: "127 two-byte runes and a letter are 255 bytes", path: strings.Repeat("é", 127) + "x"},
-		{name: "long path of short components", path: strings.Repeat("dir/", 200) + "a"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := longComponent(tt.path); got != tt.want {
-				t.Errorf("longComponent(%q) = %v, want %v", tt.path, got, tt.want)
-			}
-		})
-	}
-}
-
 func TestListSink_aComponentLongerThanANameIsAnAnomalyAndNotSelected(t *testing.T) {
 	s := newListSink(1<<20, 10, 1<<30)
 	long := "dir/" + strings.Repeat("n", maxNameComponent+1)

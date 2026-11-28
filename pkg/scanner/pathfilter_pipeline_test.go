@@ -262,10 +262,6 @@ func TestPathFilter_rawAndLogicalForms(t *testing.T) {
 			},
 		},
 		{
-			name: "a member with a control character is matched in both forms", file: "pack.zip", extract: archiveOf("ok.txt", "x\n.exe"),
-			forbidden: []string{`x\n\.exe$`}, check: wantForbidden,
-		},
-		{
 			name: "a top-level archive is matched by its logical name", file: "pack\nx.zip", extract: archiveOf("ok.txt"),
 			forbidden: []string{`/in/pack_x\.zip$`}, check: wantForbidden,
 		},
@@ -280,6 +276,16 @@ func TestPathFilter_rawAndLogicalForms(t *testing.T) {
 			tt.check(t, r, r.one(t, tt.file).result)
 		})
 	}
+	t.Run("a member with a control character makes the archive damaged before any rule", func(t *testing.T) {
+		r := runAcc(t, accSetup{
+			files:      map[string]string{"pack.zip": zipOf(t, 10)},
+			extract:    archiveOf("ok.txt", "x\n.exe"),
+			pathFilter: mustPathFilter(t, []string{`x\n\.exe$`}, nil),
+		})
+		if len(r.captures) != 0 || !r.exists(r.in, "pack.zip") || r.exists(r.out, "pack.zip") {
+			t.Errorf("%d actions, in INPUT %t, in OUTPUT %t: want the damaged archive left in place", len(r.captures), r.exists(r.in, "pack.zip"), r.exists(r.out, "pack.zip"))
+		}
+	})
 }
 
 func wantForbidden(t *testing.T, _ *accRun, got datamodel.Result) {

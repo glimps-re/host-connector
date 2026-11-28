@@ -2317,9 +2317,9 @@ func Test_Connector_recursiveExtract(t *testing.T) {
 			args: args{
 				depth: 0,
 			},
-			wantFilesSent: []fileToAnalyze{
-				{filename: "archive_level_2.zip", limitSkipped: true},
-			},
+			// archive_level_1.zip is opened with no file left in the budget: its
+			// members are skipped (extract-limit, too_big policy), none is sent.
+			wantFilesSent: nil,
 		},
 		{
 			name: "ok max depth reached",
@@ -2349,9 +2349,9 @@ func Test_Connector_recursiveExtract(t *testing.T) {
 			args: args{
 				depth: 0,
 			},
-			wantFilesSent: []fileToAnalyze{
-				{filename: "archive_level_0.zip", limitSkipped: true},
-			},
+			// archive_level_0.zip does not fit in the 1-byte budget: it is skipped
+			// (extract-limit, too_big policy), nothing is sent.
+			wantFilesSent: nil,
 		},
 		{
 			name: "ok nested archive till depth 1",

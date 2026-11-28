@@ -240,6 +240,42 @@ func (sze *sevenZipExtract) recoverableAnomaly(anomalies *[]string, step string,
 	sze.logger.Warn("7z reported a recoverable error", slog.String("step", step), slog.String("error", err.Error()))
 }
 
+// sevenZipSignature starts every 7z archive.
+var sevenZipSignature = []byte{'7', 'z', 0xBC, 0xAF, 0x27, 0x1C}
+
+// listRun runs one listing into a fresh sink. A file that 7z calls no archive but
+// that starts with the 7z signature is listed again as a 7z, so that a renamed
+// 7z that is cut shows its damage.
+func (sze *sevenZipExtract) listRun(ctx context.Context, pwd string, args []string, archivePath string, sink *listSink) error {
+	sink.reset()
+	_, err := sze.runStream(ctx, pwd, args, sink.scan, archivePath)
+	if !errors.Is(err, ErrUnsupportedFormat) || !isSevenZipFile(archivePath, sze.logger) {
+		return err
+	}
+	sink.reset()
+	_, err = sze.runStream(ctx, pwd, append([]string{"-t7z"}, args...), sink.scan, archivePath)
+	return err
+}
+
+// isSevenZipFile tells whether the file at path starts with the 7z signature; a
+// file that cannot be read does not.
+func isSevenZipFile(path string, logger *slog.Logger) bool {
+	f, err := os.Open(filepath.Clean(path)) //nolint:gosec // G703: path is the link the plugin made (stage) in its private work directory, toward the file 7z reads; os.OpenRoot cannot follow it
+	if err != nil {
+		return false
+	}
+	defer func() {
+		if e := f.Close(); e != nil {
+			logger.Warn("cannot close an archive after reading its signature", slog.String("error", e.Error()))
+		}
+	}()
+	head := make([]byte, len(sevenZipSignature))
+	if _, err = io.ReadFull(f, head); err != nil {
+		return false
+	}
+	return bytes.Equal(head, sevenZipSignature)
+}
+
 // list streams the listing of the archive into sink, trying each password in
 // turn. Anomalies 7z reports are left in sink.anomalies. A list that did not
 // reach its end is an error unless 7z said why.
@@ -250,8 +286,7 @@ func (sze *sevenZipExtract) list(ctx context.Context, archivePath string, passwo
 	var trace encTrace
 	failed := false
 	for _, pwd := range sze.passwordCandidates(passwords) {
-		*sink = *newListSink(sink.maxFileSize, sink.maxFiles, sink.maxTotal)
-		_, err = sze.runStream(ctx, pwd, args, sink.scan, archivePath)
+		err = sze.listRun(ctx, pwd, args, archivePath, sink)
 		switch {
 		case err == nil:
 		case errors.Is(err, errSevenZipRecoverable):
@@ -521,6 +556,7 @@ func (sze *sevenZipExtract) checkOnly(ctx context.Context, archivePath string, l
 	if err = nopw.list(ctx, archivePath, nil, sink); err != nil {
 		return res, err
 	}
+	defer func() { err = listedThenRefused(err) }()
 	res.anomalies = slices.Clone(sink.anomalies)
 	res.dataFailure, res.listComplete, res.listedEntries = sink.dataFailure, sink.complete, sink.table.entries
 	res.skipped = sink.table.skipped
@@ -579,6 +615,16 @@ func (sze *sevenZipExtract) checkOnly(ctx context.Context, archivePath string, l
 		return res, runErr
 	}
 	return res, nopw.decideEncryption(ctx, archivePath, trace, res.listedEntries, runErr)
+}
+
+// listedThenRefused turns the refusal of an archive that 7z had already listed into
+// damage: "not an archive" is for the listing only, and a file rewritten between
+// two runs of 7z must not become a plain file.
+func listedThenRefused(err error) error {
+	if !errors.Is(err, ErrUnsupportedFormat) {
+		return err
+	}
+	return fmt.Errorf("%w: %w: 7z failed on an archive it had listed: %s", plugins.ErrArchiveAnomaly, plugins.ErrEncryptionPossible, sanitizeOutput(err.Error()))
 }
 
 // isListingContentFailure tells a technical listing that cannot be trusted (not
@@ -740,9 +786,7 @@ func (sze *sevenZipExtract) extract(ctx context.Context, archivePath string, ext
 	var ignoredLinks []string
 	lim := limits
 	if err = sze.extractBatches(ctx, archivePath, extractLocation, passwords, filesToExtract, &extraction, &ignoredLinks, baseAnomalies, lim); err != nil {
-		if errors.Is(err, ErrUnsupportedFormat) {
-			err = fmt.Errorf("%w: %w: 7z failed to extract an archive it had listed: %s", plugins.ErrArchiveAnomaly, plugins.ErrEncryptionPossible, sanitizeOutput(err.Error()))
-		}
+		err = listedThenRefused(err)
 		return
 	}
 

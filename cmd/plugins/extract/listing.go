@@ -179,6 +179,11 @@ func newListSink(maxFileSize int64, maxFiles int, maxTotal int64) *listSink {
 	return &listSink{maxFileSize: maxFileSize, maxFiles: maxFiles, maxTotal: maxTotal, seed: maphash.MakeSeed()}
 }
 
+// reset empties the sink for another run, with the same limits.
+func (s *listSink) reset() {
+	*s = *newListSink(s.maxFileSize, s.maxFiles, s.maxTotal)
+}
+
 type listState int
 
 const (

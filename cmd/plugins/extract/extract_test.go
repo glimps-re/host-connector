@@ -116,7 +116,7 @@ func Test_handleSevenZipError(t *testing.T) {
 			wantSpecificErr: ErrUnsupportedFormat,
 		},
 		{
-			name: "ko the path repeated by 7z, with the line that says why",
+			name: "ko the path repeated by 7z, with the line that says why: damaged (T90-7ZCUT)",
 			args: args{
 				sevenZipErr: sevenZipErr,
 				stderr:      "ERROR: archive.7z : archive.7z\nOpen ERROR: Cannot open the file as [7z] archive\n\nERRORS:\nUnexpected end of archive\n",

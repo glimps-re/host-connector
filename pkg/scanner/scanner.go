@@ -16,9 +16,11 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -549,9 +551,10 @@ func (c *Connector) Start() (err error) {
 
 // ExtractFile can be used to override xtract.ExtractFile method
 //
-// The default extractor applies no limit of its own. Only a file whose type it
-// does not know is reported as plugins.ErrUnsupportedFormat (and handled as a plain
-// file); any other failure is an extraction error. With CheckOnly it checks
+// The default extractor applies no limit of its own. A file it cannot extract is
+// reported as plugins.ErrUnsupportedFormat (analyzed whole up to MaxFileSize,
+// damaged above it), whatever its content made fail; only a failure of the host
+// (isEnvironmentError) is returned as is, and retried. With CheckOnly it checks
 // nothing: it reports nothing and writes nothing, so that the documents and
 // packages are submitted unchecked.
 var ExtractFile plugins.ExtractFile = func(archiveLocation, outputDir string, limits plugins.ExtractLimits) (plugins.Extraction, error) {
@@ -571,12 +574,54 @@ var ExtractFile plugins.ExtractFile = func(archiveLocation, outputDir string, li
 	}
 	size, files, _, err := xtractr.ExtractFile(xFile)
 	switch {
-	case errors.Is(err, xtractr.ErrUnknownArchiveType):
-		return plugins.Extraction{}, fmt.Errorf("%w: %w", plugins.ErrUnsupportedFormat, err)
-	case err != nil:
+	case err == nil:
+		return plugins.Extraction{Size: size, Files: files}, nil
+	case isEnvironmentError(err, archiveLocation, outputDir):
 		return plugins.Extraction{}, err
+	default:
+		// The failures of the content (rpm, cpio, tar, compression, a link of a
+		// member) cannot be listed: a list would miss the next sample.
+		return plugins.Extraction{}, fmt.Errorf("%w: %w", plugins.ErrUnsupportedFormat, err)
 	}
-	return plugins.Extraction{Size: size, Files: files}, nil
+}
+
+// environmentErrnos are the failures of the host, not of the archive: space, i/o,
+// resources, and the transient errors of a network or FUSE file system.
+var environmentErrnos = []syscall.Errno{
+	syscall.ENOSPC, syscall.EDQUOT, syscall.EIO, syscall.EROFS, syscall.EMFILE, syscall.ENFILE, syscall.ENOMEM,
+	syscall.ESTALE, syscall.ETIMEDOUT, syscall.EAGAIN, syscall.EBUSY, syscall.ETXTBSY, syscall.ENOLCK,
+	syscall.EINTR, syscall.ENOTCONN, syscall.ENOBUFS, syscall.ENXIO, syscall.ENODEV,
+}
+
+// isEnvironmentError tells whether err, from the built-in extractor working on
+// archiveLocation into outputDir, is a failure of the host that a retry may put
+// right: space, i/o, resources, cancellation, the archive itself unreadable, or a
+// permission refused anywhere but under outputDir (there, the modes of the members
+// written before cause it).
+func isEnvironmentError(err error, archiveLocation, outputDir string) bool {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		slices.ContainsFunc(environmentErrnos, func(errno syscall.Errno) bool { return errors.Is(err, errno) }) {
+		return true
+	}
+	pathErr, isPathErr := errors.AsType[*fs.PathError](err)
+	if isPathErr && pathErr.Path == archiveLocation {
+		return true
+	}
+	if !errors.Is(err, fs.ErrPermission) {
+		return false
+	}
+	if isPathErr {
+		return !strictlyUnder(outputDir, pathErr.Path)
+	}
+	if linkErr, ok := errors.AsType[*os.LinkError](err); ok {
+		return !strictlyUnder(outputDir, linkErr.New)
+	}
+	return true
+}
+
+// strictlyUnder tells whether p lies under root, root itself excluded.
+func strictlyUnder(root, p string) bool {
+	return p != "" && filepath.Clean(p) != filepath.Clean(root) && pathutil.Under(root, p)
 }
 
 func (c *Connector) ScanFile(ctx context.Context, input string) (err error) {
@@ -1389,10 +1434,11 @@ func (c *Connector) recursiveExtract(archive fileToAnalyze, depth int, totalExtr
 	extractedSize, extractedFiles := extraction.Size, extraction.Files
 	if errors.Is(extractErr, plugins.ErrUnsupportedFormat) && (typed || archive.typeErr) {
 		// Typed as an archive by its content (or not told, which counts as typed)
-		// but refused by the extractor: a file cut before its end keeps the
-		// signature, and what it still holds (an encrypted entry included) is
-		// recoverable. It is not a plain file.
-		extractErr = refusedAsDamaged("an archive")
+		// but refused by the extractor.
+		if extractErr = c.unopenedArchive(archive, "an archive", archiveLogger); extractErr == nil {
+			err = c.sendForAnalyze(archive.named(), archiveLogger)
+			return
+		}
 	}
 	if extractErr != nil && !errors.Is(extractErr, plugins.ErrUnsupportedFormat) && !errors.Is(extractErr, plugins.ErrEncrypted) {
 		err = c.handleExtractFailure(archive, extractErr, archiveLogger)
@@ -1815,7 +1861,9 @@ func (c *Connector) checkZipFamily(file fileToAnalyze, extractedFiles int, extra
 		encrypted.encrypted = true
 		return c.sendForAnalyze(encrypted, fileLogger)
 	case errors.Is(extractErr, plugins.ErrUnsupportedFormat):
-		extractErr = refusedAsDamaged("a zip")
+		if extractErr = c.unopenedArchive(file, "a zip", fileLogger); extractErr == nil {
+			return c.sendForAnalyze(file.named(), fileLogger)
+		}
 	}
 	return c.handleExtractFailure(file, extractErr, fileLogger)
 }
@@ -1862,6 +1910,31 @@ func (c *Connector) extractorState(extractErr error, fileLogger *slog.Logger) er
 	}
 	c.extractorAvailable()
 	return nil
+}
+
+// unopenedArchive tells what becomes of a file the extractor cannot open
+// (plugins.ErrUnsupportedFormat) that is typed as an archive, or whose type
+// could not be read, or a zip-family document: under the size limit of the
+// analysis it is analyzed whole, as a plain file; above it, it is damaged
+// (refusedAsDamaged(kind)). Returns the error to handle, nil to analyze whole.
+func (c *Connector) unopenedArchive(file fileToAnalyze, kind string, logger *slog.Logger) error {
+	// Same comparison as too_big. Above the limit it stays damaged, never too_big:
+	// an archive made unreadable on purpose must not reach the too_big policy.
+	if file.size > c.config.MaxFileSize {
+		return refusedAsDamaged(kind)
+	}
+	// The cut or altered archive whose recoverable entries go unseen is a known
+	// risk accepted by the user: GMalware analyzes the bytes whole.
+	logger.Warn("archive the extractor cannot open analyzed whole", slog.String("type", typeName(file)), slog.Int64("size", file.size))
+	return nil
+}
+
+// typeName is the type of the file for a log.
+func typeName(file fileToAnalyze) string {
+	if file.mtype == nil {
+		return "unknown"
+	}
+	return file.mtype.String()
 }
 
 // refusedAsDamaged is what an extractor that refuses a file typed as an archive

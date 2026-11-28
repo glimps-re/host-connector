@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -30,6 +31,17 @@ const (
 
 	// maxQuotedOutput bounds the 7z output quoted in an error or a log.
 	maxQuotedOutput = 1024
+
+	// openAsPrefix and openAsSuffix frame the line with which 7z refuses to open
+	// a file as the type its name suggested: the type follows the extension, not
+	// the content (random bytes named .exe give [PE]).
+	openAsPrefix = "Open ERROR: Cannot open the file as ["
+	openAsSuffix = "] archive"
+	// cannotOpenAsArchive is what 7z says, after the path of the archive, of a file
+	// no handler opens: on the same line when listing, on the next one when testing.
+	cannotOpenAsArchive = "Cannot open the file as archive"
+	// maxOpenAsType bounds the type of that line: 7-Zip's names are short.
+	maxOpenAsType = 32
 )
 
 var (
@@ -95,8 +107,15 @@ type sevenZipOutput struct {
 	// proving it.
 	encryptionHint bool
 	// hintMembers are the distinct members named by the hint lines.
-	hintMembers  map[string]struct{}
+	hintMembers map[string]struct{}
+	// notAnArchive is set by a line that says no handler opened the file: it is not
+	// an archive whatever else is said, but an unknown line. openAsType is set by
+	// 7z's refusal to open the file as the type of its name: that one is not an
+	// archive only when no line says damage, since 7z prints it too for a 7z it
+	// recognized and found cut (the first volume of a split 7z, a 7z with encrypted
+	// headers cut short), which is an anomaly.
 	notAnArchive bool
+	openAsType   bool
 	notFound     bool
 	recoverable  bool
 	// links are the members 7z refused to create as links.
@@ -121,6 +140,12 @@ func classifyStderr(stderr string, paths []string) sevenZipOutput {
 			stderr = strings.ReplaceAll(stderr, p, pathToken)
 		}
 	}
+	echoes := []string{pathToken}
+	for _, p := range paths {
+		if v := volumeSetName(p); v != "" {
+			echoes = append(echoes, v)
+		}
+	}
 	var out sevenZipOutput
 	lines := strings.Split(stderr, "\n")
 	for i := 0; i < len(lines); i++ {
@@ -128,7 +153,8 @@ func classifyStderr(stderr string, paths []string) sevenZipOutput {
 		if out.sealed {
 			break
 		}
-		if len(out.links) > 0 && isErrorLine(line) && !isLinkLine(line) {
+		kind := kindOf(line)
+		if len(out.links) > 0 && kind != lineOther && !isLinkLine(line) {
 			// A refused link has repeated a name of the archive (the member, then
 			// the target): nothing after it is believed but another refused link,
 			// whatever it says, since the name may have written it. It is damage,
@@ -138,29 +164,119 @@ func classifyStderr(stderr string, paths []string) sevenZipOutput {
 			out.recoverable = true
 			continue
 		}
-		switch {
-		case line == errLinePrefix+pathToken && i+1 < len(lines) && slices.Contains(encryptedOpenLines, lines[i+1]):
-			// Extracting, 7z writes the refusal of an archive with encrypted
-			// headers on two lines (the path, the sentence), listing on one. The
-			// sentence counts only right after the path of the archive, which is
-			// ours: alone it could come from the content.
-			out.wrongPassword = true
-			i++
-		case line == "":
-		case line == "Is not archive":
+		switch kind {
+		case lineNotArchive:
 			out.notAnArchive = true
-		case slices.Contains(recoverableLines, line):
+		case lineOpenAsType:
+			out.openAsType = true
+		case lineRecoverable:
 			out.recoverable = true
-		case strings.HasPrefix(line, errLinePrefix):
-			out.classifyError(strings.TrimPrefix(line, errLinePrefix))
+		case lineError:
+			i = out.classifyErrorLine(lines, i, echoes)
+		case lineOther:
 		}
 	}
 	return out
 }
 
-// isErrorLine tells whether a line of stderr says something about the archive.
-func isErrorLine(line string) bool {
-	return strings.HasPrefix(line, errLinePrefix) || line == "Is not archive" || slices.Contains(recoverableLines, line)
+// lineKind is what a line of stderr says about the archive; lineOther says
+// nothing. Every kind but lineOther counts for the guard of a refused link.
+type lineKind int
+
+const (
+	lineOther lineKind = iota
+	lineNotArchive
+	lineOpenAsType
+	lineRecoverable
+	lineError
+)
+
+func kindOf(line string) lineKind {
+	switch {
+	case line == "Is not archive":
+		return lineNotArchive
+	case isOpenAsTypeError(line):
+		return lineOpenAsType
+	case slices.Contains(recoverableLines, line):
+		return lineRecoverable
+	case strings.HasPrefix(line, errLinePrefix):
+		return lineError
+	default:
+		return lineOther
+	}
+}
+
+// classifyErrorLine reads the "ERROR: " line at i, with the line after it when 7z
+// wrote the path of the archive alone, and returns the index of the last line read.
+func (o *sevenZipOutput) classifyErrorLine(lines []string, i int, echoes []string) int {
+	line := lines[i]
+	var next string
+	if i+1 < len(lines) {
+		next = lines[i+1]
+	}
+	switch {
+	case line == errLinePrefix+pathToken && slices.Contains(encryptedOpenLines, next):
+		// Extracting, 7z writes the refusal of an archive with encrypted
+		// headers on two lines (the path, the sentence), listing on one. The
+		// sentence counts only right after the path of the archive, which is
+		// ours: alone it could come from the content.
+		o.wrongPassword = true
+		return i + 1
+	case line == errLinePrefix+pathToken && slices.Contains(echoes, next):
+		// 7z repeats the path of an archive it cannot open, after it on the same
+		// line when listing, on the next one when testing; the lines that follow
+		// say why, and are classified on their own.
+		return i + 1
+	case line == errLinePrefix+pathToken && next == cannotOpenAsArchive:
+		o.notAnArchive = true
+		return i + 1
+	case isPathEcho(line, echoes):
+	default:
+		o.classifyError(strings.TrimPrefix(line, errLinePrefix))
+	}
+	return i
+}
+
+// isOpenAsTypeError tells whether line is 7z's refusal to open the file as the
+// type its name suggested; the type is 7z's own word, never the archive's.
+func isOpenAsTypeError(line string) bool {
+	rest, ok := strings.CutPrefix(line, openAsPrefix)
+	if !ok {
+		return false
+	}
+	typ, ok := strings.CutSuffix(rest, openAsSuffix)
+	if !ok || typ == "" || len(typ) > maxOpenAsType {
+		return false
+	}
+	for _, r := range typ {
+		if !isOpenAsTypeRune(r) {
+			return false
+		}
+	}
+	return true
+}
+
+func isOpenAsTypeRune(r rune) bool {
+	return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '_' || r == '-'
+}
+
+// isPathEcho tells whether line is 7z repeating, after the path of the archive,
+// its path or its volume-set name (the echoes): both are ours.
+func isPathEcho(line string, echoes []string) bool {
+	rest, ok := strings.CutPrefix(line, errLinePrefix+pathToken+labelSep)
+	return ok && slices.Contains(echoes, rest)
+}
+
+// volumeSetName is the name 7z gives the set of a first volume at path (x.7z for
+// x.7z.001): the name we staged, without its numbered extension; "" for a path
+// that is not one.
+func volumeSetName(path string) string {
+	base := filepath.Base(path)
+	ext := filepath.Ext(base)
+	if len(ext) < 2 || strings.Trim(ext[1:], "0123456789") != "" || len(ext) == len(base) {
+		return ""
+	}
+	return strings.TrimSuffix(base, ext)
 }
 
 // linkName reads the line of a refused link, once for every use: the label, then the
@@ -203,11 +319,8 @@ func (o *sevenZipOutput) classifyError(body string) {
 			}
 			o.hintMembers[rest] = struct{}{}
 		}
-	case label == pathToken && rest == "Cannot open the file as archive":
+	case label == pathToken && rest == cannotOpenAsArchive:
 		o.notAnArchive = true
-	case label == pathToken && rest == pathToken:
-		// 7z repeats the path of an archive it cannot open; the lines that follow
-		// say why, and are classified on their own.
 	case strings.HasPrefix(label, "errno=") && rest == "No such file or directory":
 		o.notFound = true
 	case slices.Contains(recoverableLabels, label) || slices.Contains(recoverableLabels, body):
@@ -298,6 +411,20 @@ func sanitizeOutput(s string) string {
 	return strings.TrimSpace(out)
 }
 
+// unopenable tells that 7z opened no archive level at all. An unknown line wins
+// (a raw error, retried, fails closed), and the type of the name refused together
+// with a line of damage is damage, whatever else 7z said.
+func (o *sevenZipOutput) unopenable() bool {
+	switch {
+	case o.other:
+		return false
+	case o.openAsType:
+		return !o.recoverable
+	default:
+		return o.notAnArchive
+	}
+}
+
 // handleSevenZipError turns the end of a 7z run into an error. A refused link
 // is tolerated only when every error line of 7z is one: anything else wins.
 // paths (the archive, the output folder) are neutralized before classifying.
@@ -320,7 +447,7 @@ func handleSevenZipError(sevenZipErr error, stderr string, logger *slog.Logger, 
 		return nil, ErrInvalidPassword
 	case out.encryptionHint && !out.other:
 		return nil, &encryptionHintError{members: len(out.hintMembers), quoted: quoted}
-	case out.notAnArchive:
+	case out.unopenable():
 		return nil, ErrUnsupportedFormat
 	case out.notFound:
 		return nil, ErrFileNotFound

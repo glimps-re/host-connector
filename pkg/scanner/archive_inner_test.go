@@ -792,22 +792,26 @@ func TestRecursiveExtract_extractionFailureClassification(t *testing.T) {
 		name      string
 		extractor func(string, string, plugins.ExtractLimits) (plugins.Extraction, error)
 		wantErr   bool
+		over      bool
 	}{
-		{"a file typed as an archive that the extractor refuses is not a plain file", func(string, string, plugins.ExtractLimits) (plugins.Extraction, error) {
+		{"a file typed as an archive that the extractor refuses, over the limit, is not a plain file", func(string, string, plugins.ExtractLimits) (plugins.Extraction, error) {
 			return plugins.Extraction{}, fmt.Errorf("x: %w", plugins.ErrUnsupportedFormat)
-		}, true},
+		}, true, true},
+		{"a file typed as an archive that the extractor refuses, under the limit, is analyzed whole", func(string, string, plugins.ExtractLimits) (plugins.Extraction, error) {
+			return plugins.Extraction{}, fmt.Errorf("x: %w", plugins.ErrUnsupportedFormat)
+		}, false, false},
 		{"encrypted goes to the policy of the encrypted files", func(string, string, plugins.ExtractLimits) (plugins.Extraction, error) {
 			return plugins.Extraction{}, fmt.Errorf("x: %w", plugins.ErrEncrypted)
-		}, false},
+		}, false, false},
 		{"any other failure is an extract error", func(string, string, plugins.ExtractLimits) (plugins.Extraction, error) {
 			return plugins.Extraction{}, errors.New("7z killed")
-		}, true},
+		}, true, false},
 		{"nothing extracted while members were left out by the limits is an error under the default policy", func(string, string, plugins.ExtractLimits) (plugins.Extraction, error) {
 			return plugins.Extraction{Skipped: []datamodel.NotAnalyzedFile{{FileName: "big.bin", Reason: datamodel.NotAnalyzedTooBig}}, SkippedCount: 1}, nil
-		}, true},
+		}, true, false},
 		{"an extract-error entry is an error", func(string, string, plugins.ExtractLimits) (plugins.Extraction, error) {
 			return plugins.Extraction{Skipped: []datamodel.NotAnalyzedFile{{FileName: "a.7z", Reason: datamodel.NotAnalyzedExtractError}}, SkippedCount: 1}, nil
-		}, true},
+		}, true, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -832,6 +836,9 @@ func TestRecursiveExtract_extractionFailureClassification(t *testing.T) {
 			info, err := os.Stat(location)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if tt.over {
+				c.config.MaxFileSize = info.Size() - 1
 			}
 			var size int64
 			var files int
@@ -884,8 +891,8 @@ func TestDefaultExtractor_onlyAnUnknownTypeIsAPlainFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	cut = filepath.Join(dir, cut)
-	if _, err := ExtractFile(cut, t.TempDir(), plugins.ExtractLimits{}); err == nil || errors.Is(err, plugins.ErrUnsupportedFormat) {
-		t.Errorf("ExtractFile(truncated zip) error = %v, want an extraction error that is not ErrUnsupportedFormat", err)
+	if _, err := ExtractFile(cut, t.TempDir(), plugins.ExtractLimits{}); !errors.Is(err, plugins.ErrUnsupportedFormat) {
+		t.Errorf("ExtractFile(truncated zip) error = %v, want ErrUnsupportedFormat: a failure of the content is an archive it cannot open", err)
 	}
 }
 

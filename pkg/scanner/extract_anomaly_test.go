@@ -424,15 +424,22 @@ func TestAnalyzeFile_asFileOverMaxFileSizeFollowsTooBig(t *testing.T) {
 	}
 }
 
+// scanAnomalyOver is scanAnomalyWith with the archive one byte over MaxFileSize.
+func scanAnomalyOver(t *testing.T, policy Unanalyzable, extract plugins.ExtractFile) (run *anomalyRun, archive string) {
+	t.Helper()
+	content := realZip(t)
+	return scanSized(t, "a.zip", content, int64(len(content))-1, policy, extract)
+}
+
 func refusedAsNotAnArchive(string, string, plugins.ExtractLimits) (plugins.Extraction, error) {
 	return plugins.Extraction{}, plugins.ErrUnsupportedFormat
 }
 
-// An extractor that refuses a file typed as an archive does not make it a plain
-// file: it is an anomaly with the encryption possible.
+// An extractor that refuses a file typed as an archive above MaxFileSize does not
+// make it a plain file: it is an anomaly with the encryption possible.
 func TestExtractError_aFileTypedAsAnArchiveThatTheExtractorRefusesIsNotAPlainFile(t *testing.T) {
 	t.Run("default: definitive, in INPUT", func(t *testing.T) {
-		run, archive := scanAnomalyWith(t, Unanalyzable{}, refusedAsNotAnArchive)
+		run, archive := scanAnomalyOver(t, Unanalyzable{}, refusedAsNotAnArchive)
 		reports := run.reportList()
 		if len(reports) != 1 || reports[0].Error != errExtractAnomaly.Error() || run.submitted.Load() != 0 {
 			t.Fatalf("reports = %+v, submissions %d, want the fixed definitive error and nothing submitted", reports, run.submitted.Load())
@@ -443,14 +450,14 @@ func TestExtractError_aFileTypedAsAnArchiveThatTheExtractorRefusesIsNotAPlainFil
 		run.assertLeftInPlace(t, archive)
 	})
 	t.Run("as_file with encrypted pass: delivered marked encrypted", func(t *testing.T) {
-		run, _ := scanAnomalyWith(t, Unanalyzable{Encrypted: PolicyPass, ExtractError: PolicyAsFile}, refusedAsNotAnArchive)
+		run, _ := scanAnomalyOver(t, Unanalyzable{Encrypted: PolicyPass, ExtractError: PolicyAsFile}, refusedAsNotAnArchive)
 		reports := run.reportList()
 		if len(reports) != 1 || reports[0].NotAnalyzedReason != datamodel.NotAnalyzedEncrypted {
 			t.Fatalf("reports = %+v, want the archive marked encrypted", reports)
 		}
 	})
 	t.Run("as_file with encrypted error: kept in INPUT", func(t *testing.T) {
-		run, archive := scanAnomalyWith(t, Unanalyzable{ExtractError: PolicyAsFile}, refusedAsNotAnArchive)
+		run, archive := scanAnomalyOver(t, Unanalyzable{ExtractError: PolicyAsFile}, refusedAsNotAnArchive)
 		reports := run.reportList()
 		if len(reports) != 1 || reports[0].Error != errEncryptedOrDamaged.Error() {
 			t.Fatalf("reports = %+v, want the failure of the encrypted policy", reports)
@@ -483,10 +490,11 @@ func TestExtractError_aFileNotTypedAsAnArchiveStaysAPlainFileWhenRefused(t *test
 
 // The rule is the same for a member that is a sub-archive.
 func TestExtractError_aMemberTypedAsAnArchiveThatTheExtractorRefusesFollowsThePolicies(t *testing.T) {
-	inner := realZip(t)
+	outer := realZip(t)
+	inner := append(realZip(t), make([]byte, 100)...)
 	nested := func(policy Unanalyzable) *anomalyRun {
 		var calls atomic.Int32
-		run, _ := scanAnomalyWith(t, policy, func(_, outputDir string, _ plugins.ExtractLimits) (plugins.Extraction, error) {
+		run, _ := scanSized(t, "a.zip", outer, int64(len(inner))-1, policy, func(_, outputDir string, _ plugins.ExtractLimits) (plugins.Extraction, error) {
 			if calls.Add(1) > 1 {
 				return plugins.Extraction{}, plugins.ErrUnsupportedFormat
 			}
@@ -520,7 +528,7 @@ func TestExtractError_aMemberTypedAsAnArchiveThatTheExtractorRefusesFollowsThePo
 // The type is read once, before the extractor reads the file: bytes rewritten
 // while it works do not make the file a plain file after its refusal.
 func TestExtractError_theTypeIsReadBeforeTheExtractorNotAfterItsRefusal(t *testing.T) {
-	run, archive := scanAnomalyWith(t, Unanalyzable{}, func(location, _ string, _ plugins.ExtractLimits) (plugins.Extraction, error) {
+	run, archive := scanAnomalyOver(t, Unanalyzable{}, func(location, _ string, _ plugins.ExtractLimits) (plugins.Extraction, error) {
 		if err := os.WriteFile(location, []byte("now plain text, no signature at all"), 0o600); err != nil {
 			return plugins.Extraction{}, err
 		}
@@ -538,7 +546,7 @@ func TestExtractError_aTypeThatCannotBeReadIsNeverAPlainFile(t *testing.T) {
 	prev := readProbe
 	readProbe = func(io.ReaderAt, []byte) (int, error) { return 0, errors.New("injected read error") }
 	t.Cleanup(func() { readProbe = prev })
-	run, archive := scanAnomalyWith(t, Unanalyzable{}, refusedAsNotAnArchive)
+	run, archive := scanAnomalyOver(t, Unanalyzable{}, refusedAsNotAnArchive)
 	if reports := run.reportList(); len(reports) != 1 || reports[0].Error != errExtractAnomaly.Error() || run.submitted.Load() != 0 {
 		t.Fatalf("reports = %+v, submissions %d, want the definitive anomaly and nothing submitted", reports, run.submitted.Load())
 	}
@@ -552,7 +560,10 @@ func TestExtractError_theBuiltInExtractorRefusingATypedArchiveIsAnAnomaly(t *tes
 	noOpenInputs(t)
 	run := &anomalyRun{done: &outcomes{}}
 	prev := ExtractFile
-	run.extractorFixture = newExtractorFixture(t, refusedAsNotAnArchive, func(c *Config) { c.OnFileDone = run.done.add })
+	run.extractorFixture = newExtractorFixture(t, refusedAsNotAnArchive, func(c *Config) {
+		c.OnFileDone = run.done.add
+		c.MaxFileSize = 100
+	})
 	ExtractFile = prev
 	t.Cleanup(func() { run.conn.Close(context.WithoutCancel(t.Context())) })
 	var buf bytes.Buffer
@@ -682,7 +693,6 @@ func TestZipFamily_whatTheCheckFindsFollowsThePolicies(t *testing.T) {
 		return fmt.Errorf("7z: %w: %w", plugins.ErrArchiveAnomaly, plugins.ErrEncryptionPossible)
 	}
 	structural := func() error { return fmt.Errorf("7z: %w", plugins.ErrArchiveAnomaly) }
-	notAnArchive := func() error { return plugins.ErrUnsupportedFormat }
 	tests := []struct {
 		name   string
 		policy Unanalyzable
@@ -697,8 +707,6 @@ func TestZipFamily_whatTheCheckFindsFollowsThePolicies(t *testing.T) {
 		{"damaged, as_file and encrypted error", Unanalyzable{ExtractError: PolicyAsFile}, damaged, "kept"},
 		{"structural, default", Unanalyzable{}, structural, "kept"},
 		{"structural, as_file", Unanalyzable{ExtractError: PolicyAsFile}, structural, "extract-error"},
-		{"not an archive although typed as a zip, default", Unanalyzable{Encrypted: PolicyPass}, notAnArchive, "kept"},
-		{"not an archive although typed as a zip, as_file and encrypted pass", Unanalyzable{Encrypted: PolicyPass, ExtractError: PolicyAsFile}, notAnArchive, "encrypted"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -894,7 +902,10 @@ func TestTyping_bytesRewrittenAfterTheDispatchDoNotMakeAPlainFile(t *testing.T) 
 		t.Cleanup(func() { readProbe = prev })
 		noOpenInputs(t)
 		run := &anomalyRun{done: &outcomes{}}
-		run.extractorFixture = newExtractorFixture(t, refusedAsNotAnArchive, func(c *Config) { c.OnFileDone = run.done.add })
+		run.extractorFixture = newExtractorFixture(t, refusedAsNotAnArchive, func(c *Config) {
+			c.OnFileDone = run.done.add
+			c.MaxFileSize = int64(len(realZip(t))) - 1
+		})
 		run.conn.RegisterOnReport(func(r *datamodel.Report) {
 			run.mu.Lock()
 			run.reports = append(run.reports, r)

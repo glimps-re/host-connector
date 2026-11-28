@@ -323,7 +323,7 @@ A member is bounded only by what is left of `recursive_extract_max_size`; `max_f
 - **`encrypted`** (`error` | `pass` | `mitigate`, default `error`): Archives protected by an unknown password. This also covers damaged archives that may hide encrypted content.
 - **`empty`** (`pass` | `skip` | `mitigate`, default `pass`): Files of size 0. `pass` delivers a new empty file, `skip` leaves the file in place with a warning. `pass` is refused with `move.mode: rename`. If the key is absent with `rename`, `skip` is used.
 - **`analysis_error`** (`error` | `pass` | `mitigate`, default `error`): Files GMalware failed to analyze. A file with a detection is always malware, whatever this value.
-- **`extract_error`** (`error` | `as_file`, default `error`): Archives the extractor finds damaged or inconsistent. `error` leaves them in place and does not retry until they change. `as_file` analyzes the archive as a plain file, but only when the extractor proved it holds no encrypted content. Otherwise the archive follows `encrypted`. A console warning `extract-error-as-file` is raised while `as_file` is set.
+- **`extract_error`** (`error` | `as_file`, default `error`): Archives the extractor finds damaged or inconsistent. An archive it cannot open at all counts only above `max_file_size`; up to it, the archive is analyzed whole. `error` leaves them in place and does not retry until they change. `as_file` analyzes the archive as a plain file, but only when the extractor proved it holds no encrypted content. Otherwise the archive follows `encrypted`. A console warning `extract-error-as-file` is raised while `as_file` is set.
 
 **Risk of `pass`:** a depositor can often make an analysis fail or an archive unreadable on purpose. `pass` then lets unverified files through. Prefer `error` or `mitigate`.
 
@@ -402,7 +402,7 @@ Connector Manager connection, used by the `agent` command:
 
 When `extract` is enabled, archives are unpacked and each member is analyzed. Archives inside archives are extracted too, within the [extraction limits](#extraction-settings).
 
-**Supported formats:** ZIP, GZIP, TAR, BZIP2, RAR, 7Z, ISO, Brotli, LZ4, XZ, Zstandard, S2, Snappy, Zlib, LZW, plus the formats of the extract plugin (7-Zip).
+**Supported formats:** ZIP, GZIP, TAR, BZIP2, RAR, 7Z, ISO, Brotli, LZ4, XZ, Zstandard, S2, Snappy, Zlib, LZW, plus the formats of the extract plugin (7-Zip). Without the extract plugin, an archive whose format the built-in extractor does not know (CAB, CHM, XAR, OVA...) is handled as an archive the extractor cannot open (see below).
 
 **Conditions to attempt extraction:**
 - file size must be > `extract_min_size`, unless the file is an archive of a known format
@@ -457,7 +457,8 @@ A DMG (`application/x-apple-diskimage`) is recognized by its UDIF trailer (the l
 - If any member is malicious, the whole archive is malicious. Members are never removed from an archive.
 - Members are extracted to the work directory and cleaned up after analysis.
 - An archive with a member that could not be analyzed stays in place, unless `unanalyzable_policy` decides otherwise.
-- A file typed as an archive that cannot be opened (truncated, corrupted) is handled as damaged (`extract_error`). It stays in INPUT by default.
+- An archive the extractor cannot open at all (truncated before its index, corrupted start, a format it does not know or cannot extract, or random bytes with an archive extension) is analyzed whole as a plain file when it is not larger than `max_file_size`, and delivered or blocked on its verdict; a warning is logged. Above `max_file_size`, when it is typed as an archive (or its type cannot be read, or it is an office document or package), it is handled as damaged (`extract_error`) and stays in INPUT by default. The same rule holds for archive members. Its recoverable entries are not extracted: see the known risk in the CHANGELOG.
+- An archive that is opened and then found damaged (data after its end, CRC or header errors, inconsistent listing) is handled as damaged (`extract_error`), whatever its size; so is a 7z or zip that 7-Zip recognizes and finds cut (the first volume of a split 7z, a 7z with encrypted headers cut short), whatever its name or extension.
 - Office documents and packages (docx, xlsx, pptx, odt, epub, jar, apk) are analyzed whole. They are first checked for encrypted members, which follow `encrypted`.
 - Zip bombs (members declaring more than 3 GB with a ratio over 100) are reported and not extracted.
 

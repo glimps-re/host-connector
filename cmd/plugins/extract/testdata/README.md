@@ -86,3 +86,12 @@ members, no anomaly.
 | appended.vmdk.gz | 262144 | d65e6300401c6b823c3d016de529c73eac56a2c584d89139ee19b357d1246f03 | f8637a7737301b5fdda4fdfaf621928426a879e5868ccfc3f1ba0f1289eaa0a9 | 6426 |
 | clean.vdi.gz | 1049600 | 96962808f5d81f5002f03031d6354693501ac55e98fcf6ccb742fcef5bfb58fc | 20c16483f47970db964600f8c1a7f38f41cebc3f6042f8eb8976383ca886a200 | 2350 |
 | clean.vmdk.gz | 196608 | 0486c0eb65335068fd1dd56d3d671d4ffa561331e77f93d082352f141a82652f | 956bd2fd04ab9976bfc6a1940f5b189dbba2d81746b2750dafc48e542058b46f | 1733 |
+
+## VMDK samples of connector-manager-test (T90b)
+
+Benign samples of `samples/file/archive/`, `gzip -9n`, unzipped by the tests.
+
+| File | Content | Unzipped size | SHA256 of the unzipped file |
+| --- | --- | --- | --- |
+| test.vmdk.gz | monolithicSparse VMDK, 3 members (`test1`, `folder/test2`, `folder/test3`) | 196608 | 8ee3da99062f6d4e74d4dcaddb981fc617be1d7b86c0d009424f4f4d69ac2047 |
+| streamOptimized.vmdk.gz | `test_streamOptimized.vmdk`, streamOptimized VMDK (compressed grains) | 132096 | 340cbd5a793fb4b6f5b0efff0296dfe1ceec1407d15aa23fb79c98df80e5b7ce |

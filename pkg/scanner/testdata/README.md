@@ -7,3 +7,17 @@
 
 `test.dmg.gz` is unzipped in memory by the tests (`compress/gzip`, bounded by
 `io.LimitReader`), and also by the extract plugin tests.
+
+## Archives the built-in extractor does not know (T90b)
+
+Benign samples kept in `samples/file/archive/` of connector-manager-test, `gzip -9n`
+of the file; the tests unzip them (`compress/gzip`, `io.LimitReader`) and check the
+SHA256 of the unzipped file.
+
+| File | Format | Unzipped size | SHA256 of the unzipped file |
+| --- | --- | --- | --- |
+| test.xar.gz | xar | 9477 | d658ed262d98a51967f3dc4c5fed5c15f5a665dba40a23f2ea475fdf44aa3740 |
+| test.cab.gz | cab | 9073 | 17fcd0df41309ad92694aef72992fa147c0f31e9aa91ef1c1a3d175bfde085d5 |
+| test.chm.gz | chm | 19664 | c328186f34eaf566878da29974a57e86da054e116401fb734fa9162f351734f2 |
+| test.ova.gz | tar (an OVA) | 143360 | 69d8c7272ed52bae59ebf33e309b6dd1efafc9ae58c162207832badb88aa6458 |
+| test.rpm.gz | rpm (xtractr fails on a hard link of its cpio, D-046) | 8259 | 06c4b29127673dc83292455be72810718b4851858367d6e9caa9de709bb0be30 |

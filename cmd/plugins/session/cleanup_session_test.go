@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,9 +15,15 @@ import (
 	"time"
 )
 
+type removal struct {
+	rel       string
+	olderThan time.Duration
+}
+
 type removals struct {
-	mu    sync.Mutex
-	calls []string
+	mu      sync.Mutex
+	entries []removal
+	calls   []string
 }
 
 func (r *removals) list() []string {
@@ -25,12 +32,50 @@ func (r *removals) list() []string {
 	return append([]string(nil), r.calls...)
 }
 
+func (r *removals) count() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.entries)
+}
+
+func (r *removals) countOf(rel string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := 0
+	for _, e := range r.entries {
+		if e.rel == rel {
+			n++
+		}
+	}
+	return n
+}
+
+func (r *removals) first() removal {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.entries) == 0 {
+		return removal{}
+	}
+	return r.entries[0]
+}
+
+// youngStats is what a cleanup reports when it kept a folder for being too recent.
+var youngStats = cleanupStats{kept: 1, young: 1}
+
+func young(context.Context) (cleanupStats, error) { return youngStats, nil }
+
+func sessionID(i int) string { return fmt.Sprintf("s%03d", i) }
+
+// settle gives a goroutine that must stay idle the time to prove it.
+func settle() { time.Sleep(100 * time.Millisecond) }
+
 func recordRemoveDirs(t *testing.T, f *retentionFixture, fn func(ctx context.Context) (cleanupStats, error)) *removals {
 	t.Helper()
 	r := &removals{}
-	f.p.removeDirs = func(ctx context.Context, root, rel string, _ time.Duration, _ string) (cleanupStats, error) {
+	f.p.removeDirs = func(ctx context.Context, root, rel string, olderThan time.Duration, _ string) (cleanupStats, error) {
 		r.mu.Lock()
 		r.calls = append(r.calls, filepath.Join(root, rel))
+		r.entries = append(r.entries, removal{rel, olderThan})
 		r.mu.Unlock()
 		if fn != nil {
 			return fn(ctx)
@@ -38,6 +83,24 @@ func recordRemoveDirs(t *testing.T, f *retentionFixture, fn func(ctx context.Con
 		return cleanupStats{}, nil
 	}
 	return r
+}
+
+// blockCleanups makes every cleanup wait until the returned free is called, or
+// until its context ends.
+func blockCleanups(t *testing.T, f *retentionFixture) (calls *removals, free func()) {
+	t.Helper()
+	release := make(chan struct{})
+	var once sync.Once
+	free = func() { once.Do(func() { close(release) }) }
+	t.Cleanup(free)
+	calls = recordRemoveDirs(t, f, func(ctx context.Context) (cleanupStats, error) {
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return cleanupStats{}, nil
+	})
+	return calls, free
 }
 
 func TestSession_emptyFoldersAreRemovedAfterTheReportIsWritten(t *testing.T) {
@@ -142,19 +205,9 @@ func TestSession_aStuckCleanupNeverHoldsBackAReport(t *testing.T) {
 
 func TestSession_aFullQueueDropsTheCleanupAndKeepsTheReport(t *testing.T) {
 	f := newRetention(t, Config{RemoveEmptyDirs: true, CleanupTimeout: time.Hour})
-	release := make(chan struct{})
-	var once sync.Once
-	free := func() { once.Do(func() { close(release) }) }
-	recordRemoveDirs(t, f, func(ctx context.Context) (cleanupStats, error) {
-		select {
-		case <-release:
-		case <-ctx.Done():
-		}
-		return cleanupStats{}, nil
-	})
-	t.Cleanup(free)
+	_, free := blockCleanups(t, f)
 	for i := range 2*maxCleanupQueue + 2 {
-		f.p.queueCleanup(string(rune('a' + i%26)))
+		f.p.queueCleanup(sessionID(i))
 	}
 	if !f.p.cleanupDropped.Load() {
 		t.Error("a full queue must drop and say so")

@@ -48,10 +48,17 @@ type SessionPlugin struct {
 	// cleanupQueue feeds the one goroutine that removes the empty folders of
 	// the sessions whose report is written, so that no report ever waits for it;
 	// nil when the option is off. cleanupDone is closed when that goroutine ends.
-	cleanupQueue   chan string
+	cleanupQueue   chan cleanupRequest
 	cleanupDone    chan struct{}
 	cleanupDropped atomic.Bool
 	removeDirs     emptyDirsRemover
+	// retryAfter is test-only: never set in production. When positive, it
+	// replaces emptyDirAge as the delay of a deferred cleanup.
+	retryAfter time.Duration
+	// retryMu guards retryTimers, the armed deferred cleanups by session id: the
+	// loop stops them all when it ends, so none outlives the plugin.
+	retryMu     sync.Mutex
+	retryTimers map[string]*time.Timer
 
 	// runCtx is cancelled by Close: the attempts of the monitor stop and give
 	// their sessions back to the closing list.
@@ -1094,51 +1101,157 @@ func (p *SessionPlugin) startCleanup() {
 		return
 	}
 	p.removeDirs = removeEmptyDirs
-	p.cleanupQueue = make(chan string, maxCleanupQueue)
+	p.cleanupQueue = make(chan cleanupRequest, maxCleanupQueue)
 	p.cleanupDone = make(chan struct{})
+	p.retryMu.Lock()
+	p.retryTimers = make(map[string]*time.Timer)
+	p.retryMu.Unlock()
 	go p.cleanupLoop(p.runCtx, p.cleanupQueue, p.cleanupDone)
+}
+
+// cleanupRequest is one cleanup of the folders of a session.
+type cleanupRequest struct {
+	id      string
+	attempt int
 }
 
 // queueCleanup asks for the removal of the empty folders of a session. It never
 // waits, and does nothing once the plugin is stopping: a report is never held
 // back by a cleanup, and a cleanup never runs in the time of Close.
 func (p *SessionPlugin) queueCleanup(id string) {
-	if p.cleanupQueue == nil || p.runCtx.Err() != nil {
+	p.enqueueCleanup(cleanupRequest{id: id})
+}
+
+func (p *SessionPlugin) enqueueCleanup(req cleanupRequest) {
+	if p.cleanupQueue == nil {
+		return
+	}
+	p.sendCleanup(p.runCtx.Done(), p.cleanupQueue, req)
+}
+
+// isDone tells whether stopped, the Done channel of a run, is closed.
+func isDone(stopped <-chan struct{}) bool {
+	select {
+	case <-stopped:
+		return true
+	default:
+		return false
+	}
+}
+
+// sendCleanup puts req in queue without waiting, and drops it with a warning
+// when the queue is full. It takes the stop channel and queue of the run that owns
+// them: a late call must never read the fields of a newer run.
+func (p *SessionPlugin) sendCleanup(stopped <-chan struct{}, queue chan<- cleanupRequest, req cleanupRequest) {
+	if queue == nil || isDone(stopped) {
 		return
 	}
 	select {
-	case p.cleanupQueue <- id:
+	case queue <- req:
 	default:
-		if p.cleanupDropped.CompareAndSwap(false, true) {
-			p.logger.Warn("too many sessions wait for the removal of their empty folders: some are left", slog.Int("queue", maxCleanupQueue))
-		}
+		p.warnCleanupDropped()
 	}
+}
+
+func (p *SessionPlugin) warnCleanupDropped() {
+	if p.cleanupDropped.CompareAndSwap(false, true) {
+		p.logger.Warn("too many sessions wait for the removal of their empty folders: some are left", slog.Int("queue", maxCleanupQueue))
+	}
+}
+
+// requeueCleanup queues req again once after has passed, unless the plugin has
+// stopped by then. At most one deferred cleanup is armed per session, and at
+// most maxCleanupQueue in all. It is called by the cleanup goroutine, where the
+// queue and the context of the run are stable.
+func (p *SessionPlugin) requeueCleanup(req cleanupRequest, after time.Duration) {
+	p.retryMu.Lock()
+	defer p.retryMu.Unlock()
+	stopped, queue, timers := p.runCtx.Done(), p.cleanupQueue, p.retryTimers
+	if timers == nil || isDone(stopped) {
+		return
+	}
+	if _, armed := timers[req.id]; armed {
+		return
+	}
+	if len(timers) >= maxCleanupQueue {
+		p.warnCleanupDropped()
+		return
+	}
+	var timer *time.Timer
+	timer = time.AfterFunc(after, func() {
+		p.retryMu.Lock()
+		armed := timers[req.id] == timer
+		if armed {
+			delete(timers, req.id)
+		}
+		p.retryMu.Unlock()
+		if armed {
+			p.sendCleanup(stopped, queue, req)
+		}
+	})
+	timers[req.id] = timer
+}
+
+// stopRetries stops every armed deferred cleanup.
+func (p *SessionPlugin) stopRetries() {
+	p.retryMu.Lock()
+	defer p.retryMu.Unlock()
+	for _, timer := range p.retryTimers {
+		timer.Stop()
+	}
+	p.retryTimers = nil
 }
 
 // cleanupLoop takes its context and channels as parameters, for the same reason
 // as sessionMonitor.
-func (p *SessionPlugin) cleanupLoop(ctx context.Context, queue <-chan string, done chan<- struct{}) {
+func (p *SessionPlugin) cleanupLoop(ctx context.Context, queue <-chan cleanupRequest, done chan<- struct{}) {
 	defer close(done)
+	defer p.stopRetries()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case id := <-queue:
+		case req := <-queue:
 			if len(queue) == 0 {
 				p.cleanupDropped.Store(false)
 			}
-			p.cleanup(ctx, id)
+			p.runCleanup(ctx, req)
 		}
 	}
+}
+
+// runCleanup runs one cleanup and, when it kept folders only because they were
+// too recent, defers the next attempt until they are old enough.
+func (p *SessionPlugin) runCleanup(ctx context.Context, req cleanupRequest) {
+	stats := p.cleanup(ctx, req.id)
+	if stats.young == 0 || ctx.Err() != nil {
+		return
+	}
+	if req.attempt >= maxCleanupRetries {
+		p.logger.Info("empty folders of a session are left: still too recent after the last attempt",
+			slog.String(sessionIDLogKey, req.id), slog.Int("young", stats.young))
+		return
+	}
+	age := p.emptyDirAge()
+	if p.retryAfter > 0 {
+		age = p.retryAfter
+	}
+	req.attempt++
+	p.requeueCleanup(req, age)
+}
+
+// emptyDirAge is the least age of an empty folder for its removal.
+func (p *SessionPlugin) emptyDirAge() time.Duration {
+	return max(p.config.Delay, minEmptyDirAge)
 }
 
 // cleanup removes the empty folders below the folder of a session within
 // cleanup_timeout. The root folder, the folder of the session and the work
 // directory stay.
-func (p *SessionPlugin) cleanup(parent context.Context, id string) {
+func (p *SessionPlugin) cleanup(parent context.Context, id string) cleanupStats {
 	ctx, cancel := context.WithTimeout(parent, p.config.CleanupTimeout)
 	defer cancel()
-	stats, err := p.removeDirs(ctx, p.config.RootFolder, filepath.FromSlash(id), p.config.Delay, p.workDir)
+	stats, err := p.removeDirs(ctx, p.config.RootFolder, filepath.FromSlash(id), p.emptyDirAge(), p.workDir)
 	attrs := []any{slog.String(sessionIDLogKey, id), slog.Int("removed", stats.removed), slog.Int("kept", stats.kept), slog.Int("failed", stats.failed)}
 	switch {
 	case errors.Is(err, errTooDeep):
@@ -1150,6 +1263,7 @@ func (p *SessionPlugin) cleanup(parent context.Context, id string) {
 	case stats.removed > 0:
 		p.logger.Info("empty folders removed", attrs...)
 	}
+	return stats
 }
 
 // fallbackOrLose writes the JSON report of a session after cause made the normal

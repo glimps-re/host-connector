@@ -212,8 +212,13 @@ func (c *cleaner) child(fd int, name, path string, st *unix.Stat_t, depth int) b
 	mtime := time.Unix(cst.Mtim.Unix())
 	emptyNow := c.walk(cfd, path, depth)
 	closeFd(cfd)
-	if !emptyNow || c.now.Sub(mtime) < c.olderThan {
+	if !emptyNow {
 		c.stats.kept++
+		return false
+	}
+	if c.now.Sub(mtime) < c.olderThan {
+		c.stats.kept++
+		c.stats.young++
 		return false
 	}
 	switch err = unix.Unlinkat(fd, name, unix.AT_REMOVEDIR); {

@@ -599,7 +599,7 @@ Groups files into sessions by folder, and writes one consolidated report per ses
 | `inflight_timeout` | `24h` | Longest a session is held open by files still waiting or processing |
 | `max_duration` | `24h` | Longest a session stays open, whatever its activity |
 | `max_spool_size` | `1GiB` | Size of a session's pending reports on disk that closes it (at least `1MiB`) |
-| `remove_empty_dirs` | `true` | Remove empty folders below a session once its report is written (Linux only) |
+| `remove_empty_dirs` | `true` | Remove empty folders below a session once its report is written (Linux only). A folder is removed only when it is unchanged for at least `delay` (never less than 1 minute), so a slow copy is not cut between two files; folders kept for being too recent are cleaned again after that time, up to 3 times |
 | `cleanup_timeout` | `2m` | Time given to that removal for one session |
 
 ```yaml

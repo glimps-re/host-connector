@@ -32,6 +32,7 @@ import (
 	"github.com/glimps-re/go-gdetect/pkg/gdetect"
 	"github.com/glimps-re/host-connector/internal/displaytext"
 	"github.com/glimps-re/host-connector/internal/pathutil"
+	"github.com/glimps-re/host-connector/internal/safepath"
 	"github.com/glimps-re/host-connector/pkg/config"
 	"github.com/glimps-re/host-connector/pkg/datamodel"
 	"github.com/glimps-re/host-connector/pkg/plugins"
@@ -315,20 +316,16 @@ func submissionLabel(p string) string {
 
 // memberLogicalPath builds the logical path of an extracted file from rel, the
 // path it was really extracted to relative to the extraction folder, never from
-// the name the archive declares. A member that resolved outside that folder
-// (inside is false) keeps only its base name. Control characters become "_"
+// the name the archive declares. Control characters become "_"
 // (see sanitizeControl). The result is ambiguous
 // by nature: "/in/a.zip/b.zip/x" names a file of a folder b.zip as well as one
 // of a nested archive b.zip.
-func memberLogicalPath(parent, rel string, inside bool, location string) string {
-	return sanitizeControl(memberRawPath(parent, rel, inside, location))
+func memberLogicalPath(parent, rel string) string {
+	return sanitizeControl(memberRawPath(parent, rel))
 }
 
 // memberRawPath is memberLogicalPath before the characters are replaced.
-func memberRawPath(parent, rel string, inside bool, location string) string {
-	if !inside {
-		rel = filepath.Base(location)
-	}
+func memberRawPath(parent, rel string) string {
 	return joinMember(parent, filepath.ToSlash(rel))
 }
 
@@ -571,11 +568,21 @@ var ExtractFile plugins.ExtractFile = func(archiveLocation, outputDir string, li
 		OutputDir: outputDir,
 		FileMode:  0o600,
 		DirMode:   0o700,
+		// The core hands the archive as a /proc/self/fd link (extractSource).
+		AllowSymlinks: true,
 	}
 	size, files, _, err := xtractr.ExtractFile(xFile)
+	var members []string
+	var links []datamodel.NotAnalyzedFile
+	var linkCount int
+	if err == nil {
+		members, links, linkCount, err = splitExtracted(outputDir, files)
+	}
 	switch {
 	case err == nil:
-		return plugins.Extraction{Size: size, Files: files}, nil
+		return plugins.Extraction{Size: size, Files: members, Links: links, LinksCount: linkCount}, nil
+	case errors.Is(err, plugins.ErrArchiveAnomaly):
+		return plugins.Extraction{}, err
 	case isEnvironmentError(err, archiveLocation, outputDir):
 		return plugins.Extraction{}, err
 	default:
@@ -812,23 +819,6 @@ func (c *Connector) handleRestoredFile(location string, sha256 string, size int6
 	// The report goes out whatever the actions did: a restored file whose move
 	// failed is in error in its report, as any other file.
 	c.addReport(report)
-	return
-}
-
-func (c *Connector) checkExtractedFile(location string) (fileSHA256 string, fileSize int64, err error) {
-	info, err := os.Stat(location)
-	if err != nil {
-		return
-	}
-	fileSize = info.Size()
-	if info.Size() <= 0 {
-		err = errEmptyFile
-		return
-	}
-	fileSHA256, err = getFileSHA256(location)
-	if err != nil {
-		return
-	}
 	return
 }
 
@@ -1460,7 +1450,7 @@ func (c *Connector) recursiveExtract(archive fileToAnalyze, depth int, totalExtr
 	*totalExtractedSize += int64(extractedSize)
 	*totalExtractedFiles += len(extractedFiles) // add all extracted files in total, including sub-archives
 
-	archiveLogger.Debug("archive extraction successful", slog.String("extracted files", fmt.Sprintf("%v", extractedFiles)))
+	archiveLogger.Debug("archive extraction successful", slog.Int("extracted files", len(extractedFiles)))
 	eStatus := archiveStatus{
 		archiveLocation: archive.location,
 		identity:        archive.identity,
@@ -1534,61 +1524,46 @@ func (c *Connector) recursiveExtract(archive fileToAnalyze, depth int, totalExtr
 	for i, fileLocation := range extractedFiles {
 		fileLogger := archiveLogger.With(slog.Int("depth", depth), slog.String("subfile", fileLocation))
 
-		var fileSHA256 string
-		var fileSize int64
-		fileSHA256, fileSize, err = c.checkExtractedFile(fileLocation)
+		relPath := innerName(outputDir, fileLocation)
+		var member extractedMember
+		member, err = checkExtractedFile(outputDir, fileLocation)
 		if err != nil {
 			fileLogger.Warn("skipping file", slog.String(logReasonKey, err.Error()))
-			if removeErr := os.Remove(fileLocation); removeErr != nil {
-				fileLogger.Warn("could not remove file")
-			}
-			relName := innerName(outputDir, fileLocation)
-			var finished, ok bool
-			if errors.Is(err, errEmptyFile) {
-				finished, ok = c.archiveStatus.skipInner(archiveID, datamodel.NotAnalyzedFile{FileName: relName, Reason: datamodel.NotAnalyzedEmpty})
-			} else {
-				finished, ok = c.archiveStatus.addInnerError(archiveID, relName, memberCause(err))
+			var skipped datamodel.NotAnalyzedReason
+			switch {
+			case errors.Is(err, errEmptyFile):
+				skipped = datamodel.NotAnalyzedEmpty
+			case errors.Is(err, safepath.ErrSymlink):
+				skipped = datamodel.NotAnalyzedSymlink
 			}
 			// The member is dealt with: err must not leak out of the function,
 			// the archive lives on and is finished by whoever ends its last file.
+			cause := memberCause(err)
 			err = nil
-			if !ok {
-				continue
-			}
-			if finished {
-				archiveLogger.Warn("all files from archive skipped")
-				if finishErr := c.finishArchiveAnalysis(archiveID); finishErr != nil {
-					archiveLogger.Error("could not finish archive analysis after all files skipped", slog.String(logErrorKey, finishErr.Error()))
-				}
+			if c.settleMember(archiveID, relPath, skipped, cause, true, archiveLogger) {
 				return
 			}
 			continue
 		}
-		relPath, relErr := filepath.Rel(outputDir, fileLocation)
-		if relErr != nil {
-			relPath = fileLocation
+		if member.typeErr != nil {
+			fileLogger.Debug("type of the member could not be read", slog.String(logErrorKey, member.typeErr.Error()))
 		}
-		memberType, memberTypeErr := detectFileType(fileLocation, fileSize)
-		if memberTypeErr != nil {
-			fileLogger.Debug("type of the member could not be read", slog.String(logErrorKey, memberTypeErr.Error()))
-		}
-		memberInside := relErr == nil && pathutil.Under(outputDir, fileLocation)
 		subFile := fileToAnalyze{
 			location:           fileLocation,
 			archiveID:          archiveID,
 			filename:           relPath,
-			logicalPath:        memberLogicalPath(archive.logical(), relPath, memberInside, fileLocation),
+			logicalPath:        memberLogicalPath(archive.logical(), relPath),
 			archiveLocation:    archive.location,
-			sha256:             fileSHA256,
-			size:               fileSize,
+			sha256:             member.sha256,
+			size:               member.size,
 			archiveTopLocation: archive.archiveTopLocation,
 			run:                archive.run,
-			zipFamily:          c.zipFamily(memberType),
-			mtype:              memberType,
-			typeErr:            memberTypeErr != nil,
+			zipFamily:          c.zipFamily(member.mtype),
+			mtype:              member.mtype,
+			typeErr:            member.typeErr != nil,
 			typeRead:           true,
 		}
-		if raw := memberRawPath(archive.rawLogical(), relPath, memberInside, fileLocation); raw != subFile.logicalPath {
+		if raw := memberRawPath(archive.rawLogical(), relPath); raw != subFile.logicalPath {
 			subFile.rawPath = raw
 		}
 		err = c.recursiveExtract(subFile, depth, totalExtractedSize, totalExtractedFiles, fileLogger)
@@ -1620,21 +1595,43 @@ func (c *Connector) recursiveExtract(archive fileToAnalyze, depth int, totalExtr
 				return
 			}
 			fileLogger.Error("recursive extraction failed", slog.String(logErrorKey, err.Error()))
-			finished, ok := c.archiveStatus.addInnerError(archiveID, innerName(outputDir, fileLocation), memberCause(err))
+			cause := memberCause(err)
 			err = nil
-			if !ok {
-				continue
-			}
-			if finished {
-				if finishErr := c.finishArchiveAnalysis(archiveID); finishErr != nil {
-					archiveLogger.Error("could not finish archive analysis after all extractions failed", slog.String(logErrorKey, finishErr.Error()))
-				}
+			if c.settleMember(archiveID, relPath, "", cause, false, archiveLogger) {
 				return
 			}
 			continue
 		}
 	}
 	return
+}
+
+// settleMember records a member of the archive archiveID that is not analyzed:
+// listed with the reason skipped when it is set, in error with cause otherwise.
+// It finishes the archive when that member was its last one, and returns true
+// when it finished the archive: the caller then sends no other member.
+// unreadable says the member failed before its extraction (checkExtractedFile)
+// rather than in it: the logs of the two cases differ, and tests outside this
+// repository match them.
+func (c *Connector) settleMember(archiveID, relPath string, skipped datamodel.NotAnalyzedReason, cause error, unreadable bool, archiveLogger *slog.Logger) bool {
+	var finished, ok bool
+	if skipped != "" {
+		finished, ok = c.archiveStatus.skipInner(archiveID, datamodel.NotAnalyzedFile{FileName: relPath, Reason: skipped})
+	} else {
+		finished, ok = c.archiveStatus.addInnerError(archiveID, relPath, cause)
+	}
+	if !ok || !finished {
+		return false
+	}
+	failure := "could not finish archive analysis after all extractions failed"
+	if unreadable {
+		archiveLogger.Warn("all files from archive skipped")
+		failure = "could not finish archive analysis after all files skipped"
+	}
+	if finishErr := c.finishArchiveAnalysis(archiveID); finishErr != nil {
+		archiveLogger.Error(failure, slog.String(logErrorKey, finishErr.Error()))
+	}
+	return true
 }
 
 // decideArchive asks the OnScanFile plugins (and the path rules) what becomes of
@@ -1998,8 +1995,11 @@ var sha256BufferPool = sync.Pool{
 	},
 }
 
+// getFileSHA256 hashes the regular file at location. On Unix a link as its last
+// component is refused; its parent folders are not checked (members go through
+// checkExtractedFile).
 func getFileSHA256(location string) (fileSHA256 string, err error) {
-	f, err := openRegular(location, true)
+	f, err := openRegular(location, false)
 	if err != nil {
 		return
 	}

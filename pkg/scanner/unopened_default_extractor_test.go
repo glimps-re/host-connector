@@ -31,7 +31,6 @@ type unknownFormatSample struct {
 
 var unknownFormatSamples = []unknownFormatSample{
 	{"xar", 9477, "d658ed262d98a51967f3dc4c5fed5c15f5a665dba40a23f2ea475fdf44aa3740"},
-	{"rpm", 8259, "06c4b29127673dc83292455be72810718b4851858367d6e9caa9de709bb0be30"},
 	{"cab", 9073, "17fcd0df41309ad92694aef72992fa147c0f31e9aa91ef1c1a3d175bfde085d5"},
 	{"chm", 19664, "c328186f34eaf566878da29974a57e86da054e116401fb734fa9162f351734f2"},
 	{"ova", 143360, "69d8c7272ed52bae59ebf33e309b6dd1efafc9ae58c162207832badb88aa6458"},
@@ -78,6 +77,27 @@ func TestUnopenedArchive_withoutThePluginTheBuiltInExtractorRefusesTheseFormats(
 				t.Errorf("ExtractFile() error = %v, want ErrUnsupportedFormat: the format is not known by the built-in extractor", err)
 			}
 		})
+	}
+}
+
+var testRPM = unknownFormatSample{"rpm", 8259, "06c4b29127673dc83292455be72810718b4851858367d6e9caa9de709bb0be30"}
+
+// The package holds one link and no regular file: the built-in extractor opens
+// it, lists the link as not analyzed and returns no member.
+func TestUnopenedArchive_withoutThePluginTheRealRPMIsExtractedAndItsLinkListed(t *testing.T) {
+	content := unpackUnknownFormat(t, testRPM)
+	path := filepath.Join(t.TempDir(), "sample.rpm")
+	if err := os.WriteFile(path, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := t.TempDir()
+	ex, err := ExtractFile(path, out, plugins.ExtractLimits{MaxFileSize: 1 << 30, MaxFiles: 100, MaxTotalSize: 1 << 30})
+	if err != nil {
+		t.Fatalf("ExtractFile() error = %v, want the rpm extracted", err)
+	}
+	if len(ex.Files) != 0 || ex.LinksCount != 1 || len(ex.Links) != 1 ||
+		ex.Links[0].FileName != "usr/lib/libmousepad.so" || ex.Links[0].Reason != datamodel.NotAnalyzedSymlink {
+		t.Errorf("extraction = %+v, want no file and the link usr/lib/libmousepad.so as %s", ex, datamodel.NotAnalyzedSymlink)
 	}
 }
 
@@ -264,7 +284,7 @@ func TestDefaultExtractor_aReadOnlyMemberWrittenTwiceIsTheArchivesDoing(t *testi
 	}
 	limits := plugins.ExtractLimits{MaxFileSize: 1 << 30, MaxFiles: 100, MaxTotalSize: 1 << 30}
 	_, err := ExtractFile(twoMembersNamedA(t, 0o400), t.TempDir(), limits)
-	if !errors.Is(err, plugins.ErrUnsupportedFormat) {
-		t.Errorf("ExtractFile() error = %v, want ErrUnsupportedFormat", err)
+	if !errors.Is(err, plugins.ErrArchiveAnomaly) {
+		t.Errorf("ExtractFile() error = %v, want ErrArchiveAnomaly", err)
 	}
 }

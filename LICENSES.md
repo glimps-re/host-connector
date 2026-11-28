@@ -22,9 +22,9 @@ passes).
 |---|---|---|
 | `github.com/Unpackerr/iso9660` | v0.0.3 | BSD-2-Clause |
 | `github.com/alecthomas/units` | v0.0.0-20240927000941-0f3dac36c52b | MIT |
-| `github.com/andybalholm/brotli` | v1.2.7 | MIT |
+| `github.com/andybalholm/brotli` | v1.3.0 | MIT |
 | `github.com/bodgit/plumbing` | v1.3.0 | BSD-3-Clause |
-| `github.com/bodgit/sevenzip` | v1.6.4 | BSD-3-Clause |
+| `github.com/bodgit/sevenzip` | v1.6.5 | BSD-3-Clause |
 | `github.com/bodgit/windows` | v1.0.1 | BSD-3-Clause |
 | `github.com/cavaliergopher/cpio` | v1.0.1 | BSD-3-Clause |
 | `github.com/cavaliergopher/rpm` | v1.3.0 | BSD-3-Clause |
@@ -48,18 +48,18 @@ passes).
 | `github.com/hashicorp/golang-lru/v2` | v2.0.7 | BSD-3-Clause, MPL-2.0 |
 | `github.com/icza/bitio` | v1.1.0 | Apache-2.0 |
 | `github.com/inconshreveable/mousetrap` | v1.1.0 | Apache-2.0 |
-| `github.com/klauspost/compress` | v1.20.2 | Apache-2.0, BSD-3-Clause, MIT |
+| `github.com/klauspost/compress` | v1.20.5 | Apache-2.0, BSD-3-Clause, MIT |
 | `github.com/labstack/echo/v5` | v5.4.7 | MIT |
 | `github.com/leodido/go-urn` | v1.4.0 | MIT |
 | `github.com/mattn/go-isatty` | v0.0.22 | MIT |
-| `github.com/mewkiz/flac` | v1.0.13 | Unlicense |
+| `github.com/mewkiz/flac` | v1.0.14 | Unlicense |
 | `github.com/mewkiz/pkg` | v0.0.0-20260703220044-4fb89b18cc87 | Unlicense |
 | `github.com/mewpkg/term` | v0.0.0-20241026122259-37a80af23985 | Unlicense |
 | `github.com/ncruces/go-strftime` | v1.0.0 | MIT |
-| `github.com/nwaples/rardecode/v2` | v2.2.5 | BSD-2-Clause |
+| `github.com/nwaples/rardecode/v2` | v2.4.6 | BSD-2-Clause |
 | `github.com/pelletier/go-toml/v2` | v2.4.3 | MIT |
 | `github.com/peterebden/ar` | v0.0.0-20241106141004-20dc11b778e8 | MIT |
-| `github.com/pierrec/lz4/v4` | v4.1.27 | BSD-3-Clause |
+| `github.com/pierrec/lz4/v4` | v4.1.34 | BSD-3-Clause |
 | `github.com/remyoudompheng/bigfft` | v0.0.0-20230129092748-24d4a6f8daec | BSD-3-Clause |
 | `github.com/sagikazarmark/locafero` | v0.12.0 | MIT |
 | `github.com/saintfish/chardet` | v0.0.0-20230101081208-5e3ef4b5456d | MIT |
@@ -73,18 +73,20 @@ passes).
 | `github.com/subosito/gotenv` | v1.6.0 | MIT |
 | `github.com/tdewolff/parse/v2` | v2.25.0 | MIT |
 | `github.com/therootcompany/xz` | v1.0.1 | CC0-1.0 |
-| `github.com/ulikunitz/xz` | v0.5.15 | BSD-3-Clause |
+| `github.com/ulikunitz/xz` | v0.5.17 | BSD-3-Clause |
 | `github.com/vimeo/go-magic` | v1.0.0 | BSD-2-Clause |
 | `go.yaml.in/yaml/v3` | v3.0.5 | MIT |
-| `go4.org` | v0.0.0-20260112195520-a5071408f32f | Apache-2.0 |
+| `go4.org` | v0.0.0-20261028031214-ed6929a230fe | Apache-2.0 |
 | `golang.org/x/crypto` | v0.59.0 | BSD-3-Clause |
 | `golang.org/x/crypto/openpgp` | v0.1.0-deprecated | BSD-3-Clause |
 | `golang.org/x/image` | v0.48.0 | BSD-3-Clause |
 | `golang.org/x/net` | v0.63.0 | BSD-3-Clause |
 | `golang.org/x/sys` | v0.50.0 | BSD-3-Clause |
 | `golang.org/x/text` | v0.44.0 | BSD-3-Clause |
-| `golift.io/udf` | v0.0.1 | BSD-3-Clause |
-| `golift.io/xtractr` | v0.4.0 | MIT |
+| `golift.io/ape` | v0.2.0 | BSD-3-Clause |
+| `golift.io/asar` | v0.1.0 | MIT |
+| `golift.io/udf` | v0.2.1 | BSD-3-Clause |
+| `golift.io/xtractr` | v0.10.0 | MIT |
 | `gopkg.in/yaml.v3` | v3.0.1 | MIT |
 | `modernc.org/libc` | v1.73.5 | BSD-3-Clause |
 | `modernc.org/mathutil` | v1.7.1 | BSD-3-Clause |

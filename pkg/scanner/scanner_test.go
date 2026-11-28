@@ -26,7 +26,6 @@ import (
 	"github.com/glimps-re/connector-integration/sdk"
 	"github.com/glimps-re/go-gdetect/pkg/gdetect"
 	gdetectMock "github.com/glimps-re/go-gdetect/pkg/gdetect/mock"
-	"github.com/glimps-re/host-connector/internal/pathutil"
 	"github.com/glimps-re/host-connector/pkg/config"
 	"github.com/glimps-re/host-connector/pkg/datamodel"
 	"github.com/glimps-re/host-connector/pkg/quarantine"
@@ -2773,7 +2772,6 @@ func TestMemberLogicalPath(t *testing.T) {
 	}{
 		{"member", "/in/alice/a.zip", filepath.Join(out, "x", "y.exe"), "/in/alice/a.zip/x/y.exe"},
 		{"nested", "/in/alice/a.zip/b.zip", filepath.Join(out, "f.txt"), "/in/alice/a.zip/b.zip/f.txt"},
-		{"outside the extraction folder keeps its base name", "/in/a.zip", filepath.Join(string(filepath.Separator), "etc", "passwd"), "/in/a.zip/passwd"},
 		{"parent with a trailing slash", "/in/a.zip/", filepath.Join(out, "f"), "/in/a.zip/f"},
 		{"control characters cannot hide a member from a rule", "/in/alice/a.zip", filepath.Join(out, "a\nb.exe"), "/in/alice/a.zip/a_b.exe"},
 		{"carriage return and delete", "/in/a.zip", filepath.Join(out, "a\rb\x7fc"), "/in/a.zip/a_b_c"},
@@ -2781,7 +2779,10 @@ func TestMemberLogicalPath(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			rel, err := filepath.Rel(out, tt.location)
-			if got := memberLogicalPath(tt.parent, rel, err == nil && pathutil.Under(out, tt.location), tt.location); got != tt.want {
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := memberLogicalPath(tt.parent, rel); got != tt.want {
 				t.Errorf("memberLogicalPath() = %q, want %q", got, tt.want)
 			}
 		})

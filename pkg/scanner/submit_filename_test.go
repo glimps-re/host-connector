@@ -148,9 +148,9 @@ func TestSubmissionLabel_aMemberIsLabeledWithItsPathInTheArchive(t *testing.T) {
 	const workDir = "/work/x-1234"
 	archive := fileToAnalyze{location: "/in/a.zip", logicalPath: "/in/a.zip", archiveID: "id"}
 	member := func(parent fileToAnalyze, rel string) fileToAnalyze {
-		logical := memberLogicalPath(parent.logical(), rel, true, workDir+"/"+rel)
+		logical := memberLogicalPath(parent.logical(), rel)
 		f := fileToAnalyze{location: workDir + "/" + rel, archiveID: "id", logicalPath: logical}
-		if raw := memberRawPath(parent.rawLogical(), rel, true, f.location); raw != logical {
+		if raw := memberRawPath(parent.rawLogical(), rel); raw != logical {
 			f.rawPath = raw
 		}
 		return f

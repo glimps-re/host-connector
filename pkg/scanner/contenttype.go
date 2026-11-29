@@ -11,11 +11,17 @@ import (
 	"path/filepath"
 
 	"github.com/gabriel-vasile/mimetype"
+
+	"github.com/glimps-re/host-connector/internal/lz4extract"
 )
 
 // mimeAppleDiskImage is the type of a UDIF disk image, which mimetype does not
 // detect; registered in init so that mimetype.Lookup gives it.
 const mimeAppleDiskImage = "application/x-apple-diskimage"
+
+// mimeLZ4 is the type of an LZ4 file (standard frame at its start), which
+// mimetype does not detect; registered in init and typed by typeReader.
+const mimeLZ4 = "application/x-lz4"
 
 // mimeZlib is a DMG candidate: the first chunk of a UDZO image is a zlib stream.
 const mimeZlib = "application/zlib"
@@ -28,16 +34,24 @@ const udifVersion = 4
 
 var udifMagic = []byte("koly")
 
-var appleDiskImage *mimetype.MIME
+var appleDiskImage, lz4File *mimetype.MIME
 
 // The magic of a DMG is at the end of the content, out of the bytes mimetype
-// reads: its detector never matches and refineType types it.
+// reads: its detector never matches and refineType types it; the same holds
+// for LZ4, typed by typeReader.
 func init() {
 	mimetype.Extend(func([]byte, uint32) bool { return false }, mimeAppleDiskImage, ".dmg")
 	appleDiskImage = mimetype.Lookup(mimeAppleDiskImage)
 	if appleDiskImage == nil {
 		// Unreachable: Extend has just registered the type.
 		panic("mimetype does not know " + mimeAppleDiskImage + " after Extend")
+	}
+	// The LZ4 magic is typed by typeReader only, where the decision is the core's
+	// (D-068): mimetype's own detector stays off.
+	mimetype.Extend(func([]byte, uint32) bool { return false }, mimeLZ4, ".lz4")
+	lz4File = mimetype.Lookup(mimeLZ4)
+	if lz4File == nil {
+		panic("mimetype does not know " + mimeLZ4 + " after Extend")
 	}
 }
 
@@ -72,13 +86,7 @@ func refineType(detected *mimetype.MIME, r io.ReaderAt, size int64) (*mimetype.M
 	}
 	defer probeBuffers.Put(buf)
 	trailer := (*buf)[:udifTrailerSize]
-	n, err := r.ReadAt(trailer, size-udifTrailerSize)
-	// io.ReaderAt may return io.EOF with a full read; any other error, or a short
-	// read, means the bytes cannot be trusted.
-	if n < udifTrailerSize || (err != nil && !errors.Is(err, io.EOF)) {
-		if err == nil || errors.Is(err, io.EOF) {
-			err = io.ErrUnexpectedEOF
-		}
+	if err := readFull(r, trailer, size-udifTrailerSize); err != nil {
 		return nil, fmt.Errorf("reading the last %d bytes: %w", udifTrailerSize, err)
 	}
 	if isUDIFTrailer(trailer) {
@@ -87,9 +95,23 @@ func refineType(detected *mimetype.MIME, r io.ReaderAt, size int64) (*mimetype.M
 	return detected, nil
 }
 
-// typeReader types the content r reads, of the given size: the first bytes by
-// mimetype, then refineType. An empty content has no type; an error is a failure
-// to read, and nothing is typed from bytes read before it.
+// readFull fills p from r at off. io.ReaderAt may return io.EOF with a full
+// read; any other error, or a short read, means the bytes cannot be trusted.
+func readFull(r io.ReaderAt, p []byte, off int64) error {
+	n, err := r.ReadAt(p, off)
+	if n < len(p) || (err != nil && !errors.Is(err, io.EOF)) {
+		if err == nil || errors.Is(err, io.EOF) {
+			err = io.ErrUnexpectedEOF
+		}
+		return err
+	}
+	return nil
+}
+
+// typeReader types the content r reads, of the given size: a content starting
+// with the standard LZ4 frame magic is LZ4, any other is typed from its first
+// bytes by mimetype, then refineType. An empty content has no type; an error is
+// a failure to read, and nothing is typed from bytes read before it.
 func typeReader(r io.ReaderAt, size int64) (*mimetype.MIME, error) {
 	buf, ok := probeBuffers.Get().(*[]byte)
 	if !ok {
@@ -103,7 +125,15 @@ func typeReader(r io.ReaderAt, size int64) (*mimetype.MIME, error) {
 	if n == 0 {
 		return nil, nil
 	}
-	return refineType(mimetype.Detect((*buf)[:n]), r, size)
+	head := (*buf)[:n]
+	// An LZ4 head wins over any detected type and over a UDIF trailer: an
+	// uncompressed block is attacker-chosen bytes, which can make the head pass
+	// for another type (a tar header checksum at bytes 148-155) and skip the
+	// LZ4 checks (D-070).
+	if lz4extract.IsLZ4(head) {
+		return lz4File, nil
+	}
+	return refineType(mimetype.Detect(head), r, size)
 }
 
 // detectFileType types the file at path, of the given size, with one open.

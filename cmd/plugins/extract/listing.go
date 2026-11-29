@@ -14,7 +14,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/glimps-re/host-connector/internal/extractrule"
 	"github.com/glimps-re/host-connector/pkg/datamodel"
@@ -41,8 +40,7 @@ const (
 	szOffsetWarning      = "Warning: The archive is open with offset"
 	szPhysicalSizePrefix = "Physical Size = "
 
-	truncationMarker = "..."
-	buffSize         = 64 * 1024
+	buffSize = 64 * 1024
 )
 
 // maxListedEntries bounds the entries read from one listing; a variable for tests.
@@ -154,21 +152,8 @@ type skipList struct {
 func (s *skipList) add(name string, size int64, reason datamodel.NotAnalyzedReason) {
 	s.count++
 	if len(s.entries) < datamodel.MaxListedSubfiles {
-		s.entries = append(s.entries, datamodel.NotAnalyzedFile{FileName: truncateName(name), Size: max(size, 0), Reason: reason})
+		s.entries = append(s.entries, datamodel.NotAnalyzedFile{FileName: extractrule.TruncateName(name), Size: max(size, 0), Reason: reason})
 	}
-}
-
-// truncateName cuts name to datamodel.MaxListedNameLen bytes, on a rune
-// boundary, ending with a marker.
-func truncateName(name string) string {
-	if len(name) <= datamodel.MaxListedNameLen {
-		return name
-	}
-	cut := datamodel.MaxListedNameLen - len(truncationMarker)
-	for cut > 0 && !utf8.RuneStart(name[cut]) {
-		cut--
-	}
-	return name[:cut] + truncationMarker
 }
 
 func newListSink(maxFileSize int64, maxFiles int, maxTotal int64) *listSink {
@@ -544,8 +529,8 @@ func batchNames(names []string, maxCount, maxBytes int) [][]string {
 // isBomb tells whether the members declare far more than the archive holds. What
 // is weighed is what the listing gives: the sizes declared by the members within the
 // size limit, over what every member packs to, capped at the size of the archive file
-// (see packedForRatio). A bomb is more than zipBombThreshold declared, a packed size
-// given by the listing, and a ratio over zipBombRatio; with no packed byte at all the
+// (see packedForRatio). A bomb is more than extractrule.ZipBombThreshold declared, a packed size
+// given by the listing, and a ratio over extractrule.ZipBombRatio; with no packed byte at all the
 // ratio is infinite, which is a bomb. The file systems and the disk images (imageType,
 // keyed on a type the archive chooses) are exempt: a sparse image of a few kilobytes
 // declares gigabytes honestly. The type is the container's own choice, and some of
@@ -557,11 +542,11 @@ func batchNames(names []string, maxCount, maxBytes int) [][]string {
 // guard of the extraction. A blank packed size is not 0.
 func (t *tableState) isBomb(archiveSize int64) bool {
 	switch {
-	case t.declared <= zipBombThreshold, !t.packedGiven, t.imageType:
+	case t.declared <= extractrule.ZipBombThreshold, !t.packedGiven, t.imageType:
 		return false
 	}
 	packed := t.packedForRatio(archiveSize)
-	return packed == 0 || t.declared/packed > zipBombRatio
+	return packed == 0 || t.declared/packed > extractrule.ZipBombRatio
 }
 
 // weigh reads the size of the archive file at archivePath and says whether the

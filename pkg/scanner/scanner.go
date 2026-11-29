@@ -31,6 +31,7 @@ import (
 	"github.com/glimps-re/connector-integration/sdk/metrics"
 	"github.com/glimps-re/go-gdetect/pkg/gdetect"
 	"github.com/glimps-re/host-connector/internal/displaytext"
+	"github.com/glimps-re/host-connector/internal/lz4extract"
 	"github.com/glimps-re/host-connector/internal/pathutil"
 	"github.com/glimps-re/host-connector/internal/safepath"
 	"github.com/glimps-re/host-connector/pkg/config"
@@ -153,7 +154,7 @@ func extractableTypes() map[string]struct{} {
 		"application/vnd.debian.binary-package": {}, // .deb
 		"application/zstd":                      {}, // .zst, .tar.zst
 		"application/x-xar":                     {}, // .xar, .pkg
-		"application/x-lz4":                     {}, // .lz4, .tar.lz4
+		mimeLZ4:                                 {}, // .lz4, .tar.lz4
 
 		// mimetype fallback, kept to still try extraction (in case identification failed, or for specific raw file formats like flat VMDK)
 		"application/octet-stream": {},
@@ -592,7 +593,8 @@ func (c *Connector) Start() (err error) {
 // no error. A file it cannot extract is reported as plugins.ErrUnsupportedFormat
 // (analyzed whole up to MaxFileSize, damaged above it), whatever its content
 // made fail, unless it already wrote an entry: it is then an anomaly with
-// an encryption possible, as with the extract plugin. Only a failure of the
+// an encryption possible, as with the extract plugin; so is a panic of
+// xtractr (errXtractrPanic). Only a failure of the
 // host (isEnvironmentError) is returned as is, and retried. With CheckOnly it
 // checks nothing: it reports nothing and writes nothing, so that the documents
 // and packages are submitted unchecked.
@@ -616,8 +618,11 @@ var ExtractFile plugins.ExtractFile = func(archiveLocation, outputDir string, li
 		MaxFiles:      limits.MaxFiles,
 		MaxBytes:      uint64(limits.MaxTotalSize),
 	}
-	size, files, _, err := xtractr.ExtractFile(xFile)
+	size, files, err := runXtractr(xFile)
 	switch {
+	case errors.Is(err, errXtractrPanic):
+		emptyFolder(outputDir)
+		return plugins.Extraction{}, err
 	case err == nil:
 		return plugins.Extraction{Size: size, Files: files}, nil
 	case errors.Is(err, xtractr.ErrMaxFiles), errors.Is(err, xtractr.ErrMaxBytes):
@@ -641,6 +646,41 @@ var ExtractFile plugins.ExtractFile = func(archiveLocation, outputDir string, li
 		// member) cannot be listed: a list would miss the next sample.
 		return plugins.Extraction{}, fmt.Errorf("%w: %w", plugins.ErrUnsupportedFormat, err)
 	}
+}
+
+// errXtractrPanic is the anomaly of an archive the built-in extractor
+// panicked on. Nothing proves that the damage hides no encryption.
+var errXtractrPanic = fmt.Errorf("%w: %w: the built-in extractor failed on the archive", plugins.ErrArchiveAnomaly, plugins.ErrEncryptionPossible)
+
+// maxPanicText bounds the panic value kept in errXtractrPanic: the value may
+// carry bytes of the hostile file.
+const maxPanicText = 256
+
+// runXtractr runs xtractr on x. Its decoders (pierrec/lz4 on a .lz4 name among
+// them) run on hostile bytes: a panic is damage of the file, errXtractrPanic,
+// not a crash of the connector. Only a panic of the calling goroutine is
+// recovered: one in a goroutine xtractr starts still ends the process.
+func runXtractr(x *xtractr.XFile) (size uint64, files []string, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			size, files, err = 0, nil, fmt.Errorf("%w: %s", errXtractrPanic, panicText(r))
+		}
+	}()
+	size, files, _, err = xtractr.ExtractFile(x)
+	return size, files, err
+}
+
+// panicText is r as text, cut to maxPanicText bytes on a rune boundary.
+func panicText(r any) string {
+	text := fmt.Sprint(r)
+	if len(text) <= maxPanicText {
+		return text
+	}
+	cut := maxPanicText
+	for cut > 0 && !utf8.RuneStart(text[cut]) {
+		cut--
+	}
+	return text[:cut] + "..."
 }
 
 // wroteAnything tells whether outputDir holds any entry; a missing outputDir
@@ -1891,8 +1931,9 @@ var errExtractLimit = errors.New("limit of the extraction reached")
 // isKnownArchiveType tells whether a MIME type is one of an archive format: the
 // types to extract without application/octet-stream, which stands for any binary
 // and is only tried by the extraction of the files large enough to be worth it.
+// LZ4 is not one either: it keeps the size decisions of an octet-stream (D-068).
 func (c *Connector) isKnownArchiveType(mime string) bool {
-	if mime == mimeOctetStream {
+	if mime == mimeOctetStream || mime == mimeLZ4 {
 		return false
 	}
 	_, ok := c.typesToExtract[mime]
@@ -1992,6 +2033,17 @@ func (c *Connector) runExtractor(file fileToAnalyze, outputDir string, limits pl
 		return plugins.Extraction{}, fmt.Errorf("extract-error: %w", err), true
 	}
 	defer cleanup()
+	if isLZ4Type(file.mtype) {
+		// An LZ4 file never reaches ExtractFile (plugin or built-in): the core
+		// extracts it, whatever the configuration (D-067). It says nothing of
+		// the extractor: no event of its state.
+		extraction, extractErr = lz4extract.Extract(c.workContext(), source, outputDir, limits)
+		cleanup()
+		if extractErr == nil {
+			extraction, extractErr = finishExtraction(outputDir, limits, extraction)
+		}
+		return extraction, extractErr, false
+	}
 	extraction, extractErr = ExtractFile(source, outputDir, limits)
 	cleanup()
 	if extractErr == nil {
@@ -2001,6 +2053,11 @@ func (c *Connector) runExtractor(file fileToAnalyze, outputDir string, limits pl
 		return extraction, err, true
 	}
 	return extraction, extractErr, false
+}
+
+// isLZ4Type tells whether the content was typed LZ4 (typeReader).
+func isLZ4Type(mtype *mimetype.MIME) bool {
+	return mtype != nil && mtype.String() == mimeLZ4
 }
 
 // extractorState tells the operator that the extractor is down, and then that it

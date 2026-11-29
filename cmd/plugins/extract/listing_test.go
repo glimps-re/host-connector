@@ -16,6 +16,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/glimps-re/host-connector/internal/extractrule"
 )
 
 func TestScan_memberNameEndingWithCarriageReturnIsKept(t *testing.T) {
@@ -360,18 +362,18 @@ func TestListSink_onlyAZipCountsItsFoldersForTheWalk(t *testing.T) {
 }
 
 func TestTableState_isBomb(t *testing.T) {
-	big := zipBombThreshold + 1
+	big := extractrule.ZipBombThreshold + 1
 	tests := []struct {
 		name  string
 		table tableState
 		want  bool
 	}{
 		{"nothing", tableState{}, false},
-		{"under the threshold, no packed byte", tableState{declared: zipBombThreshold, packedGiven: true}, false},
+		{"under the threshold, no packed byte", tableState{declared: extractrule.ZipBombThreshold, packedGiven: true}, false},
 		{"over the threshold, a ratio over the limit", tableState{declared: big, packed: 1 << 20, packedGiven: true}, true},
 		{"over the threshold, a ratio under the limit", tableState{declared: big, packed: big / 2, packedGiven: true}, false},
-		{"over the threshold, exactly the ratio", tableState{declared: 100 * (zipBombThreshold/100 + 1), packed: zipBombThreshold/100 + 1, packedGiven: true}, false},
-		{"over the threshold, one more than the ratio", tableState{declared: 101 * (zipBombThreshold/100 + 1), packed: zipBombThreshold/100 + 1, packedGiven: true}, true},
+		{"over the threshold, exactly the ratio", tableState{declared: 100 * (extractrule.ZipBombThreshold/100 + 1), packed: extractrule.ZipBombThreshold/100 + 1, packedGiven: true}, false},
+		{"over the threshold, one more than the ratio", tableState{declared: 101 * (extractrule.ZipBombThreshold/100 + 1), packed: extractrule.ZipBombThreshold/100 + 1, packedGiven: true}, true},
 		{"over the threshold and no packed byte at all", tableState{declared: big, packedGiven: true}, true},
 		{"sizes without a packed size (Cab, Compound, bzip2)", tableState{declared: big}, false},
 		{"declared gigabytes while another member packs something", tableState{declared: big, packed: 10, packedGiven: true}, true},
@@ -388,7 +390,7 @@ func TestTableState_isBomb(t *testing.T) {
 }
 
 func TestListSink_theTypeOfTheArchiveDecidesWhetherNoPackedByteIsABomb(t *testing.T) {
-	line := fmt.Sprintf("%-19s %-5s %12d %12d  %s", "2024-01-01 00:00:00", "....A", zipBombThreshold+1, 0, "huge.bin")
+	line := fmt.Sprintf("%-19s %-5s %12d %12d  %s", "2024-01-01 00:00:00", "....A", extractrule.ZipBombThreshold+1, 0, "huge.bin")
 	for typ, want := range map[string]bool{"zip": true, "7z": true, "": true, "Iso": false, "Udf": false} {
 		t.Run("type "+typ, func(t *testing.T) {
 			s := newListSink(1<<40, 10, 1<<50)
@@ -545,7 +547,7 @@ func TestListSink_thePackedSizeOfAMemberOverTheLimitStillCounts(t *testing.T) {
 // size blank, which is not a packed size of 0: a large legitimate file of those is no
 // bomb, where a zip that says 0 is.
 func TestListSink_aBlankPackedSizeIsNotAPackedSizeOfZero(t *testing.T) {
-	const size = 4 << 30 // over zipBombThreshold, with a limit that lets it count
+	const size = 4 << 30 // over extractrule.ZipBombThreshold, with a limit that lets it count
 	blank := fmt.Sprintf("%-19s %-5s %12d %12s  %s", "2024-01-01 00:00:00", "....A", size, "", "big.msi")
 	zero := fmt.Sprintf("%-19s %-5s %12d %12d  %s", "2024-01-01 00:00:00", "....A", size, 0, "big.bin")
 	noSize := fmt.Sprintf("%-19s %-5s %12s %12d  %s", "2024-01-01 00:00:00", "....A", "", 0, "data")
@@ -579,12 +581,12 @@ func TestListSink_aBlankPackedSizeIsNotAPackedSizeOfZero(t *testing.T) {
 
 // The message of a bomb gives the sizes the decision rests on.
 func TestExtract_theMessageOfABombGivesTheSizes(t *testing.T) {
-	line := fmt.Sprintf("%-19s %-5s %12d %12d  %s", "2024-01-01 00:00:00", "....A", zipBombThreshold+1, 0, "huge.bin")
+	line := fmt.Sprintf("%-19s %-5s %12d %12d  %s", "2024-01-01 00:00:00", "....A", extractrule.ZipBombThreshold+1, 0, "huge.bin")
 	s := newListSink(1<<40, 10, 1<<50)
 	if err := s.scan(strings.NewReader(listing([]string{"Path = a", "Type = zip"}, line))); err != nil {
 		t.Fatal(err)
 	}
-	if !s.table.isBomb(noArchiveCap) || s.table.declared != zipBombThreshold+1 || s.table.packed != 0 {
+	if !s.table.isBomb(noArchiveCap) || s.table.declared != extractrule.ZipBombThreshold+1 || s.table.packed != 0 {
 		t.Errorf("table = %+v", s.table)
 	}
 }

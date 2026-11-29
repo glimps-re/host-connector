@@ -1,6 +1,7 @@
 // Package extractrule holds the rules on extracted entries that the core and
 // the extract plugin must apply alike: names refused, the length of an entry
-// list and the selection of members within a budget.
+// list, the selection of members within a budget, the bomb rule, and the names
+// and reads of an archive.
 package extractrule
 
 import (

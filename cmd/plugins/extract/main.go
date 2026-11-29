@@ -18,6 +18,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/glimps-re/host-connector/internal/extractrule"
 	"github.com/glimps-re/host-connector/pkg/datamodel"
 	"github.com/glimps-re/host-connector/pkg/plugins"
 )
@@ -136,11 +137,7 @@ func (p *SevenZipExtractPlugin) ExtractFile(archiveLocation, outputDir string, l
 	if err != nil {
 		return plugins.Extraction{}, err
 	}
-	switch kind {
-	case kindLZ4:
-		defer p.closeSniffed(f)
-		return p.extractLZ4(ctx, f, size, archiveLocation, outputDir, limits)
-	case kindStreamVMDK:
+	if kind == kindStreamVMDK {
 		defer p.closeSniffed(f)
 		return p.extractStreamVMDK(ctx, f, size, archiveLocation, outputDir, limits)
 	}
@@ -183,7 +180,6 @@ type contentKind int
 
 const (
 	kindSevenZip contentKind = iota
-	kindLZ4
 	kindStreamVMDK
 )
 
@@ -214,10 +210,7 @@ func sniffContent(path string) (kind contentKind, f *os.File, size int64, err er
 		}
 		return kindSevenZip, nil, 0, errors.Join(fmt.Errorf("cannot read the archive: %w", err), f.Close())
 	}
-	switch {
-	case isLZ4(head):
-		return kindLZ4, f, fi.Size(), nil
-	case isStreamVMDK(head):
+	if isStreamVMDK(head) {
 		return kindStreamVMDK, f, fi.Size(), nil
 	}
 	return kindSevenZip, f, fi.Size(), nil
@@ -230,63 +223,36 @@ func (p *SevenZipExtractPlugin) closeSniffed(f *os.File) {
 	}
 }
 
-// hostSource reads a file while ctx is live, and keeps the first failure of
-// the host, to tell it apart from damage found by a decoder. It is not safe
-// for concurrent use: err is written by the reads without a lock.
-type hostSource struct {
-	ctx context.Context
-	r   io.ReaderAt
-	err error
-}
-
-func (s *hostSource) ReadAt(p []byte, off int64) (int, error) {
-	if err := s.ctx.Err(); err != nil {
-		s.fail(err)
-		return 0, err
-	}
-	n, err := s.r.ReadAt(p, off)
-	if err != nil && !errors.Is(err, io.EOF) {
-		s.fail(err)
-	}
-	return n, err
-}
-
-func (s *hostSource) fail(err error) {
-	if s.err == nil {
-		s.err = err
-	}
-}
-
-// readerAnomaly is the failure of a file that a reader of the plugin (not 7z)
-// found damaged, err wrapping plugins.ErrArchiveAnomaly: joined to
-// plugins.ErrEncryptionPossible unless the format has no encryption, and an
+// vmdkAnomalyResult is the failure of a stream-optimized VMDK the plugin found
+// damaged, err wrapping plugins.ErrArchiveAnomaly: joined to
+// plugins.ErrEncryptionPossible (the disk may hold an encrypted volume), with an
 // extract-error entry for the report.
-func (p *SevenZipExtractPlugin) readerAnomaly(archiveLocation string, err error, encryptionExcluded bool) (plugins.Extraction, error) {
-	p.logger.Error("extraction anomaly", slog.String("archive", sanitizeOutput(archiveLocation)), slog.String("anomalies", sanitizeOutput(err.Error())), slog.Bool("encryption_excluded", encryptionExcluded))
-	if !encryptionExcluded && !errors.Is(err, plugins.ErrEncryptionPossible) {
+func (p *SevenZipExtractPlugin) vmdkAnomalyResult(archiveLocation string, err error) (plugins.Extraction, error) {
+	p.logger.Error("extraction anomaly", slog.String("archive", sanitizeOutput(archiveLocation)), slog.String("anomalies", sanitizeOutput(err.Error())))
+	if !errors.Is(err, plugins.ErrEncryptionPossible) {
 		err = errors.Join(err, plugins.ErrEncryptionPossible)
 	}
 	return plugins.Extraction{
-		Skipped:      []datamodel.NotAnalyzedFile{{FileName: truncateName(filepath.Base(archiveLocation)), Reason: datamodel.NotAnalyzedExtractError}},
+		Skipped:      []datamodel.NotAnalyzedFile{{FileName: extractrule.TruncateName(filepath.Base(archiveLocation)), Reason: datamodel.NotAnalyzedExtractError}},
 		SkippedCount: 1,
 	}, err
 }
 
-// readerOutcome is the answer to a file a reader of the plugin (not 7z) gave
-// up on or finished, from err: nil, overBudget (skippedName left out as
-// extract-limit, no error), damaged (readerAnomaly) or a failure of the host,
-// as is.
-func (p *SevenZipExtractPlugin) readerOutcome(archiveLocation, skippedName string, overBudget error, encryptionExcluded bool, err error) (plugins.Extraction, error) {
+// vmdkOutcome is the answer to a stream-optimized VMDK the plugin gave up on
+// or finished, from err: nil, errVMDKOverBudget (skippedName left out as
+// extract-limit, no error), damaged (vmdkAnomalyResult) or a failure of the host, as
+// is.
+func (p *SevenZipExtractPlugin) vmdkOutcome(archiveLocation, skippedName string, err error) (plugins.Extraction, error) {
 	switch {
 	case err == nil:
 		return plugins.Extraction{}, nil
-	case errors.Is(err, overBudget):
+	case errors.Is(err, errVMDKOverBudget):
 		return plugins.Extraction{
 			Skipped:      []datamodel.NotAnalyzedFile{{FileName: skippedName, Reason: datamodel.NotAnalyzedExtractLimit}},
 			SkippedCount: 1,
 		}, nil
 	case errors.Is(err, plugins.ErrArchiveAnomaly):
-		return p.readerAnomaly(archiveLocation, err, encryptionExcluded)
+		return p.vmdkAnomalyResult(archiveLocation, err)
 	}
 	return plugins.Extraction{}, err
 }
@@ -338,7 +304,7 @@ func classifyFailure(err error) error {
 // entry for the report.
 func (p *SevenZipExtractPlugin) anomalyOf(archiveLocation string, result extractResult, extraction plugins.Extraction) (plugins.Extraction, error) {
 	p.logger.Error("extraction anomaly", slog.String("archive", sanitizeOutput(archiveLocation)), slog.String("anomalies", sanitizeOutput(strings.Join(result.anomalies, "; "))), slog.Bool("encryption_excluded", result.encryptionExcluded))
-	extraction.Skipped = append([]datamodel.NotAnalyzedFile{{FileName: truncateName(filepath.Base(archiveLocation)), Reason: datamodel.NotAnalyzedExtractError}}, extraction.Skipped...)
+	extraction.Skipped = append([]datamodel.NotAnalyzedFile{{FileName: extractrule.TruncateName(filepath.Base(archiveLocation)), Reason: datamodel.NotAnalyzedExtractError}}, extraction.Skipped...)
 	if len(extraction.Skipped) > datamodel.MaxListedSubfiles {
 		extraction.Skipped = extraction.Skipped[:datamodel.MaxListedSubfiles]
 	}
@@ -388,7 +354,7 @@ func overBudgetExtraction(result extractResult) plugins.Extraction {
 		if len(skipped) == datamodel.MaxListedSubfiles {
 			break
 		}
-		skipped = append(skipped, datamodel.NotAnalyzedFile{FileName: truncateName(name), Reason: datamodel.NotAnalyzedExtractLimit})
+		skipped = append(skipped, datamodel.NotAnalyzedFile{FileName: extractrule.TruncateName(name), Reason: datamodel.NotAnalyzedExtractLimit})
 	}
 	for _, f := range result.skipped.entries {
 		if len(skipped) == datamodel.MaxListedSubfiles {
@@ -410,7 +376,7 @@ func linksOf(outputDir string, paths []string) ([]datamodel.NotAnalyzedFile, int
 	}
 	links := make([]datamodel.NotAnalyzedFile, 0, min(len(paths), datamodel.MaxListedSubfiles))
 	for _, p := range paths[:min(len(paths), datamodel.MaxListedSubfiles)] {
-		links = append(links, datamodel.NotAnalyzedFile{FileName: truncateName(linkRelName(outputDir, p)), Reason: datamodel.NotAnalyzedSymlink})
+		links = append(links, datamodel.NotAnalyzedFile{FileName: extractrule.TruncateName(linkRelName(outputDir, p)), Reason: datamodel.NotAnalyzedSymlink})
 	}
 	return links, len(paths)
 }

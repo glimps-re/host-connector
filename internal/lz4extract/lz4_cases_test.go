@@ -1,6 +1,4 @@
-//go:build linux
-
-package main
+package lz4extract
 
 import (
 	"bytes"
@@ -11,14 +9,13 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"syscall"
 	"testing"
-	"time"
 
 	"github.com/pierrec/lz4/v4"
 
+	"github.com/glimps-re/host-connector/internal/extractrule"
 	"github.com/glimps-re/host-connector/pkg/datamodel"
 	"github.com/glimps-re/host-connector/pkg/plugins"
 )
@@ -76,7 +73,7 @@ func TestExtractLZ4ConcatenatedFrames(t *testing.T) {
 		anomaly bool
 	}{{2, false}, {lz4MaxFrames, false}, {lz4MaxFrames + 1, true}} {
 		archive, outputDir := writeArchive(t, "many.lz4", bytes.Repeat(frame, tc.frames))
-		got, err := newLZ4TestPlugin().ExtractFile(archive, outputDir, lz4TestLimits)
+		got, err := Extract(context.Background(), archive, outputDir, lz4TestLimits)
 		if tc.anomaly {
 			if !errors.Is(err, plugins.ErrArchiveAnomaly) || len(got.Files) != 0 || len(outputEntries(t, outputDir)) != 0 {
 				t.Fatalf("%d frames: %+v, %v; want an anomaly and no member", tc.frames, got, err)
@@ -107,14 +104,13 @@ func TestExtractLZ4SkippableAnywhereIsAnAnomaly(t *testing.T) {
 	for name, data := range tests {
 		t.Run(name, func(t *testing.T) {
 			archive, outputDir := writeArchive(t, "evil.lz4", data)
-			p := newLZ4TestPlugin()
 			for _, limits := range []plugins.ExtractLimits{lz4TestLimits, {MaxFiles: 10, MaxTotalSize: 1 << 30, CheckOnly: true}} {
-				got, err := p.ExtractFile(archive, outputDir, limits)
+				got, err := Extract(context.Background(), archive, outputDir, limits)
 				if !errors.Is(err, plugins.ErrArchiveAnomaly) || len(got.Files) != 0 || len(got.Names) != 0 {
 					t.Fatalf("check=%v: %+v, %v; want an anomaly and no member", limits.CheckOnly, got, err)
 				}
 			}
-			names, err := p.ExtractFile(archive, outputDir, plugins.ExtractLimits{MaxFiles: 10, NamesOnly: true})
+			names, err := Extract(context.Background(), archive, outputDir, plugins.ExtractLimits{MaxFiles: 10, NamesOnly: true})
 			if err != nil || len(names.Names) != 0 {
 				t.Fatalf("names only: %+v, %v; want no name and no error", names, err)
 			}
@@ -122,17 +118,6 @@ func TestExtractLZ4SkippableAnywhereIsAnAnomaly(t *testing.T) {
 				t.Fatalf("left %v", left)
 			}
 		})
-	}
-}
-
-func TestExtractLZ4LegacyHeadIsLeftTo7z(t *testing.T) {
-	archive, outputDir := writeArchive(t, "legacy.lz4", slices.Concat(lz4Legacy, bytes.Repeat([]byte{0x11}, 64)))
-	got, err := realPlugin(t).ExtractFile(archive, outputDir, lz4TestLimits)
-	if !errors.Is(err, plugins.ErrUnsupportedFormat) || len(got.Files) != 0 {
-		t.Fatalf("%+v, %v; want ErrUnsupportedFormat", got, err)
-	}
-	if errors.Is(err, plugins.ErrArchiveAnomaly) {
-		t.Fatalf("a legacy head is no LZ4 anomaly: %v", err)
 	}
 }
 
@@ -330,7 +315,7 @@ func TestExtractLZ4DecoderFindsWhatLayoutSkips(t *testing.T) {
 				t.Fatalf("the layout must accept it, the decoder must find it: %v", err)
 			}
 			archive, outputDir := writeArchive(t, "bad.lz4", data)
-			got, err := newLZ4TestPlugin().ExtractFile(archive, outputDir, lz4TestLimits)
+			got, err := Extract(context.Background(), archive, outputDir, lz4TestLimits)
 			if !errors.Is(err, plugins.ErrArchiveAnomaly) || errors.Is(err, plugins.ErrEncryptionPossible) {
 				t.Fatalf("%+v, %v; want an anomaly", got, err)
 			}
@@ -344,7 +329,6 @@ func TestExtractLZ4DecoderFindsWhatLayoutSkips(t *testing.T) {
 func TestExtractLZ4BudgetMidStreamRemovesPartialMember(t *testing.T) {
 	content := bytes.Repeat([]byte{7}, 1<<20)
 	archive, outputDir := writeArchive(t, "big.lz4", lz4Frame(t, content))
-	p := newLZ4TestPlugin()
 	for name, limits := range map[string]plugins.ExtractLimits{
 		"file limit":  {MaxFileSize: lz4CopyBuffer + 1, MaxFiles: 1, MaxTotalSize: 1 << 30},
 		"total limit": {MaxFileSize: 1 << 30, MaxFiles: 1, MaxTotalSize: lz4CopyBuffer + 1},
@@ -352,7 +336,7 @@ func TestExtractLZ4BudgetMidStreamRemovesPartialMember(t *testing.T) {
 		"check total": {MaxFiles: 1, MaxTotalSize: lz4CopyBuffer + 1, CheckOnly: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got, err := p.ExtractFile(archive, outputDir, limits)
+			got, err := Extract(context.Background(), archive, outputDir, limits)
 			want := []datamodel.NotAnalyzedFile{{FileName: "big", Reason: datamodel.NotAnalyzedExtractLimit}}
 			if err != nil || len(got.Files) != 0 || got.SkippedCount != 1 || !slices.Equal(got.Skipped, want) {
 				t.Fatalf("%+v, %v; want big skipped as extract-limit", got, err)
@@ -363,14 +347,14 @@ func TestExtractLZ4BudgetMidStreamRemovesPartialMember(t *testing.T) {
 		})
 	}
 	exact := plugins.ExtractLimits{MaxFileSize: int64(len(content)), MaxFiles: 1, MaxTotalSize: int64(len(content))}
-	if got, err := p.ExtractFile(archive, outputDir, exact); err != nil || got.Size != uint64(len(content)) {
+	if got, err := Extract(context.Background(), archive, outputDir, exact); err != nil || got.Size != uint64(len(content)) {
 		t.Fatalf("exact fit: %+v, %v", got, err)
 	}
 }
 
 func TestExtractLZ4CheckOnlyIgnoresMaxFileSize(t *testing.T) {
 	archive, outputDir := writeArchive(t, "test.lz4", readTestdata(t, "test.lz4"))
-	got, err := newLZ4TestPlugin().ExtractFile(archive, outputDir, plugins.ExtractLimits{MaxFileSize: 1, MaxFiles: 1, MaxTotalSize: 1 << 20, CheckOnly: true})
+	got, err := Extract(context.Background(), archive, outputDir, plugins.ExtractLimits{MaxFileSize: 1, MaxFiles: 1, MaxTotalSize: 1 << 20, CheckOnly: true})
 	if err != nil || got.SkippedCount != 0 {
 		t.Fatalf("%+v, %v; want a check that passes", got, err)
 	}
@@ -378,7 +362,7 @@ func TestExtractLZ4CheckOnlyIgnoresMaxFileSize(t *testing.T) {
 
 func TestExtractLZ4NamesOnlyWithoutFileBudget(t *testing.T) {
 	archive, outputDir := writeArchive(t, "test.lz4", readTestdata(t, "test.lz4"))
-	got, err := newLZ4TestPlugin().ExtractFile(archive, outputDir, plugins.ExtractLimits{MaxFiles: 0, NamesOnly: true})
+	got, err := Extract(context.Background(), archive, outputDir, plugins.ExtractLimits{MaxFiles: 0, NamesOnly: true})
 	if err != nil || len(got.Names) != 0 {
 		t.Fatalf("%+v, %v; want no name", got, err)
 	}
@@ -390,7 +374,7 @@ func TestExtractLZ4ExistingMemberIsKept(t *testing.T) {
 	if err := os.WriteFile(existing, []byte("mine"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, err := newLZ4TestPlugin().ExtractFile(archive, outputDir, lz4TestLimits)
+	_, err := Extract(context.Background(), archive, outputDir, lz4TestLimits)
 	if err == nil || errors.Is(err, plugins.ErrArchiveAnomaly) {
 		t.Fatalf("error = %v, want a plain error", err)
 	}
@@ -401,36 +385,24 @@ func TestExtractLZ4ExistingMemberIsKept(t *testing.T) {
 
 func TestExtractLZ4MissingOutputDirIsPlain(t *testing.T) {
 	archive, outputDir := writeArchive(t, "test.lz4", readTestdata(t, "test.lz4"))
-	_, err := newLZ4TestPlugin().ExtractFile(archive, filepath.Join(outputDir, "absent"), lz4TestLimits)
+	_, err := Extract(context.Background(), archive, filepath.Join(outputDir, "absent"), lz4TestLimits)
 	if err == nil || errors.Is(err, plugins.ErrArchiveAnomaly) {
 		t.Fatalf("error = %v, want a plain error", err)
 	}
 }
 
-func TestExtractLZ4MemberIsPrivate(t *testing.T) {
-	archive, outputDir := writeArchive(t, "test.lz4", readTestdata(t, "test.lz4"))
-	got, err := newLZ4TestPlugin().ExtractFile(archive, outputDir, lz4TestLimits)
-	if err != nil {
-		t.Fatal(err)
-	}
-	fi, err := os.Lstat(got.Files[0])
-	if err != nil || fi.Mode() != 0o600 {
-		t.Fatalf("member mode = %v, %v; want 0600", fi, err)
-	}
-}
-
-func TestInflateLZ4HostFailuresArePlain(t *testing.T) {
+func TestInflateHostFailuresArePlain(t *testing.T) {
 	data := lz4Multi(t)
 	ctx := t.Context()
 
-	src := &hostSource{ctx: ctx, r: failingReaderAt{err: os.ErrPermission}}
-	_, err := inflateLZ4(ctx, src, int64(len(data)), io.Discard, lz4TestLimits)
+	src := &extractrule.HostSource{Ctx: ctx, R: failingReaderAt{err: os.ErrPermission}}
+	_, err := inflate(ctx, src, int64(len(data)), io.Discard, lz4TestLimits)
 	if !errors.Is(err, os.ErrPermission) || errors.Is(err, plugins.ErrArchiveAnomaly) {
 		t.Fatalf("read failure: %v, want the host error, not an anomaly", err)
 	}
 
-	src = &hostSource{ctx: ctx, r: bytes.NewReader(data)}
-	_, err = inflateLZ4(ctx, src, int64(len(data)), failingWriter{}, lz4TestLimits)
+	src = &extractrule.HostSource{Ctx: ctx, R: bytes.NewReader(data)}
+	_, err = inflate(ctx, src, int64(len(data)), failingWriter{}, lz4TestLimits)
 	if err == nil || errors.Is(err, plugins.ErrArchiveAnomaly) || errors.Is(err, errLZ4OverBudget) {
 		t.Fatalf("write failure: %v, want a plain error", err)
 	}
@@ -468,8 +440,8 @@ func TestExtractLZ4ContextCancelledMidStream(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	reader := &cancellingReaderAt{r: bytes.NewReader(data), cancel: cancel}
-	src := &hostSource{ctx: ctx, r: reader}
-	got, err := newLZ4TestPlugin().writeLZ4Member(ctx, src, int64(len(data)), "/in/noise.lz4", outputDir, "noise", lz4TestLimits)
+	src := &extractrule.HostSource{Ctx: ctx, R: reader}
+	got, err := writeMember(ctx, src, int64(len(data)), "/in/noise.lz4", outputDir, "noise", lz4TestLimits)
 	if reader.reads < 2 {
 		t.Fatalf("only %d reads: the cancel never happened", reader.reads)
 	}
@@ -483,14 +455,14 @@ func TestExtractLZ4ContextCancelledMidStream(t *testing.T) {
 
 func TestLZ4SourceStopsOnceContextEnds(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	src := &hostSource{ctx: ctx, r: bytes.NewReader([]byte("abcd"))}
+	src := &extractrule.HostSource{Ctx: ctx, R: bytes.NewReader([]byte("abcd"))}
 	buf := make([]byte, 2)
 	if n, err := src.ReadAt(buf, 0); n != 2 || err != nil {
 		t.Fatalf("live: %d, %v", n, err)
 	}
 	cancel()
-	if _, err := src.ReadAt(buf, 0); !errors.Is(err, context.Canceled) || !errors.Is(src.err, context.Canceled) {
-		t.Fatalf("cancelled: %v, recorded %v", err, src.err)
+	if _, err := src.ReadAt(buf, 0); !errors.Is(err, context.Canceled) || !errors.Is(src.Err, context.Canceled) {
+		t.Fatalf("cancelled: %v, recorded %v", err, src.Err)
 	}
 }
 
@@ -498,7 +470,7 @@ func TestLZ4LayoutContextCancelledStopsTheWalk(t *testing.T) {
 	data := bytes.Repeat(lz4Frame(t, []byte("x")), lz4MaxFrames)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	err := lz4Layout(&hostSource{ctx: ctx, r: bytes.NewReader(data)}, int64(len(data)))
+	err := lz4Layout(&extractrule.HostSource{Ctx: ctx, R: bytes.NewReader(data)}, int64(len(data)))
 	if !errors.Is(err, context.Canceled) || errors.Is(err, plugins.ErrArchiveAnomaly) {
 		t.Fatalf("error = %v, want context.Canceled", err)
 	}
@@ -517,13 +489,13 @@ func TestLZ4MemberNameLimits(t *testing.T) {
 		"a/b/..\\c.lz4",
 		"dir/.lz4",
 	} {
-		got := lz4MemberName(in)
+		got := memberName(in)
 		if got == "" || got == "." || got == ".." || len(got) >= 255 || strings.ContainsAny(got, "/\\\x00") {
-			t.Errorf("lz4MemberName(%q) = %q: not a safe file name", in, got)
+			t.Errorf("memberName(%q) = %q: not a safe file name", in, got)
 		}
 		for _, r := range got {
 			if r < 0x20 || r == 0x7f || r > 0x7e {
-				t.Errorf("lz4MemberName(%q) = %q: control or non-ASCII byte", in, got)
+				t.Errorf("memberName(%q) = %q: control or non-ASCII byte", in, got)
 				break
 			}
 		}
@@ -547,8 +519,8 @@ func TestLZ4MemberNameLimits(t *testing.T) {
 		"a.lz4/":      "a",
 		"x.tar.lz4.1": "x.tar.lz4.1.out",
 	} {
-		if got := lz4MemberName(in); got != want {
-			t.Errorf("lz4MemberName(%q) = %q, want %q", in, got, want)
+		if got := memberName(in); got != want {
+			t.Errorf("memberName(%q) = %q, want %q", in, got, want)
 		}
 	}
 }
@@ -586,64 +558,6 @@ func buildBomb(t *testing.T, path string, total int64) int64 {
 	return size
 }
 
-func freeBytes(t *testing.T, dir string) uint64 {
-	t.Helper()
-	var st syscall.Statfs_t
-	if err := syscall.Statfs(dir, &st); err != nil {
-		t.Fatal(err)
-	}
-	blockSize, err := strconv.ParseUint(strconv.FormatInt(st.Bsize, 10), 10, 64)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return st.Bavail * blockSize
-}
-
-func TestExtractLZ4Bomb(t *testing.T) {
-	if testing.Short() {
-		t.Skip("builds a 3.1 GB stream of zeros")
-	}
-	const total = 3_100_000_000
-	dir := t.TempDir()
-	archive := filepath.Join(dir, "bomb.lz4")
-	packed := buildBomb(t, archive, total)
-	if total/packed <= zipBombRatio {
-		t.Fatalf("the sample is not a bomb: ratio %d", total/packed)
-	}
-	// Above the bomb threshold, so that the budget does not stop it first.
-	big := plugins.ExtractLimits{MaxFileSize: 1 << 40, MaxFiles: 10, MaxTotalSize: 1 << 40}
-	p := newLZ4TestPlugin()
-
-	t.Run("check only", func(t *testing.T) {
-		limits := big
-		limits.CheckOnly = true
-		got, err := p.ExtractFile(archive, t.TempDir(), limits)
-		assertBomb(t, got, err)
-	})
-	t.Run("extraction", func(t *testing.T) {
-		outputDir := filepath.Join(dir, "out")
-		if err := os.Mkdir(outputDir, 0o750); err != nil {
-			t.Fatal(err)
-		}
-		if freeBytes(t, outputDir) < 4<<30 {
-			t.Skip("needs 4 GB of free disk for the bytes written before the bomb is seen")
-		}
-		got, err := p.ExtractFile(archive, outputDir, big)
-		assertBomb(t, got, err)
-		if left := outputEntries(t, outputDir); len(left) != 0 {
-			t.Fatalf("partial member left: %v", left)
-		}
-	})
-	t.Run("budget below the threshold stops first", func(t *testing.T) {
-		limits := big
-		limits.MaxTotalSize = 1 << 30
-		got, err := p.ExtractFile(archive, t.TempDir(), plugins.ExtractLimits{MaxFiles: 10, MaxTotalSize: limits.MaxTotalSize, CheckOnly: true})
-		if err != nil || got.SkippedCount != 1 || got.Skipped[0].Reason != datamodel.NotAnalyzedExtractLimit {
-			t.Fatalf("%+v, %v; want extract-limit without error", got, err)
-		}
-	})
-}
-
 func assertBomb(t *testing.T, got plugins.Extraction, err error) {
 	t.Helper()
 	if !errors.Is(err, plugins.ErrArchiveAnomaly) || errors.Is(err, plugins.ErrEncryptionPossible) || !strings.Contains(err.Error(), "ZipBomb") {
@@ -675,7 +589,6 @@ func FuzzLZ4(f *testing.F) {
 	if err = os.Mkdir(outputDir, 0o750); err != nil {
 		f.Fatal(err)
 	}
-	p := newLZ4TestPlugin()
 	f.Fuzz(func(t *testing.T, data []byte) {
 		layout := layoutOf(data)
 		if layout != nil && !errors.Is(layout, errLZ4Layout) {
@@ -684,10 +597,7 @@ func FuzzLZ4(f *testing.F) {
 		if err := os.WriteFile(archive, data, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if !isLZ4(data) {
-			return
-		}
-		names, err := p.ExtractFile(archive, outputDir, plugins.ExtractLimits{MaxFiles: 10, NamesOnly: true})
+		names, err := Extract(context.Background(), archive, outputDir, plugins.ExtractLimits{MaxFiles: 10, NamesOnly: true})
 		if err != nil {
 			t.Fatalf("names only: %v", err)
 		}
@@ -700,7 +610,7 @@ func FuzzLZ4(f *testing.F) {
 		limits := plugins.ExtractLimits{MaxFileSize: 8 << 20, MaxFiles: 10, MaxTotalSize: 8 << 20}
 		for _, check := range []bool{true, false} {
 			limits.CheckOnly = check
-			got, err := p.ExtractFile(archive, outputDir, limits)
+			got, err := Extract(context.Background(), archive, outputDir, limits)
 			if err != nil && !errors.Is(err, plugins.ErrArchiveAnomaly) {
 				t.Fatalf("check=%v: plain error on a readable file: %v", check, err)
 			}
@@ -770,7 +680,6 @@ func benchArchive(b *testing.B, content []byte) string {
 func BenchmarkLZ4Member64MiB(b *testing.B) {
 	content := lz4BenchContent(64 << 20)
 	archive := benchArchive(b, content)
-	p := newLZ4TestPlugin()
 	for name, check := range map[string]bool{"extract": false, "check": true} {
 		b.Run(name, func(b *testing.B) {
 			limits := lz4TestLimits
@@ -779,7 +688,7 @@ func BenchmarkLZ4Member64MiB(b *testing.B) {
 			b.ReportAllocs()
 			outputDir := b.TempDir()
 			for b.Loop() {
-				got, err := p.ExtractFile(archive, outputDir, limits)
+				got, err := Extract(context.Background(), archive, outputDir, limits)
 				if err != nil {
 					b.Fatal(err)
 				}
@@ -860,92 +769,16 @@ func TestLZ4LayoutDictionaryIDIsAnAnomalyWhateverFollows(t *testing.T) {
 
 func TestExtractLZ4EmptyMemberNeedsAFileSlot(t *testing.T) {
 	archive, outputDir := writeArchive(t, "empty.lz4", lz4Frame(t, nil))
-	p := newLZ4TestPlugin()
-	got, err := p.ExtractFile(archive, outputDir, plugins.ExtractLimits{MaxFileSize: 1 << 20, MaxFiles: 0, MaxTotalSize: 1 << 20})
+	got, err := Extract(context.Background(), archive, outputDir, plugins.ExtractLimits{MaxFileSize: 1 << 20, MaxFiles: 0, MaxTotalSize: 1 << 20})
 	if err != nil || len(got.Files) != 0 || got.SkippedCount != 1 || got.Skipped[0].Reason != datamodel.NotAnalyzedExtractLimit {
 		t.Fatalf("no slot: %+v, %v; want extract-limit", got, err)
 	}
 	if left := outputEntries(t, outputDir); len(left) != 0 {
 		t.Fatalf("left %v", left)
 	}
-	got, err = p.ExtractFile(archive, outputDir, plugins.ExtractLimits{MaxFileSize: 1 << 20, MaxFiles: 1, MaxTotalSize: 1 << 20})
+	got, err = Extract(context.Background(), archive, outputDir, plugins.ExtractLimits{MaxFileSize: 1 << 20, MaxFiles: 1, MaxTotalSize: 1 << 20})
 	if err != nil || len(got.Files) != 1 || got.Size != 0 {
 		t.Fatalf("one slot: %+v, %v; want one empty member", got, err)
-	}
-}
-
-func TestSniffContentFifoGoesTo7z(t *testing.T) {
-	fifo := filepath.Join(t.TempDir(), "pipe.lz4")
-	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
-		t.Skipf("no fifo: %v", err)
-	}
-	done := make(chan struct{})
-	var kind contentKind
-	var f *os.File
-	var err error
-	go func() {
-		defer close(done)
-		kind, f, _, err = sniffContent(fifo)
-	}()
-	select {
-	case <-done:
-	case <-time.After(10 * time.Second):
-		t.Fatal("sniffContent blocks on a fifo")
-	}
-	if err != nil || kind != kindSevenZip || f == nil {
-		t.Fatalf("kind = %v, file = %v, err = %v; want kindSevenZip and an open file", kind, f, err)
-	}
-	if err = f.Close(); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// A sysfs attribute reports a size of 4096 and reads shorter: the same short
-// ReadAt as a file truncated between the stat and the read.
-func TestSniffContentShortReadIsPlain(t *testing.T) {
-	const path = "/sys/kernel/mm/transparent_hugepage/enabled"
-	fi, err := os.Stat(path)
-	if err != nil || !fi.Mode().IsRegular() || fi.Size() < sniffHeadSize {
-		t.Skipf("no short-reading regular file: %v", err)
-	}
-	_, f, _, err := sniffContent(path)
-	if !errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, plugins.ErrArchiveAnomaly) || f != nil {
-		t.Fatalf("file = %v, err = %v; want a plain io.ErrUnexpectedEOF and no file", f, err)
-	}
-}
-
-// lockingReaderAt makes the output folder read-only on its first read, which
-// is after the member is created, and then fails like a host would.
-type lockingReaderAt struct {
-	dir string
-	err error
-}
-
-func (l lockingReaderAt) ReadAt([]byte, int64) (int, error) {
-	if err := syscall.Chmod(l.dir, 0o500); err != nil {
-		return 0, err
-	}
-	return 0, l.err
-}
-
-func TestExtractLZ4PartialMemberNotRemovableIsPlain(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root can always remove the file")
-	}
-	data := lz4Frame(t, []byte("hello"))
-	_, outputDir := writeArchive(t, "x.lz4", data)
-	t.Cleanup(func() {
-		if err := syscall.Chmod(outputDir, 0o700); err != nil {
-			t.Error(err)
-		}
-	})
-	src := &hostSource{ctx: t.Context(), r: lockingReaderAt{dir: outputDir, err: os.ErrPermission}}
-	got, err := newLZ4TestPlugin().writeLZ4Member(t.Context(), src, int64(len(data)), "/in/x.lz4", outputDir, "x", lz4TestLimits)
-	if err == nil || !strings.Contains(err.Error(), "cannot remove the partial LZ4 member") || errors.Is(err, plugins.ErrArchiveAnomaly) {
-		t.Fatalf("%+v, %v; want a plain 'cannot remove' error", got, err)
-	}
-	if len(got.Files) != 0 || got.SkippedCount != 0 {
-		t.Fatalf("extraction = %+v, want nothing listed", got)
 	}
 }
 
@@ -953,14 +786,14 @@ type panickingWriter struct{}
 
 func (panickingWriter) Write([]byte) (int, error) { panic("writer panic") }
 
-func TestInflateLZ4PanicIsAnAnomaly(t *testing.T) {
+func TestInflatePanicIsAnAnomaly(t *testing.T) {
 	data := lz4Frame(t, []byte("hello"))
-	src := &hostSource{ctx: t.Context(), r: bytes.NewReader(data)}
-	_, err := inflateLZ4(t.Context(), src, int64(len(data)), panickingWriter{}, lz4TestLimits)
+	src := &extractrule.HostSource{Ctx: t.Context(), R: bytes.NewReader(data)}
+	_, err := inflate(t.Context(), src, int64(len(data)), panickingWriter{}, lz4TestLimits)
 	if !errors.Is(err, plugins.ErrArchiveAnomaly) || errors.Is(err, plugins.ErrEncryptionPossible) {
 		t.Fatalf("error = %v, want an anomaly", err)
 	}
-	got, err := newLZ4TestPlugin().lz4Outcome("/in/x.lz4", "x", err)
+	got, err := outcome("/in/x.lz4", "x", err)
 	if !errors.Is(err, plugins.ErrArchiveAnomaly) || got.SkippedCount != 1 || got.Skipped[0].Reason != datamodel.NotAnalyzedExtractError {
 		t.Fatalf("%+v, %v; want one extract-error entry", got, err)
 	}

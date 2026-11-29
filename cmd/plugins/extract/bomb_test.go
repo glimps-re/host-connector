@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/glimps-re/host-connector/internal/extractrule"
 	"github.com/glimps-re/host-connector/pkg/datamodel"
 	"github.com/glimps-re/host-connector/pkg/plugins"
 )
@@ -27,7 +28,7 @@ func isZipBomb(err error) bool {
 }
 
 // declaredLine is a listing line of a member that declares size bytes packed to 1000:
-// against the 1 MiB of fakeArchive, any size over zipBombThreshold is a bomb.
+// against the 1 MiB of fakeArchive, any size over extractrule.ZipBombThreshold is a bomb.
 func declaredLine(name string, size int64) string {
 	return fmt.Sprintf("%-19s %-5s %12d %12d  %s", "2024-01-01 00:00:00", "....A", size, 1000, name)
 }
@@ -90,13 +91,13 @@ func TestExtractFile_zipBombIsOneExtractErrorWithEncryptionPossible(t *testing.T
 }
 
 func TestExtract_atTheBombThresholdIsExtracted(t *testing.T) {
-	plugin, record := bombPlugin(t, declaredLine("big.bin", zipBombThreshold))
+	plugin, record := bombPlugin(t, declaredLine("big.bin", extractrule.ZipBombThreshold))
 	res, err := plugin.sze.extract(t.Context(), fakeArchive(t), t.TempDir(), nil, bombLimits)
 	if err != nil {
-		t.Fatalf("extract() error = %v, a member of exactly zipBombThreshold is extracted", err)
+		t.Fatalf("extract() error = %v, a member of exactly extractrule.ZipBombThreshold is extracted", err)
 	}
 	if slices.ContainsFunc(res.anomalies, func(a string) bool { return strings.Contains(a, bombText) }) {
-		t.Errorf("anomalies = %q, a member of exactly zipBombThreshold is no bomb", res.anomalies)
+		t.Errorf("anomalies = %q, a member of exactly extractrule.ZipBombThreshold is no bomb", res.anomalies)
 	}
 	if !ranExtraction(t, record) {
 		t.Error("7z was not asked to extract an archive under the bomb rule")

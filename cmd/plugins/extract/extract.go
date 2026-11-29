@@ -45,8 +45,6 @@ const (
 	szMinLineSize      = szDateTimePrefix + szDateTimeSize + szAttrPrefix + szAttrSize + szSizePrefix + szSizeSize + szCompressedPrefix + szCompressedSize + szNamePrefix
 	sevenZipMaxFile    = 200
 
-	zipBombThreshold int64 = 3 * 1000 * 1000 * 1000 // 3GB
-	zipBombRatio     int64 = 100
 	// zipBombAnomaly starts the anomaly of a bomb, whatever the mode: logs and tests look for it.
 	zipBombAnomaly = "the sizes of the members are high compared to the archive, potential ZipBomb"
 
@@ -167,42 +165,6 @@ type sevenZipExtract struct {
 	workDir string
 }
 
-// maxStagedName bounds the name given to an archive.
-const maxStagedName = 100
-
-// stagedName is the name 7z is given for an archive: the name of the archive with
-// every character that is not a plain ASCII one made an underscore. 7z names the
-// file inside a single-file compressor after the archive (x.txt.gz holds x.txt), so
-// the name is kept as far as it can be; what 7z prints of the path must be the path
-// we neutralize, and 7z prints a control character, an invalid UTF-8 sequence or a
-// bidirectional mark in another form than the one it was given.
-func stagedName(base string) string {
-	var b strings.Builder
-	for _, r := range base {
-		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', strings.ContainsRune(" ._+@=,~()-", r):
-			b.WriteRune(r)
-		default:
-			b.WriteByte('_')
-		}
-	}
-	name := b.String()
-	if len(name) > maxStagedName {
-		// Up to two extensions are kept (x.exe.gz, x.tar.gz): 7z reads them.
-		ext := filepath.Ext(name)
-		if inner := filepath.Ext(strings.TrimSuffix(name, ext)); len(inner)+len(ext) <= 32 {
-			ext = inner + ext
-		} else if len(ext) > 16 {
-			ext = ""
-		}
-		name = name[:maxStagedName-len(ext)] + ext
-	}
-	if name == "" || strings.Trim(name, ".") == "" || strings.HasPrefix(name, "-") {
-		name = "archive" + name
-	}
-	return name
-}
-
 // stagingFailure is the failure of the host to give 7z its name for an archive (the
 // work directory cannot be used): nothing is known of the archive, and the operator
 // is told, as when the extractor is down.
@@ -230,7 +192,7 @@ func (sze *sevenZipExtract) stage(archivePath string) (staged string, cleanup fu
 			sze.logger.Warn("cannot remove the folder of a staged archive", slog.String("dir", dir), slog.String("error", rmErr.Error()))
 		}
 	}
-	staged = filepath.Join(dir, stagedName(filepath.Base(archivePath)))
+	staged = filepath.Join(dir, extractrule.StagedName(filepath.Base(archivePath)))
 	if err = os.Symlink(target, staged); err != nil {
 		cleanup()
 		return "", nil, stagingFailure(err)

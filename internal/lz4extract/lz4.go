@@ -1,6 +1,5 @@
-//go:build linux
-
-package main
+// Package lz4extract extracts the one member of an LZ4 file (frame format) for the core.
+package lz4extract
 
 import (
 	"bufio"
@@ -9,27 +8,29 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"math/bits"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/pierrec/lz4/v4"
 
 	"github.com/glimps-re/host-connector/internal/extractrule"
+	"github.com/glimps-re/host-connector/pkg/datamodel"
 	"github.com/glimps-re/host-connector/pkg/plugins"
 )
+
+// headSize is how many first bytes IsLZ4 needs.
+const headSize = 4
 
 const (
 	lz4MaxFrames  = 1024
 	lz4CopyBuffer = 64 << 10
 
 	lz4FrameMagic uint32 = 0x184D2204
-	// lz4SkippableMagic, under lz4SkippableMask, is the magic of the 16
-	// skippable frames (0x184D2A50 to 0x184D2A5F).
-	lz4SkippableMagic uint32 = 0x184D2A50
-	lz4SkippableMask  uint32 = 0xFFFFFFF0
 	// lz4LayoutWindow is how many bytes lz4Layout reads at once: a file of tiny
 	// blocks costs one read per window, not one per block.
 	lz4LayoutWindow = 4 << 10
@@ -43,6 +44,15 @@ const (
 	lz4FlagDictID        = 0x01
 	lz4BDReserved        = 0x8F
 	lz4BlockUncompressed = 0x80000000
+
+	// The time budget of an extraction: 2 minutes plus one second per 5 MiB of
+	// input and budget, at most 1 hour. Generous for a decoder that runs at
+	// about 1 GB/s, so only a stuck read or a hostile slow source hits it; the
+	// same values as the plugin's archive timeout, so that an LZ4 gets the
+	// deadline it had there.
+	baseTimeout          = 2 * time.Minute
+	maxTimeout           = 1 * time.Hour
+	bytesPerSecond int64 = 5 << 20
 )
 
 // errLZ4Layout is the anomaly of an LZ4 file whose frames are not a run of
@@ -52,13 +62,10 @@ var errLZ4Layout = fmt.Errorf("%w: the LZ4 frames do not cover the file exactly"
 // errLZ4OverBudget stops a decompression whose output would exceed its budget.
 var errLZ4OverBudget = errors.New("the LZ4 member is over the extraction budget")
 
-// isLZ4 tells whether head starts with an LZ4 frame magic (standard or skippable).
-func isLZ4(head []byte) bool {
-	if len(head) < 4 {
-		return false
-	}
-	magic := byteorder.LittleEndian.Uint32(head)
-	return magic == lz4FrameMagic || magic&lz4SkippableMask == lz4SkippableMagic
+// IsLZ4 tells whether head starts with the standard LZ4 frame magic (0x184D2204).
+// A skippable or legacy head is not LZ4 for the core (D-068).
+func IsLZ4(head []byte) bool {
+	return len(head) >= headSize && byteorder.LittleEndian.Uint32(head) == lz4FrameMagic
 }
 
 // lz4Layout checks, without decompressing, that the size bytes read by r are 1 to
@@ -231,9 +238,9 @@ func xxh32Short(b []byte) uint32 {
 	return h
 }
 
-// lz4MemberName is the name of the one file an LZ4 archive holds.
-func lz4MemberName(archiveLocation string) string {
-	name := stagedName(filepath.Base(archiveLocation))
+// memberName is the name of the one file an LZ4 archive holds.
+func memberName(archiveLocation string) string {
+	name := extractrule.StagedName(filepath.Base(archiveLocation))
 	lower := strings.ToLower(name)
 	switch {
 	case strings.HasSuffix(lower, ".tlz4"):
@@ -250,13 +257,42 @@ func lz4MemberName(archiveLocation string) string {
 	return name
 }
 
-// extractLZ4 extracts, checks or names (limits.NamesOnly, limits.CheckOnly) the
-// one member of the LZ4 file f of size bytes, as ExtractFile does for 7z.
-func (p *SevenZipExtractPlugin) extractLZ4(ctx context.Context, f *os.File, size int64, archiveLocation, outputDir string, limits plugins.ExtractLimits) (plugins.Extraction, error) {
-	ctx, cancel := context.WithTimeout(ctx, archiveTimeoutFor(size, limits.MaxTotalSize))
+// Extract extracts, checks or names (limits.NamesOnly, limits.CheckOnly) the one
+// member of the LZ4 file at archiveLocation, with the plugins.ExtractFile contract.
+// The file must be 1 to 1024 standard frames ending exactly at its end, checked
+// before any decompression. Damage or a bomb is plugins.ErrArchiveAnomaly, never
+// joined to plugins.ErrEncryptionPossible, with one extract-error entry; a member
+// over budget is one extract-limit entry and no error, its partial file removed;
+// a failure of the host is a plain error. In NamesOnly, a damaged file gives no
+// name and no error. ctx bounds the work (Extract adds its own deadline, from
+// the size and limits.MaxTotalSize). It logs only a failure to close the file.
+func Extract(ctx context.Context, archiveLocation, outputDir string, limits plugins.ExtractLimits) (plugins.Extraction, error) {
+	f, err := openFile(archiveLocation)
+	if err != nil {
+		return plugins.Extraction{}, fmt.Errorf("cannot open the LZ4 file: %w", err)
+	}
+	defer func() {
+		// The file is only read: a failed close loses nothing the result says.
+		if closeErr := f.Close(); closeErr != nil {
+			slog.Warn("cannot close the LZ4 file", slog.String("file", archiveLocation), slog.String("error", closeErr.Error()))
+		}
+	}()
+	fi, err := f.Stat()
+	if err != nil {
+		return plugins.Extraction{}, fmt.Errorf("cannot read the LZ4 file: %w", err)
+	}
+	if !fi.Mode().IsRegular() {
+		return plugins.Extraction{}, fmt.Errorf("the LZ4 file is not a regular file: %s", fi.Mode().Type())
+	}
+	return extract(ctx, f, fi.Size(), archiveLocation, outputDir, limits)
+}
+
+// extract is Extract on the size bytes of r.
+func extract(ctx context.Context, r io.ReaderAt, size int64, archiveLocation, outputDir string, limits plugins.ExtractLimits) (plugins.Extraction, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeoutFor(size, limits.MaxTotalSize))
 	defer cancel()
-	src := &hostSource{ctx: ctx, r: f}
-	member := lz4MemberName(archiveLocation)
+	src := &extractrule.HostSource{Ctx: ctx, R: r}
+	member := memberName(archiveLocation)
 	if err := lz4Layout(src, size); err != nil {
 		if !errors.Is(err, errLZ4Layout) {
 			return plugins.Extraction{}, err
@@ -264,7 +300,7 @@ func (p *SevenZipExtractPlugin) extractLZ4(ctx context.Context, f *os.File, size
 		if limits.NamesOnly {
 			return plugins.Extraction{}, nil
 		}
-		return p.readerAnomaly(archiveLocation, err, true)
+		return anomaly(archiveLocation, err)
 	}
 	switch {
 	case limits.NamesOnly:
@@ -277,30 +313,60 @@ func (p *SevenZipExtractPlugin) extractLZ4(ctx context.Context, f *os.File, size
 		limits.MaxFileSize = math.MaxInt64
 	}
 	if !extractrule.FitsBudget(0, 0, 0, limits.MaxFileSize, limits.MaxFiles, limits.MaxTotalSize) {
-		return p.lz4Outcome(archiveLocation, member, errLZ4OverBudget)
+		return outcome(archiveLocation, member, errLZ4OverBudget)
 	}
 	if limits.CheckOnly {
-		_, err := inflateLZ4(ctx, src, size, io.Discard, limits)
-		return p.lz4Outcome(archiveLocation, member, err)
+		_, err := inflate(ctx, src, size, io.Discard, limits)
+		return outcome(archiveLocation, member, err)
 	}
-	return p.writeLZ4Member(ctx, src, size, archiveLocation, outputDir, member, limits)
+	return writeMember(ctx, src, size, archiveLocation, outputDir, member, limits)
 }
 
-// lz4Outcome is the answer to an LZ4 check or extraction that wrote no member,
-// from err (see readerOutcome); LZ4 has no encryption.
-func (p *SevenZipExtractPlugin) lz4Outcome(archiveLocation, member string, err error) (plugins.Extraction, error) {
-	return p.readerOutcome(archiveLocation, member, errLZ4OverBudget, true, err)
+// outcome is the answer to an LZ4 check or extraction that wrote no member,
+// from err: nil, over budget (member left out as extract-limit, no error),
+// damaged (anomaly) or a failure of the host, as is.
+func outcome(archiveLocation, member string, err error) (plugins.Extraction, error) {
+	switch {
+	case err == nil:
+		return plugins.Extraction{}, nil
+	case errors.Is(err, errLZ4OverBudget):
+		return plugins.Extraction{
+			Skipped:      []datamodel.NotAnalyzedFile{{FileName: member, Reason: datamodel.NotAnalyzedExtractLimit}},
+			SkippedCount: 1,
+		}, nil
+	case errors.Is(err, plugins.ErrArchiveAnomaly):
+		return anomaly(archiveLocation, err)
+	}
+	return plugins.Extraction{}, err
 }
 
-// writeLZ4Member decompresses src into the new file member of outputDir,
+// anomaly is the failure of an LZ4 file found damaged, err wrapping
+// plugins.ErrArchiveAnomaly, with an extract-error entry for the report. LZ4
+// has no encryption: err is never joined to plugins.ErrEncryptionPossible.
+func anomaly(archiveLocation string, err error) (plugins.Extraction, error) {
+	return plugins.Extraction{
+		Skipped:      []datamodel.NotAnalyzedFile{{FileName: extractrule.TruncateName(filepath.Base(archiveLocation)), Reason: datamodel.NotAnalyzedExtractError}},
+		SkippedCount: 1,
+	}, err
+}
+
+// timeoutFor is the time budget of the extraction of an LZ4 file of size bytes.
+func timeoutFor(size, maxTotal int64) time.Duration {
+	// Bounded before the addition: a limit near MaxInt64 must not overflow.
+	const bound = int64(1) << 50
+	seconds := min((min(size, bound)+min(max(maxTotal, 0), bound))/bytesPerSecond, int64(maxTimeout/time.Second))
+	return min(baseTimeout+time.Duration(seconds)*time.Second, maxTimeout)
+}
+
+// writeMember decompresses src into the new file member of outputDir,
 // removed unless the member is extracted whole within limits.
-func (p *SevenZipExtractPlugin) writeLZ4Member(ctx context.Context, src *hostSource, size int64, archiveLocation, outputDir, member string, limits plugins.ExtractLimits) (plugins.Extraction, error) {
+func writeMember(ctx context.Context, src *extractrule.HostSource, size int64, archiveLocation, outputDir, member string, limits plugins.ExtractLimits) (plugins.Extraction, error) {
 	path := filepath.Join(outputDir, member)
 	out, err := os.OpenFile(filepath.Clean(path), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return plugins.Extraction{}, fmt.Errorf("cannot create the LZ4 member: %w", err)
 	}
-	written, err := inflateLZ4(ctx, src, size, out, limits)
+	written, err := inflate(ctx, src, size, out, limits)
 	if closeErr := out.Close(); closeErr != nil {
 		err = errors.Join(err, fmt.Errorf("cannot write the LZ4 member: %w", closeErr))
 	}
@@ -316,15 +382,15 @@ func (p *SevenZipExtractPlugin) writeLZ4Member(ctx context.Context, src *hostSou
 		// file the extractor did not list: a host failure, retried.
 		return plugins.Extraction{}, fmt.Errorf("cannot remove the partial LZ4 member: %w", rmErr)
 	}
-	return p.lz4Outcome(archiveLocation, member, err)
+	return outcome(archiveLocation, member, err)
 }
 
-// inflateLZ4 decompresses the size bytes of src into dst while ctx is live, and
+// inflate decompresses the size bytes of src into dst while ctx is live, and
 // returns the bytes written. Output that would leave the member outside limits
 // (extractrule.FitsBudget) is errLZ4OverBudget, a bomb or damage found by the
 // decoder (a panic of the decoder included) wraps plugins.ErrArchiveAnomaly, a
 // failure of the host is a plain error.
-func inflateLZ4(ctx context.Context, src *hostSource, size int64, dst io.Writer, limits plugins.ExtractLimits) (written int64, err error) {
+func inflate(ctx context.Context, src *extractrule.HostSource, size int64, dst io.Writer, limits plugins.ExtractLimits) (written int64, err error) {
 	defer func() {
 		// The decoder runs on hostile bytes: a panic is damage of the file, not
 		// a crash of the connector.
@@ -333,6 +399,8 @@ func inflateLZ4(ctx context.Context, src *hostSource, size int64, dst io.Writer,
 		}
 	}()
 	zr := lz4.NewReader(bufio.NewReaderSize(io.NewSectionReader(src, 0, size), lz4CopyBuffer))
+	// One decoding goroutine: src.Err is written by the reads without a lock,
+	// which only holds while a single goroutine reads src.
 	if err = zr.Apply(lz4.ConcurrencyOption(1)); err != nil {
 		return 0, fmt.Errorf("cannot set up the LZ4 decoder: %w", err)
 	}
@@ -345,7 +413,7 @@ func inflateLZ4(ctx context.Context, src *hostSource, size int64, dst io.Writer,
 		if n > 0 {
 			total := written + int64(n)
 			// The bomb first, as for 7z: it stays an anomaly whatever the budget.
-			if total > zipBombThreshold && total/size > zipBombRatio {
+			if extractrule.IsBomb(total, size) {
 				return written, fmt.Errorf("%w: the LZ4 member is high compared to the archive, potential ZipBomb (written: %d, packed: %d)", plugins.ErrArchiveAnomaly, total, size)
 			}
 			if !extractrule.FitsBudget(total, 0, 0, limits.MaxFileSize, limits.MaxFiles, limits.MaxTotalSize) {
@@ -360,8 +428,8 @@ func inflateLZ4(ctx context.Context, src *hostSource, size int64, dst io.Writer,
 		case rerr == nil:
 		case errors.Is(rerr, io.EOF):
 			return written, nil
-		case src.err != nil:
-			return written, fmt.Errorf("cannot read the LZ4 file: %w", src.err)
+		case src.Err != nil:
+			return written, fmt.Errorf("cannot read the LZ4 file: %w", src.Err)
 		default:
 			return written, fmt.Errorf("%w: the LZ4 stream is damaged: %w", plugins.ErrArchiveAnomaly, rerr)
 		}

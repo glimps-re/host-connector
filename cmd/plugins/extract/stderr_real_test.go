@@ -20,6 +20,7 @@ import (
 // headerEncrypted7z builds, with the embedded 7-Zip, a 7z whose headers and
 // content are encrypted with the password "infected" (-mhe=on), the way samples
 // are commonly shared. members maps a path inside the archive to its content.
+
 func headerEncrypted7z(t *testing.T, plugin *SevenZipExtractPlugin, members map[string]string) string {
 	t.Helper()
 	src := t.TempDir()
@@ -143,34 +144,6 @@ func TestExtract_anArchiveNamedByTheDepositorIsRunUnderAName(t *testing.T) {
 				t.Errorf("the check: ExtractFile() = %v, want plugins.ErrEncrypted", err)
 			}
 		})
-	}
-}
-
-func TestStagedName(t *testing.T) {
-	for in, want := range map[string]string{
-		"a.7z":                   "a.7z",
-		"n\nx.7z":                "n_x.7z",
-		"x.txt.gz":               "x.txt.gz",
-		"-option.7z":             "archive-option.7z",
-		"...":                    "archive...",
-		"":                       "archive",
-		"ünï.7z":                 "_n_.7z",
-		"a b+c@d=e,f~g(h)-i.zip": "a b+c@d=e,f~g(h)-i.zip",
-		"a\xffb":                 "a_b",
-		"\u202eevil.7z":          "_evil.7z",
-	} {
-		if got := stagedName(in); got != want {
-			t.Errorf("stagedName(%q) = %q, want %q", in, got, want)
-		}
-	}
-	for _, ext := range []string{".7z", ".exe.gz", ".tar.gz"} {
-		long := strings.Repeat("a", 300) + ext
-		if got := stagedName(long); len(got) != maxStagedName || !strings.HasSuffix(got, ext) {
-			t.Errorf("stagedName(long%s) = %q, want %d bytes ending with %s", ext, got, maxStagedName, ext)
-		}
-	}
-	if got := stagedName(strings.Repeat("a", 300) + "." + strings.Repeat("b", 20) + "." + strings.Repeat("c", 20)); len(got) != maxStagedName {
-		t.Errorf("stagedName(long, long extensions) = %d bytes, want %d", len(got), maxStagedName)
 	}
 }
 

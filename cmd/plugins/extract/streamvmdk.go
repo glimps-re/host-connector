@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/glimps-re/host-connector/internal/extractrule"
 	"github.com/glimps-re/host-connector/pkg/plugins"
 )
 
@@ -126,7 +127,7 @@ func vmdkAnomaly(format string, args ...any) error {
 // error for a failure of the host; ctx.Err() when ctx ends. dst is removed on
 // any error.
 func streamVMDKToVHD(ctx context.Context, src io.ReaderAt, size int64, dst string, maxWritten int64) (err error) {
-	s := &streamVMDK{src: &hostSource{ctx: ctx, r: src}, size: size, gtIndex: -1, lastLBA: -1}
+	s := &streamVMDK{src: &extractrule.HostSource{Ctx: ctx, R: src}, size: size, gtIndex: -1, lastLBA: -1}
 	if err = s.readHeader(); err != nil {
 		return s.final(err)
 	}
@@ -163,7 +164,7 @@ func streamVMDKToVHD(ctx context.Context, src io.ReaderAt, size int64, dst strin
 // for a GD_AT_END file), the GT in cache and the buffers, all bounded by the
 // constants of the format.
 type streamVMDK struct {
-	src     *hostSource
+	src     *extractrule.HostSource
 	size    int64
 	h       vmdkHeader
 	numGDEs int64
@@ -190,11 +191,11 @@ type streamVMDK struct {
 // failure of the host met by a read wins over the anomaly a cut read looks
 // like (the zlib decoder reports both the same way).
 func (s *streamVMDK) final(err error) error {
-	if ctxErr := s.src.ctx.Err(); ctxErr != nil {
+	if ctxErr := s.src.Ctx.Err(); ctxErr != nil {
 		return ctxErr
 	}
-	if s.src.err != nil && errors.Is(err, plugins.ErrArchiveAnomaly) {
-		return fmt.Errorf("cannot read the virtual disk: %w", s.src.err)
+	if s.src.Err != nil && errors.Is(err, plugins.ErrArchiveAnomaly) {
+		return fmt.Errorf("cannot read the virtual disk: %w", s.src.Err)
 	}
 	return err
 }
@@ -205,8 +206,8 @@ func (s *streamVMDK) readAt(b []byte, off int64) error {
 		if err == nil || errors.Is(err, io.EOF) {
 			err = io.ErrUnexpectedEOF
 		}
-		if s.src.err != nil {
-			return fmt.Errorf("cannot read the virtual disk: %w", s.src.err)
+		if s.src.Err != nil {
+			return fmt.Errorf("cannot read the virtual disk: %w", s.src.Err)
 		}
 		// The file shrank under us: the core's identity check makes this damage.
 		return vmdkAnomaly("cannot read %d bytes at offset %d: %v", len(b), off, err)
@@ -338,7 +339,7 @@ func (s *streamVMDK) tables() (allocated int64, err error) {
 	var nextGT, nextRGT int64
 	maxGrains := s.size / vmdkSector
 	for i := range s.numGDEs {
-		if err = s.src.ctx.Err(); err != nil {
+		if err = s.src.Ctx.Err(); err != nil {
 			return 0, err
 		}
 		var e, re uint32
@@ -447,7 +448,7 @@ func (s *streamVMDK) metadataSectors(typ uint32) int64 {
 func (s *streamVMDK) stream(out *os.File, maxWritten, allocated int64) error {
 	off := s.h.overHead * vmdkSector
 	for off != s.size {
-		if err := s.src.ctx.Err(); err != nil {
+		if err := s.src.Ctx.Err(); err != nil {
 			return err
 		}
 		if s.size-off < vmdkMarkerSize {
@@ -605,7 +606,7 @@ func (s *streamVMDK) inflate(off, size, lba int64) (data []byte, err error) {
 func (s *streamVMDK) zeros(off, end int64) error {
 	buf := s.out[:min(int64(len(s.out)), vmdkReadBuffer)]
 	for off < end {
-		if err := s.src.ctx.Err(); err != nil {
+		if err := s.src.Ctx.Err(); err != nil {
 			return err
 		}
 		b := buf[:min(int64(len(buf)), end-off)]
@@ -696,9 +697,9 @@ func (p *SevenZipExtractPlugin) extractStreamVMDK(ctx context.Context, f *os.Fil
 	if limits.NamesOnly {
 		return plugins.Extraction{}, plugins.ErrListingUnsupported
 	}
-	name := truncateName(filepath.Base(archiveLocation))
+	name := extractrule.TruncateName(filepath.Base(archiveLocation))
 	if limits.MaxFiles < 1 || limits.MaxTotalSize < 1 {
-		return p.readerOutcome(archiveLocation, name, errVMDKOverBudget, false, errVMDKOverBudget)
+		return p.vmdkOutcome(archiveLocation, name, errVMDKOverBudget)
 	}
 	ctx, cancel := context.WithTimeout(ctx, archiveTimeoutFor(size, limits.MaxTotalSize))
 	defer cancel()
@@ -713,7 +714,7 @@ func (p *SevenZipExtractPlugin) extractStreamVMDK(ctx context.Context, f *os.Fil
 	}()
 	disk := filepath.Join(dir, "disk.vhd")
 	if err = streamVMDKToVHD(ctx, f, size, disk, limits.MaxTotalSize); err != nil {
-		return p.readerOutcome(archiveLocation, name, errVMDKOverBudget, false, err)
+		return p.vmdkOutcome(archiveLocation, name, err)
 	}
 	return p.sevenZip(ctx, disk, archiveLocation, outputDir, limits)
 }

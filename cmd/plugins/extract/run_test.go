@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/glimps-re/host-connector/internal/extractrule"
 	"github.com/glimps-re/host-connector/pkg/datamodel"
 	"github.com/glimps-re/host-connector/pkg/plugins"
 )
@@ -285,11 +286,11 @@ func TestSkipList_isBoundedAndCountsAll(t *testing.T) {
 
 func TestTruncateName(t *testing.T) {
 	long := strings.Repeat("é", datamodel.MaxListedNameLen)
-	got := truncateName(long)
-	if len(got) > datamodel.MaxListedNameLen || !strings.HasSuffix(got, truncationMarker) || !utf8Valid(got) {
-		t.Errorf("truncateName() = %d bytes, valid=%v", len(got), utf8Valid(got))
+	got := extractrule.TruncateName(long)
+	if len(got) > datamodel.MaxListedNameLen || !strings.HasSuffix(got, "...") || !utf8Valid(got) {
+		t.Errorf("extractrule.TruncateName() = %d bytes, valid=%v", len(got), utf8Valid(got))
 	}
-	if truncateName("short") != "short" {
+	if extractrule.TruncateName("short") != "short" {
 		t.Error("a short name must be kept")
 	}
 }

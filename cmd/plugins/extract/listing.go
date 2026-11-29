@@ -555,26 +555,24 @@ func batchNames(names []string, maxCount, maxBytes int) [][]string {
 }
 
 // isBomb tells whether the members declare far more than the archive holds. What
-// is weighed is what the listing gives: the sizes declared by the members within the
-// size limit, over what every member packs to, capped at the size of the archive file
-// (see packedForRatio). A bomb is more than extractrule.ZipBombThreshold declared, a packed size
-// given by the listing, and a ratio over extractrule.ZipBombRatio; with no packed byte at all the
-// ratio is infinite, which is a bomb. The file systems and the disk images (imageType,
-// keyed on a type the archive chooses) are exempt: a sparse image of a few kilobytes
-// declares gigabytes honestly. The type is the container's own choice, and some of
-// those types are real compressors (wim, Dmg, SquashFS, CramFS, QCOW), so a bomb can
-// be written in them: what they hold is bounded by the remaining budget of the
-// extraction and its guard, and by nothing else. A listing that gives no packed size
-// (bzip2, and Cab or Compound when they give none: MSI, .doc, .xls) has no ratio and
-// is no bomb here: what a forged one declares is bounded by the failure of 7z and the
-// guard of the extraction. A blank packed size is not 0.
+// is weighed is what the listing gives: the sizes declared by the members within
+// the size limit, over what every member packs to, capped at the size of the
+// archive file (see packedForRatio). A bomb needs a packed size from the listing;
+// the rule itself is extractrule.IsBomb(declared, packedForRatio). The file
+// systems and the disk images (imageType, keyed on a type the archive chooses) are
+// exempt: a sparse image of a few kilobytes declares gigabytes honestly. The type
+// is the container's own choice, and some of those types are real compressors
+// (wim, Dmg, SquashFS, CramFS, QCOW), so a bomb can be written in them: what they
+// hold is bounded by the remaining budget of the extraction and its guard, and by
+// nothing else. A listing that gives no packed size (bzip2, and Cab or Compound
+// when they give none: MSI, .doc, .xls) has no ratio and is no bomb here: what a
+// forged one declares is bounded by the failure of 7z and the guard of the
+// extraction. A blank packed size is not 0.
 func (t *tableState) isBomb(archiveSize int64) bool {
-	switch {
-	case t.declared <= extractrule.ZipBombThreshold, !t.packedGiven, t.imageType:
+	if !t.packedGiven || t.imageType {
 		return false
 	}
-	packed := t.packedForRatio(archiveSize)
-	return packed == 0 || t.declared/packed > extractrule.ZipBombRatio
+	return extractrule.IsBomb(t.declared, t.packedForRatio(archiveSize))
 }
 
 // weigh reads the size of the archive file at archivePath and says whether the

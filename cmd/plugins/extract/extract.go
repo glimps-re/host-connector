@@ -260,6 +260,9 @@ func (sze *sevenZipExtract) list(ctx context.Context, archivePath string, passwo
 	failed := false
 	for _, pwd := range sze.passwordCandidates(passwords) {
 		err = sze.listRun(ctx, pwd, args, archivePath, sink)
+		if offsetRefused(sink, failed, err) {
+			return errOffsetArchive
+		}
 		switch {
 		case err == nil:
 		case errors.Is(err, errSevenZipRecoverable):
@@ -292,6 +295,16 @@ func (sze *sevenZipExtract) list(ctx context.Context, archivePath string, passwo
 		entries = sink.table.entries
 	}
 	return sze.decideEncryption(ctx, archivePath, trace, entries, err)
+}
+
+// offsetRefused tells whether 7-Zip opened level 1 after other data, which makes
+// the file no archive. It wins over the anomalies of the listing, not over a wrong
+// password or a hint of encryption (from any run) nor over a failure of the host.
+func offsetRefused(sink *listSink, failed bool, err error) bool {
+	if !sink.offsetOpened || failed || errors.Is(err, errEncryptionHint) {
+		return false
+	}
+	return err == nil || isListingContentFailure(err)
 }
 
 // encTrace is what the passwords tried said about an archive: how many runs

@@ -1052,6 +1052,8 @@ func (c *Connector) reportExtractFailure(archive archiveToAnalyze, err error) {
 	if !errors.Is(err, errInnerPermanent) && !errors.Is(err, errFileTooBig) && !errors.Is(err, errEncrypted) {
 		return
 	}
+	// A refused file is told from a file never seen by the line every analyzed file has (D-037).
+	logger.Info("info scanned", slog.String("file", archive.location), slog.String("sha256", archive.sha256), slog.Bool("analyzed", false), slog.String(logErrorKey, err.Error()))
 	result := datamodel.Result{Filename: archive.location, Location: archive.location, SHA256: archive.sha256, FileSize: archive.size, Error: err}
 	report := &datamodel.Report{}
 	if e := (&ReportAction{}).Handle(context.Background(), archive.input.source(archive.location, archive.identity, archive.sha256), result, report); e != nil {

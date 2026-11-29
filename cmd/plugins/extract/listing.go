@@ -39,6 +39,7 @@ const (
 	szOpenWarningPrefix  = "Open WARNING:"
 	szOffsetWarning      = "Warning: The archive is open with offset"
 	szPhysicalSizePrefix = "Physical Size = "
+	szOffsetPrefix       = "Offset = "
 
 	buffSize = 64 * 1024
 )
@@ -49,6 +50,8 @@ var maxListedEntries = 1_000_000
 var (
 	errTooManyEntries = errors.New("the archive lists too many entries")
 	errBadListing     = errors.New("unexpected 7z listing")
+	// errOffsetArchive refuses a file in which 7-Zip opens the archive at an offset.
+	errOffsetArchive = fmt.Errorf("%w: the archive starts after other data", ErrUnsupportedFormat)
 
 	// szSummaryLine matches the last line of a listing: "<date or blanks> <sizes> N files[, M folders]".
 	szSummaryLine = regexp.MustCompile(`^[\d: -]{19}[\d ]*\b(\d+) files?(?:, \d+ folders?)?$`)
@@ -97,6 +100,11 @@ type listSink struct {
 	// toleratedTail is the size of the last tolerated tail, logged at Debug: only
 	// the last one is logged when several levels have one.
 	toleratedTail uint64
+	// offsetOpened is set when level 1 was opened after other data (see noteOffset).
+	offsetOpened bool
+	// levelOneSized ends the lines of level 1 that noteOffset reads: an archive
+	// comment, printed after the Physical Size, can forge an Offset line.
+	levelOneSized bool
 }
 
 // warningBlock is a WARNINGS: block of the header. It is ignored only when its
@@ -303,7 +311,27 @@ func (s *listSink) noteHeader(line string) bool {
 	if s.levels.note(line) {
 		s.flushWarnings()
 	}
+	s.noteOffset(line)
 	return false
+}
+
+// noteOffset sets offsetOpened when level 1 has an Offset over 0 before its
+// Physical Size (D-073). The offset warning alone is not enough: 7-Zip prints it
+// for a zip at the start of the file behind which a stub is declared, which stays
+// an anomaly. A nested level opened at an offset is part of a disk image, and
+// keeps the rules of its level.
+func (s *listSink) noteOffset(line string) {
+	if s.levels.depth != 1 || s.levelOneSized {
+		return
+	}
+	switch {
+	case strings.HasPrefix(line, szPhysicalSizePrefix):
+		s.levelOneSized = true
+	case strings.HasPrefix(line, szOffsetPrefix):
+		// A negative or unreadable offset is not data before the archive.
+		n, ok := sizeValue(strings.TrimPrefix(line, szOffsetPrefix))
+		s.offsetOpened = s.offsetOpened || (ok && n > 0)
+	}
 }
 
 // readWarningBlock reads the two lines that follow "WARNINGS:", and tells whether

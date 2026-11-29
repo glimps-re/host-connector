@@ -694,6 +694,9 @@ func TestFoldHidden(t *testing.T) {
 // A name without hidden rune must cost no more than before the folded form: no
 // third form, no allocation, on the path of every file.
 func TestPathFilter_plainNameHasNoExtraForm(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the race detector makes sync.Pool drop items, so regexp allocates its matcher again")
+	}
 	f := mustPathFilter(t, nil, []string{`\.log$`})
 	allocs := testing.AllocsPerRun(100, func() {
 		f.decide("/in/a.log", "/in/a.log", true)

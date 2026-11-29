@@ -293,7 +293,7 @@ A file is submitted under its host path. A member of an archive is submitted as 
 
 #### Global Settings
 
-- **`paths`** (required, at least 1): Directories or files to monitor and scan. On the command line, they are given as arguments.
+- **`paths`** (required, at least 1): Directories or files to monitor and scan. On the command line, they are given as arguments. A path that is itself a symbolic link or a Windows junction (valid or broken) is refused at start-up and when a configuration is received (`the watched path is a symbolic link, configure the folder it points to`): give the folder it points to. Only the last component is checked, a link in a parent folder is accepted.
 - **`workers`** (default `4`, flag `--workers`): Number of files analyzed concurrently.
 - **`max_file_size`** (default `100MiB`, flag `--max-file-size`): Largest file submitted to GMalware. A larger file is extracted if it is an archive and `extract` is on, at any level: a nested archive over `max_file_size` is opened as long as its members fit the extraction budget. Otherwise it follows `unanalyzable_policy.too_big`.
 - **`follow_symlinks`** (default `false`, flag `--follow-symlinks`): Follow symbolic links. When off, links are skipped, and a file whose path crosses a link is left in place with a warning. Turning it on disables this protection, and a warning is logged when move, delete or quarantine is active.

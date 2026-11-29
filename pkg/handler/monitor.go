@@ -20,6 +20,7 @@ import (
 	"github.com/fsnotify/fsnotify"
 	"github.com/glimps-re/connector-integration/sdk"
 	"github.com/glimps-re/connector-integration/sdk/events"
+	"github.com/glimps-re/host-connector/internal/pathutil"
 	"github.com/glimps-re/host-connector/pkg/config"
 	"github.com/glimps-re/host-connector/pkg/datamodel"
 	"github.com/glimps-re/host-connector/pkg/quarantine"
@@ -606,6 +607,24 @@ func describePressure(rep pressureReport) string {
 	return b.String()
 }
 
+// refuseLinkRoot fails when path does not exist or is itself a symbolic link or
+// a Windows junction: only the last component is checked, a link in a parent
+// folder is accepted. Best effort: a root swapped for a link after the check is
+// followed.
+func refuseLinkRoot(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return fmt.Errorf("error watching %s: %w", path, err)
+	}
+	if pathutil.IsLinkLike(info.Mode()) {
+		return fmt.Errorf("error watching %s: the watched path is a symbolic link, configure the folder it points to", path)
+	}
+	return nil
+}
+
+// Add watches path, made absolute. It refuses a path that does not exist or
+// that is itself a symbolic link or junction; adding a path already watched is
+// a no-op.
 func (m *Monitor) Add(path string) error {
 	// Absolute, like the watched paths of the table: the walk yields paths of
 	// the same form, or a user would be split into one owner per sub-folder.
@@ -616,12 +635,13 @@ func (m *Monitor) Add(path string) error {
 	if _, ok := m.paths.Load(path); ok {
 		return nil
 	}
+	if err := refuseLinkRoot(path); err != nil {
+		return err
+	}
 	if m.watcher != nil {
 		if err := m.watcher.AddRecursive(path); err != nil {
 			return fmt.Errorf("error watching %s: %w", path, err)
 		}
-	} else if _, err := os.Stat(path); err != nil {
-		return fmt.Errorf("error watching %s: %w", path, err)
 	}
 	m.paths.Store(path, struct{}{})
 	if m.preScan && m.started.Load() {

@@ -452,7 +452,7 @@ func (h *Handler) install(ctx context.Context, conf *config.Config, p *prepared,
 		if err = addWatches(mon, conf.Paths); err != nil {
 			return err
 		}
-	} else if err = checkPathsExist(conf.Paths); err != nil {
+	} else if err = checkWatchRoots(conf.Paths); err != nil {
 		return err
 	}
 
@@ -487,12 +487,17 @@ func addWatches(mon Monitorer, paths []string) error {
 	return nil
 }
 
-// checkPathsExist is addWatches for a connector that does not start: the
-// monitored paths must exist, or the configuration would fail at the next Start.
-func checkPathsExist(paths []string) error {
+// checkWatchRoots is addWatches for a connector that does not start: the
+// monitored paths must exist and must not be a symbolic link or junction, or the
+// configuration would fail at the next Start.
+func checkWatchRoots(paths []string) error {
 	for _, path := range paths {
-		if _, err := os.Stat(filepath.Clean(path)); err != nil {
-			return fmt.Errorf("monitored path %s: %w", path, err)
+		abs, err := filepath.Abs(path)
+		if err != nil {
+			return fmt.Errorf("error watching %s: %w", path, err)
+		}
+		if err := refuseLinkRoot(abs); err != nil {
+			return err
 		}
 	}
 	return nil

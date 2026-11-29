@@ -41,7 +41,7 @@ func goZip(t *testing.T, names ...string) []byte {
 }
 
 // Whatever the tool that wrote them, honest archives stay clean, in extraction and
-// in check-only mode: the documents and packages that T48 delivers whole, and the
+// in check-only mode: the documents and packages that are delivered whole, and the
 // zips that are extracted.
 func TestRealSevenZip_honestZipsOfTheCommonWritersAreClean(t *testing.T) {
 	jar := rawZip{entries: []rawEntry{jarFolder("META-INF/"), fileEntry("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\n"), jarFolder("com/"), jarFolder("com/x/"), fileEntry("com/x/A.class", "CAFEBABE")}}.bytes(t)

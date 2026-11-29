@@ -52,7 +52,7 @@ func archive(t *testing.T, path string, pack func(*testing.T, map[string]string)
 	return harness.File{Path: path, Content: pack(t, contents), Members: members}
 }
 
-// P8/P9: an archive whose members are clean is delivered whole once every
+// An archive whose members are clean is delivered whole once every
 // member was analyzed; one with a malicious member is quarantined whole and
 // nothing of it reaches OUTPUT.
 func TestE2E_archives(t *testing.T) {
@@ -100,7 +100,7 @@ func fixtureOf(t *testing.T, name string) []byte {
 	return raw
 }
 
-// T17b: a damaged archive that may hide an encryption, or a member path the
+// A damaged archive that may hide an encryption, or a member path the
 // extraction cannot handle, is never delivered as a plain file, whatever
 // extract_error says: it stays in INPUT in error. Mirrors
 // TestPipeline_asFileFollowsTheEncryptedPolicyWhenEncryptionIsPossible.
@@ -160,7 +160,7 @@ func TestE2E_extractErrorAsFile(t *testing.T) {
 	}
 }
 
-// D6: a detection always wins. An archive with a member that carries a
+// A detection always wins. An archive with a member that carries a
 // detection and an analysis error, beside a member in analysis error, is
 // malware: quarantined, never delivered, never left as a plain error; the report
 // says malicious with the reason malware-detected, and the console is told it is
@@ -196,14 +196,14 @@ func TestE2E_aDetectionWithAnAnalysisErrorInAnArchiveIsMalware(t *testing.T) {
 	}
 }
 
-// D6, guard of shipped behaviour: a detection wins in an archive. A plugin that
-// waives a nested archive (its logical path is a skipped path) does not discard
-// the detection of a member beside it: the outer archive is quarantined, never
+// A detection wins in an archive. A plugin that waives a nested archive (its
+// logical path is a skipped path) does not discard the detection of a member
+// beside it: the outer archive is quarantined, never
 // delivered. The detected member sorts first and the waived archive last. This
-// does not exercise the T55 race (a waiver judged after the detection of the
-// waived archive's own members): with the shipped plugins the waiver is judged
-// first, so no e2e ordering fails before T55; the race is covered by the unit
-// regression tests of T55, with a slow plugin hook.
+// does not exercise the race of a waiver judged after the detection of the
+// waived archive's own members: with the shipped plugins the waiver is judged
+// first, so no e2e ordering can fail; the race is covered by unit tests with a
+// slow plugin hook.
 func TestE2E_aDetectionBesideAWaivedNestedArchiveWins(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -237,7 +237,7 @@ func TestE2E_aDetectionBesideAWaivedNestedArchiveWins(t *testing.T) {
 	}
 }
 
-// D6, guard of shipped behaviour: a detection also outranks an archive that
+// A detection also outranks an archive that
 // cannot be examined. An archive with a detected member and a nested encrypted
 // archive (the policy of the encrypted files is error, which keeps a file in
 // INPUT) is quarantined, not left in INPUT in error.
@@ -365,7 +365,7 @@ func TestE2E_aHeaderEncryptedSevenZipWithADefaultPassword(t *testing.T) {
 	}
 }
 
-// T51b: an archive with a member whose analysis failed follows the same value:
+// An archive with a member whose analysis failed follows the same value:
 // under error it is counted in error (its report says members could not be
 // analyzed) and stays in INPUT; under mitigate it is malware; under pass it is
 // delivered, the member listed as not analyzed.
@@ -397,7 +397,7 @@ func TestE2E_analysisErrorInAnArchiveMember(t *testing.T) {
 	}
 }
 
-// T51b: pass never bypasses another policy. With analysis_error pass, an
+// Pass never bypasses another policy. With analysis_error pass, an
 // encrypted archive and a file above max_file_size still follow encrypted and
 // too_big (error: they stay in INPUT).
 func TestE2E_passNeverBypassesTheOtherPolicies(t *testing.T) {
@@ -537,7 +537,7 @@ func (z rawZip) bytes() []byte {
 	return append(out, z.trailing...)
 }
 
-// T17d: the headers of a ZIP are walked. A record that the directory does not
+// The headers of a ZIP are walked. A record that the directory does not
 // list (hidden between two entries, or after an empty folder) is an anomaly: the
 // archive stays in INPUT, never delivered. The same archive without that record
 // (the control), zero padding between entries, and a stored jar inside a jar are
@@ -605,7 +605,7 @@ func TestE2E_theHeadersOfAZipAreWalked(t *testing.T) {
 	}
 }
 
-// p3/T59: a member is submitted to GLIMPS Malware Detect under the host path of
+// A member is submitted to GLIMPS Malware Detect under the host path of
 // its archive followed by its path inside it, nested archives included, and
 // never under a path of the work folder. A plain file keeps its host path.
 func TestE2E_anArchiveMemberIsSubmittedUnderItsArchivePath(t *testing.T) {
@@ -642,7 +642,7 @@ func TestE2E_anArchiveMemberIsSubmittedUnderItsArchivePath(t *testing.T) {
 	}
 }
 
-// p3/T59 (F6): a label over 4096 bytes is cut to 4096 at most, keeps its tail
+// A label over 4096 bytes is cut to 4096 at most, keeps its tail
 // after a leading "…", and stays valid UTF-8.
 func TestE2E_aLongLabelIsCappedKeepingTheTail(t *testing.T) {
 	tests := []struct {
@@ -690,7 +690,7 @@ func TestE2E_aLongLabelIsCappedKeepingTheTail(t *testing.T) {
 	}
 }
 
-// T11: an archive whose outcome is final (a member over max_file_size leaves
+// An archive whose outcome is final (a member over max_file_size leaves
 // it out of the extraction) is extracted once, not at every rescan: its failed
 // extraction is reported once (the archive is watched in INPUT for
 // harness.NotDeliveredWindow, about 12 rescans).

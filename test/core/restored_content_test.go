@@ -131,10 +131,9 @@ func TestE2E_aContentRestoredInAnOldRegistryIsNotReleasedElsewhere(t *testing.T)
 	}
 }
 
-// Design §4.4, Q3 option A: a registry of the previous version, with its index
-// on the SHA256, keeps releasing the file it restored, at its place: delivered
-// with the restored mark. The same content anywhere else is a new file,
-// analyzed and quarantined.
+// A registry of the previous version, with its index on the SHA256, keeps
+// releasing the file it restored, at its place: delivered with the restored
+// mark. The same content anywhere else is a new file, analyzed and quarantined.
 func TestE2E_aFileRestoredInAnOldRegistryStaysReleasedAtItsPlace(t *testing.T) {
 	t.Parallel()
 	content := []byte("a malware restored at its place with the previous version")

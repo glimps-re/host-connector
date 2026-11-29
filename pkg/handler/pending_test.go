@@ -114,7 +114,7 @@ func TestFileTable_pendingDropsWhatPressureEvicts(t *testing.T) {
 	}
 }
 
-// T20a: a file handed to the pipeline that changes before a worker takes it
+// A file handed to the pipeline that changes before a worker takes it
 // does not stay pending: once its outcome comes, the folder of its owner counts
 // nothing pending, so the session of the owner is not held.
 func TestMonitor_aPendingFileThatChangesBeforeBeingTakenIsNoLongerPending(t *testing.T) {

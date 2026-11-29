@@ -748,7 +748,7 @@ func TestFileTable_depthTwoSharing(t *testing.T) {
 	}
 }
 
-// V3: an owner that floods never costs a smaller owner an entry, over 20 rescans.
+// An owner that floods never costs a smaller owner an entry, over 20 rescans.
 func TestFileTable_smallerOwnerIsNeverEvicted(t *testing.T) {
 	now := time.Unix(1000, 0)
 	entry := int64(len(tp("aaa", 0))) + fileOverhead
@@ -783,7 +783,7 @@ func bobEntries(t *fileTable) int {
 	return 0
 }
 
-// V4 and V5: the largest owner has waiting entries and final ones; a small owner
+// The largest owner has waiting entries and final ones; a small owner
 // depositing and removing files every rescan never costs it a done entry.
 func TestFileTable_doneEntriesOfAnOwnerThatWaitsAreNeverEvicted(t *testing.T) {
 	now := time.Unix(1000, 0)

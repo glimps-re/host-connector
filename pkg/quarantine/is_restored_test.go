@@ -92,7 +92,7 @@ func TestIsRestored_aClosedRegistryIsAnErrorNeverASafeAnswer(t *testing.T) {
 }
 
 // A registry of the previous version keeps its rows and its content index (no
-// migration, decision D-005): a restored row still releases its own file only.
+// migration): a restored row still releases its own file only.
 func TestRegistry_aRegistryOfThePreviousVersionReleasesItsFileOnly(t *testing.T) {
 	content := "restored with a registry of the previous version"
 	sha := sha256Hex([]byte(content))

@@ -488,7 +488,7 @@ func TestStreamVMDK_aRedundantTableThatDiffers(t *testing.T) {
 	}
 }
 
-// D-063: GD and rGD entries are zero together.
+// GD and rGD entries are zero together.
 func TestStreamVMDK_theTwoDirectoriesAreZeroTogether(t *testing.T) {
 	r := newRejector(t)
 	gs := []twGrain{{lba: 0, data: patterned(8*vmdkSector, 1)}}
@@ -522,7 +522,7 @@ func TestStreamVMDK_theTwoDirectoriesAreZeroTogether(t *testing.T) {
 	}
 }
 
-// Case 12 and D-063: tables that go back, overlap or are shared.
+// Case 12: tables that go back, overlap or are shared.
 func TestStreamVMDK_tablesThatDoNotIncrease(t *testing.T) {
 	r := newRejector(t)
 	// Three empty GTs: any place of the file holds a GT that reads the same,
@@ -655,7 +655,7 @@ func TestStreamVMDK_tooManyAllocatedGrainsStopTheRead(t *testing.T) {
 	}
 }
 
-// D-063: a GTE of 1 never matches a grain, even one at sector 1.
+// A GTE of 1 never matches a grain, even one at sector 1.
 func TestStreamVMDK_aGTEOfOneMatchesNoGrain(t *testing.T) {
 	le := byteorder.LittleEndian
 	// Sector 0 header (overhead 1), 1 the grain of LBA 0, 2 a GT marker over
@@ -692,7 +692,7 @@ func TestStreamVMDK_aGTEOfOneMatchesNoGrain(t *testing.T) {
 	}
 }
 
-// Case 13 and D-063: the zlib stream of a grain.
+// Case 13: the zlib stream of a grain.
 func TestStreamVMDK_theZlibStreamOfAGrain(t *testing.T) {
 	r := newRejector(t)
 	g := multiGrains(4)

@@ -23,7 +23,7 @@ func consoleLinesOf(in *harness.Instance, marker string) (lines []string) {
 	return lines
 }
 
-// p3/T66: a name with a bidirectional override is submitted with "_" in its place,
+// A name with a bidirectional override is submitted with "_" in its place,
 // printed with U+FFFD, and kept raw in the JSON report.
 func TestE2E_aBidiOverrideInANameIsMaskedForTheServiceAndTheConsoleOnly(t *testing.T) {
 	t.Parallel()
@@ -55,7 +55,7 @@ func TestE2E_aBidiOverrideInANameIsMaskedForTheServiceAndTheConsoleOnly(t *testi
 	}
 }
 
-// p3/T66: a newline hides in a name as well: one console line per file.
+// A newline hides in a name as well: one console line per file.
 func TestE2E_aNewlineAndAnOverrideInANameMakeOneConsoleLine(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -84,7 +84,7 @@ func TestE2E_aNewlineAndAnOverrideInANameMakeOneConsoleLine(t *testing.T) {
 	}
 }
 
-// p3/T66: the file name is quoted on the console line: a name that looks like the
+// The file name is quoted on the console line: a name that looks like the
 // next fields stays inside the quotes, a quote in it is escaped.
 func TestE2E_aNameThatImitatesTheNextFieldsStaysInsideTheQuotes(t *testing.T) {
 	t.Parallel()

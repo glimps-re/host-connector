@@ -173,7 +173,7 @@ func TestCore_realSevenZipAndTheBuiltInExtractorEndTheSame(t *testing.T) {
 		maxFiles int
 		maxSize  int64
 		// budget compares the reasons of the skipped members only: after an
-		// abandon the built-in extractor analyzes nothing (D-052).
+		// abandon the built-in extractor analyzes nothing.
 		budget bool
 		// differ judges the two outcomes instead of comparing them, for a
 		// difference that comes from what the extractor itself can do.

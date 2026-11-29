@@ -343,7 +343,7 @@ func linkArchive(t *testing.T, format, target string) []byte {
 // A link to a file of the host, from each format whose payload is
 // a cpio or a tar, never gets its target read. xtractr v0.10.0 refuses such a
 // link: the archive is then analyzed whole, or damaged once a member was
-// written before (D-053); a link that was let through is listed as not
+// written before; a link that was let through is listed as not
 // analyzed.
 func TestMemberLinks_linkToAHostFileIsNeverRead(t *testing.T) {
 	for _, format := range []string{"cpio", "tar", "rpm"} {
@@ -596,7 +596,7 @@ func TestMemberLinks_hardLinksAbsoluteAndDotDotNames(t *testing.T) {
 			parentBefore := siblingsOf(t, parent)
 			archive := tarOf(t, entries...)
 			ex, err := extractSettled(writeArchive(t, "h.tar", archive), out, testLimits)
-			// A member refused after others were written is an anomaly (D-053).
+			// A member refused after others were written is an anomaly.
 			if err != nil && !errors.Is(err, plugins.ErrUnsupportedFormat) && !errors.Is(err, plugins.ErrArchiveAnomaly) {
 				t.Fatalf("ExtractFile() error = %v", err)
 			}

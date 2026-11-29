@@ -127,7 +127,7 @@ func (q *QuarantineHandler) SetWorkDir(dir string) {
 }
 
 // SetUnregisteredRestoreHook sets the function called once after a successful
-// restore that had no registry entry (decision Q30), so that the caller raises a
+// restore that had no registry entry, so that the caller raises a
 // console event. It runs in a goroutine of its own, with a context that the end
 // of the restoration does not cancel, so that it never delays the reply; it must
 // still end. nil removes it. Safe for concurrent use; Reconfigure never changes it.

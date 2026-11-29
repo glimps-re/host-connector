@@ -316,7 +316,7 @@ func (s *listSink) noteHeader(line string) bool {
 }
 
 // noteOffset sets offsetOpened when level 1 has an Offset over 0 before its
-// Physical Size (D-073). The offset warning alone is not enough: 7-Zip prints it
+// Physical Size. The offset warning alone is not enough: 7-Zip prints it
 // for a zip at the start of the file behind which a stub is declared, which stays
 // an anomaly. A nested level opened at an offset is part of a disk image, and
 // keeps the rules of its level.

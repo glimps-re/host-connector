@@ -639,7 +639,7 @@ var ExtractFile plugins.ExtractFile = func(archiveLocation, outputDir string, li
 		return plugins.Extraction{}, wroteErr
 	case wroteErr != nil || wrote:
 		// Recognized, an entry written (file, folder or link), then refused: like
-		// an archive the extract plugin listed and then failed on (D-053, D-057).
+		// an archive the extract plugin listed and then failed on.
 		return plugins.Extraction{}, fmt.Errorf("%w: %w: %w", plugins.ErrArchiveAnomaly, plugins.ErrEncryptionPossible, err)
 	default:
 		// The failures of the content (rpm, cpio, tar, compression, a link of a
@@ -1052,7 +1052,7 @@ func (c *Connector) reportExtractFailure(archive archiveToAnalyze, err error) {
 	if !errors.Is(err, errInnerPermanent) && !errors.Is(err, errFileTooBig) && !errors.Is(err, errEncrypted) {
 		return
 	}
-	// A refused file is told from a file never seen by the line every analyzed file has (D-037).
+	// A refused file is told from a file never seen by the line every analyzed file has.
 	logger.Info("info scanned", slog.String("file", archive.location), slog.String("sha256", archive.sha256), slog.Bool("analyzed", false), slog.String(logErrorKey, err.Error()))
 	result := datamodel.Result{Filename: archive.location, Location: archive.location, SHA256: archive.sha256, FileSize: archive.size, Error: err}
 	report := &datamodel.Report{}
@@ -1933,7 +1933,7 @@ var errExtractLimit = errors.New("limit of the extraction reached")
 // isKnownArchiveType tells whether a MIME type is one of an archive format: the
 // types to extract without application/octet-stream, which stands for any binary
 // and is only tried by the extraction of the files large enough to be worth it.
-// LZ4 is not one either: it keeps the size decisions of an octet-stream (D-068).
+// LZ4 is not one either: it keeps the size decisions of an octet-stream.
 func (c *Connector) isKnownArchiveType(mime string) bool {
 	if mime == mimeOctetStream || mime == mimeLZ4 {
 		return false
@@ -2037,7 +2037,7 @@ func (c *Connector) runExtractor(file fileToAnalyze, outputDir string, limits pl
 	defer cleanup()
 	if isLZ4Type(file.mtype) {
 		// An LZ4 file never reaches ExtractFile (plugin or built-in): the core
-		// extracts it, whatever the configuration (D-067). It says nothing of
+		// extracts it, whatever the configuration. It says nothing of
 		// the extractor: no event of its state.
 		extraction, extractErr = lz4extract.Extract(c.workContext(), source, outputDir, limits)
 		cleanup()

@@ -68,7 +68,7 @@ func TestE2E_aForbiddenTypeInsideAZipIsRefused(t *testing.T) {
 	}
 }
 
-// P7: a refusal beats an exemption. A file that the path rules let through (a
+// A refusal beats an exemption. A file that the path rules let through (a
 // skipped path) and a plugin refuses (a forbidden type) is refused.
 // The same image is dropped outside the trusted folder (the control) and in it:
 // each path gets its own container, so two are quarantined.
@@ -104,7 +104,7 @@ func TestE2E_aRefusalBeatsAnExemption(t *testing.T) {
 	}
 }
 
-// T54: beyond what the type detection reads, a type never waives. A file whose
+// Beyond what the type detection reads, a type never waives. A file whose
 // type is in skipped_types is delivered without analysis when it is small, and
 // analyzed when it is larger than what the detection reads (about 7 MiB): the
 // type of such a file is judged from its head alone.
@@ -140,7 +140,7 @@ func TestE2E_aSkippedTypeIsNotWaivedForALargeFile(t *testing.T) {
 	}
 }
 
-// D-003: a release lifts the filters for the released file at its place. A
+// A release lifts the filters for the released file at its place. A
 // restored file of a forbidden type is delivered with the restored mark, the
 // type filter is not called on it; the same content deposited elsewhere is not
 // released there and the filter still refuses it.

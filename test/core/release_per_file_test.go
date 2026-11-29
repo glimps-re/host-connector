@@ -57,10 +57,10 @@ func staysReleased(t *testing.T, in *harness.Instance, path string, content []by
 	}
 }
 
-// Design §6.2, recipe scenarios 03/07/08/09/15: Tom's malware is released by an
-// operator; Jerry deposits the same content later. Jerry's file is a new file,
-// analyzed and quarantined; Tom's stays released, with the move on (delivered
-// once, restored) or off (rescanned in INPUT, never quarantined again).
+// Tom's malware is released by an operator; Jerry deposits the same content
+// later. Jerry's file is a new file, analyzed and quarantined; Tom's stays
+// released, with the move on (delivered once, restored) or off (rescanned in
+// INPUT, never quarantined again).
 func TestE2E_tomsReleaseDoesNotFreeJerrysCopy(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -109,10 +109,10 @@ func TestE2E_tomsReleaseDoesNotFreeJerrysCopy(t *testing.T) {
 
 // It checks the restart over the registry kept on disk: the connector cleans the
 // paths it walks, the normalisation itself is covered by the unit tests.
-// Design §3: a release is found again whatever the spelling of the location,
-// once cleaned. The registry is kept on disk and the connector restarts on its
-// INPUT spelled with "..", "//" and "./": the file restored before stays
-// released. A folder that only differs by case is another folder (fail-closed).
+// A release is found again whatever the spelling of the location, once
+// cleaned. The registry is kept on disk and the connector restarts on its INPUT
+// spelled with "..", "//" and "./": the file restored before stays released. A folder that only differs by case is
+// another folder (fail-closed).
 func TestE2E_aReleaseHoldsUnderAnotherSpellingOfItsFolder(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -148,10 +148,11 @@ func TestE2E_aReleaseHoldsUnderAnotherSpellingOfItsFolder(t *testing.T) {
 	}
 }
 
-// Design §3 and D-002: a link to a released file is another file, the link is
-// never resolved to find a release. Without follow_symlinks the link is not
-// delivered as restored; with it, the link is analyzed and quarantined. Either
-// way the released file itself stays, intact, and is not quarantined again.
+// A link to a released file is another file, the link is never resolved to
+// find a release (a link planted by an attacker would inherit it). Without
+// follow_symlinks the link is not delivered as restored; with it, the link is
+// analyzed and quarantined. Either way the released file itself stays, intact,
+// and is not quarantined again.
 func TestE2E_aLinkToAReleasedFileReleasesNothing(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -197,7 +198,7 @@ func TestE2E_aLinkToAReleasedFileReleasesNothing(t *testing.T) {
 	}
 }
 
-// Design §3: another content at the released location is another file. It is
+// Another content at the released location is another file. It is
 // analyzed and filtered (here refused by a forbidden path the released file was
 // spared); the released content written back there is released again.
 func TestE2E_aReleasedFileChangedInPlaceIsANewFile(t *testing.T) {

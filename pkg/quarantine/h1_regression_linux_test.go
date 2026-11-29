@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-// H1: the verified file is renamed elsewhere in INPUT after it was published and
+// The verified file is renamed elsewhere in INPUT after it was published and
 // before the source is removed. The published inode must then have no name left
 // in INPUT (or the publication is taken back): otherwise its owner could rewrite
 // what was delivered.

@@ -13,7 +13,7 @@ import (
 
 // A document inside an archive gets the budget its parent left: a parent filled to
 // the limit leaves it none, with no padding of the document itself. The check of
-// the document must still tell an encrypted member (review F1 of T62).
+// the document must still tell an encrypted member.
 func TestNested_aDocumentOverTheBudgetOfItsParentIsStillCheckedForEncryption(t *testing.T) {
 	const outerFiles = 20
 	build := func(t *testing.T, inner []byte) []byte {

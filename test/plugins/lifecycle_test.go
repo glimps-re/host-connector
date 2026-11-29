@@ -14,7 +14,7 @@ import (
 	"github.com/glimps-re/host-connector/test/internal/harness"
 )
 
-// P14, P18: what the connector cannot work with is refused at start, with a
+// What the connector cannot work with is refused at start, with a
 // message that says how to fix it, and not discovered at the first file.
 func TestE2E_aPluginMisconfigurationIsRefusedAtStart(t *testing.T) {
 	t.Parallel()

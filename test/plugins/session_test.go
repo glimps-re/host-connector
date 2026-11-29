@@ -16,7 +16,7 @@ import (
 	"github.com/glimps-re/host-connector/test/internal/harness"
 )
 
-// P17: the folders a delivered file leaves empty in INPUT are removed once the
+// The folders a delivered file leaves empty in INPUT are removed once the
 // session report is written.
 func TestE2E_emptyFoldersRemoved(t *testing.T) {
 	t.Parallel()
@@ -43,7 +43,7 @@ func TestE2E_emptyFoldersRemoved(t *testing.T) {
 	}
 }
 
-// P3: a session that is closed gets its report, and the files that come later
+// A session that is closed gets its report, and the files that come later
 // open a new session with its own report.
 func TestE2E_sessionsCloseAndReopen(t *testing.T) {
 	t.Parallel()
@@ -83,7 +83,7 @@ func spoolFiles(t *testing.T, in *harness.Instance) []string {
 	return harness.GlobOne(t, filepath.Join(in.Work, "gmhost-*", datamodel.SessionSpoolDir, "*"+datamodel.SessionSpoolExt))
 }
 
-// T20b: the reports of an open session wait on disk, in a private file; a
+// The reports of an open session wait on disk, in a private file; a
 // session that has been open for max_duration is closed at once whatever its
 // activity, with its report, and the next deposit opens a new session.
 func TestE2E_aSessionIsClosedAtMaxDuration(t *testing.T) {
@@ -134,7 +134,7 @@ func TestE2E_aSessionIsClosedAtMaxDuration(t *testing.T) {
 	}
 }
 
-// T20b: a session whose reports reach max_spool_size (at least 1 MiB) is closed
+// A session whose reports reach max_spool_size (at least 1 MiB) is closed
 // at once (that is the minimum the key accepts) and the next deposits open another: many reports in one run make
 // several session reports, and not one report is lost.
 func TestE2E_aSessionIsClosedAtMaxSpoolSize(t *testing.T) {
@@ -174,7 +174,7 @@ func TestE2E_aSessionIsClosedAtMaxSpoolSize(t *testing.T) {
 	}
 }
 
-// T20b: the spool of a session open when the connector crashed is not
+// The spool of a session open when the connector crashed is not
 // recovered: the next start removes it, and the work directory of the dead run
 // goes with it.
 func TestE2E_theSpoolOfACrashedRunIsRemoved(t *testing.T) {
@@ -271,7 +271,7 @@ func entriesOf(t *testing.T, in *harness.Instance, user string) []datamodel.Repo
 	return all
 }
 
-// T20a: a deposit of several hundred small files (a .git folder) split by a slow
+// A deposit of several hundred small files (a .git folder) split by a slow
 // analysis of someone else's file, with the only worker saturated, is one
 // session and one report: not one per burst, not one per file.
 func TestE2E_aDepositOfSeveralHundredFilesBehindASaturatedWorkerIsOneSessionAndOneReport(t *testing.T) {
@@ -310,7 +310,7 @@ func TestE2E_aDepositOfSeveralHundredFilesBehindASaturatedWorkerIsOneSessionAndO
 	}
 }
 
-// T20a: a file waiting for a worker that is deleted, rewritten, or replaced by a
+// A file waiting for a worker that is deleted, rewritten, or replaced by a
 // refused one (a link, an empty file) before it is taken must not hold the
 // session of its owner: the session closes after the delay and a report is
 // written.
@@ -375,7 +375,7 @@ func TestE2E_aPendingFileThatChangesBeforeBeingTakenNeverBlocksTheSession(t *tes
 	}
 }
 
-// T20a: the queue is saturated for longer than inflight_timeout: the session of
+// The queue is saturated for longer than inflight_timeout: the session of
 // Tom is closed while files of its folder still wait, and the files that waited
 // open a new session with their own report: none is lost.
 func TestE2E_aQueueSaturatedBeyondTheInflightTimeoutClosesTheSession(t *testing.T) {

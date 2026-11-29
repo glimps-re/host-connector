@@ -327,7 +327,7 @@ func TestArchiveDetection_aDetectionAlwaysHasAReason(t *testing.T) {
 	})
 }
 
-// D6, whatever the plugin or the analysis does to a file or a sub-archive next to
+// Whatever the plugin or the analysis does to a file or a sub-archive next to
 // a detection, the archive is malware: never delivered, quarantined.
 func TestArchiveDetection_aDetectionIsNeverLostWhateverHappensToItsNeighbours(t *testing.T) {
 	type target struct {

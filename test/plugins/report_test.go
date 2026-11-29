@@ -19,7 +19,7 @@ import (
 // left in the configuration.
 const chromePathDeprecated = "chrome_path is deprecated and ignored: the report plugin renders PDFs without a browser; remove it from the configuration"
 
-// P13: with the report plugin, the session report is a PDF that bears the
+// With the report plugin, the session report is a PDF that bears the
 // reserved name in the exports, not a JSON file. A chrome_path left in the
 // configuration is ignored with a warning.
 func TestE2E_sessionReportIsAPDF(t *testing.T) {
@@ -74,7 +74,7 @@ func failingTemplate(t *testing.T) string {
 // a report.
 const failedAttempt = "failed to write the session report, it will be tried again"
 
-// P12, and from
+// Mirrors
 // TestReportGeneration_aGeneratorThatFailsNTimesGivesTheReportOrTheJSONFallback:
 // a generator that fails is tried again report_retries times, once per tick of
 // the session monitor; when it fails once more the report is not lost: the

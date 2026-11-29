@@ -46,8 +46,8 @@ func init() {
 		// Unreachable: Extend has just registered the type.
 		panic("mimetype does not know " + mimeAppleDiskImage + " after Extend")
 	}
-	// The LZ4 magic is typed by typeReader only, where the decision is the core's
-	// (D-068): mimetype's own detector stays off.
+	// The LZ4 magic is typed by typeReader only, where the decision is the core's:
+	// mimetype's own detector stays off.
 	mimetype.Extend(func([]byte, uint32) bool { return false }, mimeLZ4, ".lz4")
 	lz4File = mimetype.Lookup(mimeLZ4)
 	if lz4File == nil {
@@ -129,7 +129,7 @@ func typeReader(r io.ReaderAt, size int64) (*mimetype.MIME, error) {
 	// An LZ4 head wins over any detected type and over a UDIF trailer: an
 	// uncompressed block is attacker-chosen bytes, which can make the head pass
 	// for another type (a tar header checksum at bytes 148-155) and skip the
-	// LZ4 checks (D-070).
+	// LZ4 checks.
 	if lz4extract.IsLZ4(head) {
 		return lz4File, nil
 	}

@@ -63,7 +63,7 @@ var errLZ4Layout = fmt.Errorf("%w: the LZ4 frames do not cover the file exactly"
 var errLZ4OverBudget = errors.New("the LZ4 member is over the extraction budget")
 
 // IsLZ4 tells whether head starts with the standard LZ4 frame magic (0x184D2204).
-// A skippable or legacy head is not LZ4 for the core (D-068).
+// A skippable or legacy head is not LZ4 for the core.
 func IsLZ4(head []byte) bool {
 	return len(head) >= headSize && byteorder.LittleEndian.Uint32(head) == lz4FrameMagic
 }

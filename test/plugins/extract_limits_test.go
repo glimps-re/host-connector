@@ -66,7 +66,7 @@ func bombGzip(t *testing.T, size int64) []byte {
 	return buf.Bytes()
 }
 
-// P20: archives built to exhaust the extraction (a ZIP and a gzip that inflate
+// Archives built to exhaust the extraction (a ZIP and a gzip that inflate
 // to far more than the limit) are not extracted past the limit, are not
 // delivered, and stay in INPUT with an error in the report.
 func TestE2E_extractionBombsAreStopped(t *testing.T) {
@@ -200,7 +200,7 @@ func assertNoBigWrite(t *testing.T, w *sizeWatch) {
 	}
 }
 
-// T48c: a ZIP that forges a bomb is refused, under the default limits, within a
+// A ZIP that forges a bomb is refused, under the default limits, within a
 // bounded time and without being written out: 40 members of 90 MB, each declared
 // with no packed byte, stay under the per-member and total limits but cannot be
 // real.
@@ -235,7 +235,7 @@ func TestE2E_aForgedZipOfEmptyPackedMembersIsABomb(t *testing.T) {
 	}
 }
 
-// T48c: a solid 7z whose first member is larger than the remaining
+// A solid 7z whose first member is larger than the remaining
 // recursive_extract_max_size and made of zeros (23 KB packed for 150 MiB) is
 // left out by the limits of the extraction: it stays in INPUT in error and the
 // member is not written out. It is not called a bomb: its members within the
@@ -312,7 +312,7 @@ func TestTreeSize(t *testing.T) {
 	}
 }
 
-// T17a/T27: the members the limits of the extraction leave out follow too_big:
+// The members the limits of the extraction leave out follow too_big:
 // under error the archive stays in INPUT, under pass it is delivered with them
 // listed, under mitigate it is quarantined as too big. The members are a member
 // over max_file_size, the 30 members beyond a budget of 10 files (the first 10
@@ -467,7 +467,7 @@ func TestE2E_membersLeftOutByTheLimitsFollowTooBig(t *testing.T) {
 	}
 }
 
-// p3/T62: a docx, a jar or an apk over the check limits (10,001 entries) is
+// A docx, a jar or an apk over the check limits (10,001 entries) is
 // analyzed whole and delivered as a plain file, under the default policies. It
 // counts as analyzed, and its members are listed as not analyzed for the
 // extract limit, with the exact count.
@@ -511,7 +511,7 @@ func TestE2E_anOverLimitDocumentIsDeliveredWithItsMembersUnchecked(t *testing.T)
 	}
 }
 
-// p3/T62: a detection on an over-limit document still quarantines it: it never
+// A detection on an over-limit document still quarantines it: it never
 // reaches OUTPUT, and its report lists no unchecked member, as the detection
 // is the outcome.
 func TestE2E_anOverLimitDocumentThatIsMalwareIsQuarantined(t *testing.T) {
@@ -540,7 +540,7 @@ func TestE2E_anOverLimitDocumentThatIsMalwareIsQuarantined(t *testing.T) {
 	}
 }
 
-// p3/T62: the relief is for documents only. An ordinary zip over the limits is
+// The relief is for documents only. An ordinary zip over the limits is
 // still left out and held in INPUT, whatever its entries; a document of the
 // same run is delivered, so the difference is the type, not the load.
 func TestE2E_anOrdinaryZipOverTheLimitsIsStillHeld(t *testing.T) {
@@ -595,7 +595,7 @@ func stored(t *testing.T, members map[string]string) []byte {
 	return rawZip{entries: entries}.bytes()
 }
 
-// T77b: max_file_size bounds what is submitted, not what is extracted. A nested
+// max_file_size bounds what is submitted, not what is extracted. A nested
 // archive above max_file_size is opened and the detected sample inside it is
 // analyzed: the outer archive is quarantined.
 func TestE2E_aNestedArchiveAboveMaxFileSizeIsOpened(t *testing.T) {
@@ -619,7 +619,7 @@ func TestE2E_aNestedArchiveAboveMaxFileSizeIsOpened(t *testing.T) {
 	})
 }
 
-// T77b: a member that is not an archive and is above max_file_size is still
+// A member that is not an archive and is above max_file_size is still
 // too big: with the default policy (error) the archive stays in INPUT.
 func TestE2E_aNonArchiveMemberAboveMaxFileSizeIsTooBig(t *testing.T) {
 	harness.Run(t, harness.Scenario{

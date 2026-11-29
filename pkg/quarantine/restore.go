@@ -154,7 +154,7 @@ func publishWithoutLink(root *os.Root, tmpName, base string) (removed bool, err 
 // if the publication fails; the container is removed only after a successful
 // publication.
 //
-// A container without registry entry (decision Q30) is restored to the path its
+// A container without registry entry is restored to the path its
 // index records, only below a watched path, after the same checks, once the id
 // proves to be the one that path and content give (ComputeCacheID): a wrong
 // password or an index edited since is refused. It is logged and reported to the

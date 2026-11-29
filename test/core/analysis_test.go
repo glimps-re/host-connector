@@ -9,7 +9,7 @@ import (
 	"github.com/glimps-re/host-connector/test/internal/harness"
 )
 
-// P15: a file above max_file_size and an empty file are delivered when the
+// A file above max_file_size and an empty file are delivered when the
 // policy says pass, and the reports say they were not analyzed.
 func TestE2E_unanalyzablePolicyPass(t *testing.T) {
 	t.Parallel()
@@ -42,7 +42,7 @@ func TestE2E_unanalyzablePolicyPass(t *testing.T) {
 	}
 }
 
-// The empty policy beside P15: with no empty key an empty file is delivered,
+// The empty policy beside the size policy: with no empty key an empty file is delivered,
 // marked empty; with skip it stays in INPUT, unreported. Mirrors
 // TestPipeline_anEmptyFileIsDeliveredByDefault. The control file, delivered,
 // shows the connector has seen the files.
@@ -66,7 +66,7 @@ func TestE2E_emptyFilePolicy(t *testing.T) {
 	}
 }
 
-// D6: a detection always wins. A result that carries a detection and an
+// A detection always wins. A result that carries a detection and an
 // analysis error is malware: quarantined, never delivered, never left as a plain
 // error; the report says malicious with the reason malware-detected, and the
 // console is told it is a malware.
@@ -97,7 +97,7 @@ func TestE2E_aDetectionWithAnAnalysisErrorIsMalware(t *testing.T) {
 	}
 }
 
-// T51b: analysis_error decides what becomes of a file whose analysis failed:
+// analysis_error decides what becomes of a file whose analysis failed:
 // error keeps it in INPUT, mitigate quarantines it as a malware (reason
 // analysis-error), pass delivers it marked not analyzed. A detection always
 // wins: with the error beside it, the file is a malware under every value.

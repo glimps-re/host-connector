@@ -37,8 +37,8 @@ func healthyFixture(t *testing.T, name string) []byte {
 	return unzipped.Bytes()
 }
 
-// Guard of D-056/D-057: a healthy sample of each format the built-in extractor
-// reads must never end damaged, whatever the core now checks of what it left.
+// A healthy sample of each format the built-in extractor reads must never end
+// damaged, whatever the core now checks of what it left.
 func TestDefaultExtractor_healthySamplesOfEveryFormatAreNeverDamaged(t *testing.T) {
 	samples := map[string][]byte{
 		"s.tar": tarOf(t, tarFile("a.txt", "first healthy member\n"), tarFile("sub/b.txt", "second healthy member\n")),

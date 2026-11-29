@@ -9,10 +9,9 @@ import (
 	"github.com/glimps-re/host-connector/test/internal/harness"
 )
 
-// T51c, Amendment 3 ("raw and sanitized names"): a path is matched in its raw
-// form and in the form the core prints (control characters replaced). When the
-// two differ, a forbidden rule is applied if either matches and a skip only if
-// both do. A name ending in a newline is refused by `\.exe[^/]*$` (Go's `$` is
+// A path is matched in its raw form and in the form the core prints (control
+// characters replaced). When the two differ, a forbidden rule is applied if
+// either matches and a skip only if both do. A name ending in a newline is refused by `\.exe[^/]*$` (Go's `$` is
 // the end of the text, so `\.exe$` alone would not match even the raw name). A
 // control character makes the raw and the sanitized names differ: a file whose
 // sanitized name matches the skip rule `a_b\.txt$` but whose raw name does not is
@@ -51,7 +50,7 @@ func TestE2E_pathRulesMatchTheRawAndTheSanitizedName(t *testing.T) {
 	}
 }
 
-// p3/T66: the folded form of a name (hidden runes removed) can only add a
+// The folded form of a name (hidden runes removed) can only add a
 // refusal, never widen a skip. `/tom/a\.log$` matches a.log, and the folded form
 // of a<U+200B>.log, but not its raw or sanitized form: the file is analyzed.
 // `/tom/skipped/.*\.log$` matches every form of skipped/b<U+200B>.log: that file
@@ -84,7 +83,7 @@ func TestE2E_theFoldedNameDoesNotWidenASkipRule(t *testing.T) {
 	}
 }
 
-// p3/T66: a skip needs every form of the name to match. The folded form drops the
+// A skip needs every form of the name to match. The folded form drops the
 // invalid byte of "trusted\xff", so `trusted[_\x{FFFD}]` no longer matches it: the
 // file is analyzed, not skipped.
 func TestE2E_aSkipRuleThatOnlyMatchesTheMangledFolderNoLongerSkips(t *testing.T) {

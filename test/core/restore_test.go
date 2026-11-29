@@ -18,7 +18,7 @@ import (
 	"github.com/glimps-re/host-connector/test/internal/harness"
 )
 
-// P16: a quarantined malware is restorable by the console, in either container
+// A quarantined malware is restorable by the console, in either container
 // format. It was not delivered before the restore; what is restored comes back
 // to INPUT, is not quarantined again, and is delivered once, with the restored
 // mark of the report.
@@ -43,7 +43,7 @@ func TestE2E_quarantineRestore(t *testing.T) {
 	}
 }
 
-// T14b: a restore never replaces a file. With another file at the place the
+// A restore never replaces a file. With another file at the place the
 // quarantined one came from, the restore is refused, the other file is
 // untouched, the container is kept and the malware is not restored; once the
 // place is free the same restore works.
@@ -120,7 +120,7 @@ func TestE2E_restoreNeverReplacesAFile(t *testing.T) {
 	}
 }
 
-// T14b, Q30: a container whose registry entry is lost (the registry is in
+// A container whose registry entry is lost (the registry is in
 // memory and the connector restarted) is restored only under a watched folder.
 // Outside the watched folders the restore is refused and nothing is written.
 func TestE2E_restoreWithoutRegistryEntryOutsideWatchedFolders(t *testing.T) {
@@ -154,7 +154,7 @@ func TestE2E_restoreWithoutRegistryEntryOutsideWatchedFolders(t *testing.T) {
 	}
 }
 
-// T14b, Q30: under a watched folder the same restore is served, the console is
+// Under a watched folder the same restore is served, the console is
 // told that the registry did not know the file, and the restored file is
 // delivered once.
 func TestE2E_restoreWithoutRegistryEntryUnderAWatchedFolder(t *testing.T) {
@@ -188,7 +188,7 @@ func TestE2E_restoreWithoutRegistryEntryUnderAWatchedFolder(t *testing.T) {
 	}
 }
 
-// p3/T61: a restored file that is delivered is listed as not analyzed with the
+// A restored file that is delivered is listed as not analyzed with the
 // reason "restored": it was not analyzed, so it must not pass for analyzed.
 // The detection that quarantined it earlier stays in the reports, and an
 // ordinary file of the same run carries no reason.
@@ -223,7 +223,7 @@ func TestE2E_aRestoredFileIsListedAsNotAnalyzed(t *testing.T) {
 	}
 }
 
-// T56: a release is per file. A content that an operator restored, deposited
+// A release is per file. A content that an operator restored, deposited
 // again at other paths, is a new file there: refused under a forbidden path,
 // with the reason of the path rule, and analyzed and quarantined elsewhere.
 func TestE2E_aRestoredContentAtOtherPathsIsANewFile(t *testing.T) {
@@ -259,7 +259,7 @@ func TestE2E_aRestoredContentAtOtherPathsIsANewFile(t *testing.T) {
 	}
 }
 
-// T56: with the quarantine and the deletion off, a refused restored file stays
+// With the quarantine and the deletion off, a refused restored file stays
 // in INPUT, reported once and not retried at each pass. The restored mark is
 // set while the quarantine is on, then the actions are turned off by the console
 // and the content is deposited under a forbidden path.

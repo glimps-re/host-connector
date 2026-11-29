@@ -254,8 +254,8 @@ const (
 	accNone // stays in INPUT, nothing delivered
 )
 
-// The missing table of T16: each too_big policy × (simple file, archive that
-// is not extractable, archive member) → result, action, report, Source.TooBig.
+// Each too_big policy × (simple file, archive that is not extractable, archive
+// member) → result, action, report, Source.TooBig.
 func TestUnanalyzable_tooBigPolicyTable(t *testing.T) {
 	big := strings.Repeat("B", accMax+1)
 	type want struct {
@@ -510,7 +510,7 @@ func TestUnanalyzable_configValidation(t *testing.T) {
 	}
 }
 
-// S11: a plugin that rejects a file non-maliciously is visible as policy-skipped,
+// A plugin that rejects a file non-maliciously is visible as policy-skipped,
 // and a waiver that names its list keeps that reason.
 func TestUnanalyzable_policySkippedIsVisible(t *testing.T) {
 	for _, tt := range []struct {
@@ -540,7 +540,7 @@ func TestUnanalyzable_policySkippedIsVisible(t *testing.T) {
 	}
 }
 
-// Report bounds (S14): hostile lists never exceed the limits and the encoding
+// Report bounds: hostile lists never exceed the limits and the encoding
 // stays under MaxReportSize.
 func TestUnanalyzable_reportBounds(t *testing.T) {
 	long := strings.Repeat("é", 5000)
@@ -600,7 +600,7 @@ func TestUnanalyzable_reportBounds(t *testing.T) {
 	}
 }
 
-// S23: OnFileScanned cannot wipe the not-analyzed marks.
+// OnFileScanned cannot wipe the not-analyzed marks.
 func TestUnanalyzable_onFileScannedCannotEraseNotAnalyzed(t *testing.T) {
 	c := policyConnector(t, Unanalyzable{TooBig: PolicyPass}, accMax, cleanSubmitter())
 	c.onFileScannedCbs = []namedFileScanned{{plugin: "p", fn: func(string, string, datamodel.Result) *datamodel.Result {

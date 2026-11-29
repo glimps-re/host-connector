@@ -160,8 +160,8 @@ func requireRaw(t *testing.T, err error) {
 	}
 }
 
-// T90-7ZCUT: the refusal alone is an unreadable file; with a line of damage, the
-// archive was recognised and is cut or corrupted.
+// The refusal alone is an unreadable file; with a line of damage, the archive
+// was recognised and is cut or corrupted.
 func TestHandleSevenZipError_theOpenAsTypeLineWithADamageLineIsDamage(t *testing.T) {
 	const archive = "/work/a.7z"
 	for _, damage := range []string{

@@ -218,10 +218,10 @@ func Test_LockFile(t *testing.T) {
 	}
 }
 
-// Test_UnlockFile_LegacyFixture exercises S1: a tar `.lock` produced by
+// Test_UnlockFile_LegacyFixture checks that a tar `.lock` produced by
 // GMHost <= v1.5.3 (testdata/legacy_v1.5.3.lock, generated with the
 // unchanged wire format and a pinned rand source, see testdata/README.md)
-// must still restore bit-for-bit with the refactored tarLocker.
+// still restores bit-for-bit with the refactored tarLocker.
 func Test_UnlockFile_LegacyFixture(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("testdata", "legacy_v1.5.3.lock"))
 	if err != nil {

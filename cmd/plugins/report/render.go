@@ -51,7 +51,7 @@ const (
 )
 
 // pageCSS reproduces the PrintToPDF margins (1/0.3/1.3/0.3 in, floored to px by
-// Chrome) and its footer template; values measured against Chrome by htmltopdf M1.
+// Chrome) and its footer template; values measured against Chrome.
 // Chrome never printed the footer background: TLP:AMBER stays yellow on white.
 const pageCSS = `@page {
 	margin: 96px 28px 124px 28px;

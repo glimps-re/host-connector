@@ -135,7 +135,7 @@ func TestReader_WrongPassword_BeforeAnyPlaintext(t *testing.T) {
 	}
 }
 
-// TestReader_FlippedCiphertextByte_YieldsChecksumErrorAtEOF is the Q3
+// TestReader_FlippedCiphertextByte_YieldsChecksumErrorAtEOF is the
 // contract test: a tampered ciphertext byte still passes the 1/256
 // check-byte test in general (here the check byte is unaffected, only the
 // payload is tampered), so data is emitted, and only the final CRC check

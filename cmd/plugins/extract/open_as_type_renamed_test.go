@@ -76,9 +76,9 @@ func requireDamagedUnlessNames(t *testing.T, path, mode string, ex plugins.Extra
 	}
 }
 
-// T90-7ZCUT cannot be bypassed by a name: 7z says no more than "Cannot open the file
-// as archive" for a name it does not know, and the signature at the head of the file
-// is what tells the archive is there.
+// A recognised but unopenable archive cannot be hidden by a name: 7z says no
+// more than "Cannot open the file as archive" for a name it does not know, and
+// the signature at the head of the file is what tells the archive is there.
 func TestRealSevenZip_aRecognisedButUnopenableArchiveKeepsItsVerdictWhateverItsName(t *testing.T) {
 	plugin := realPlugin(t)
 	samples := map[string][]byte{

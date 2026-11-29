@@ -45,7 +45,7 @@ func TestE2E_consoleStopThenStart(t *testing.T) {
 	}
 }
 
-// P18/P19/Q22: a configuration the connector cannot apply is refused, the task
+// A configuration the connector cannot apply is refused, the task
 // is acknowledged with the error, the old configuration keeps working, the
 // console is told, and a valid configuration afterwards resolves the error.
 func TestE2E_invalidConfigureKeepsTheOldConfiguration(t *testing.T) {
@@ -85,7 +85,7 @@ func TestE2E_invalidConfigureKeepsTheOldConfiguration(t *testing.T) {
 	}
 }
 
-// P14, P18: what the connector cannot work with is refused at start, with a
+// What the connector cannot work with is refused at start, with a
 // message that says how to fix it, and not discovered at the first file.
 func TestE2E_refusedAtStart(t *testing.T) {
 	t.Parallel()

@@ -12,8 +12,8 @@ import (
 
 // HostQuarantineRestoreUnregistered is the console event raised, as a warning and
 // never resolved, by the restoration of a quarantined file that had no registry
-// entry (decision Q30): the content is now allowed without the registry having
-// said so beforehand.
+// entry: the content is now allowed without the registry having said so
+// beforehand.
 const HostQuarantineRestoreUnregistered events.ErrorEventType = "quarantine-restore-unregistered"
 
 // notifyUnregisteredRestore tells the console, within notifyTimeout, of a

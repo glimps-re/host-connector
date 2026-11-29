@@ -134,7 +134,7 @@ func TestOverBudgetExtraction_isBoundedAndExact(t *testing.T) {
 	}
 }
 
-// The padding of T48's bypass: a document padded past the limits with one
+// The padding bypass: a document padded past the limits with one
 // encrypted member is encrypted, not delivered; without that member it is.
 func TestCheckOnly_aPaddedDocumentWithAnEncryptedMemberIsEncrypted(t *testing.T) {
 	plugin := realPlugin(t)

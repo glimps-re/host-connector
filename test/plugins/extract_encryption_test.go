@@ -15,7 +15,7 @@ import (
 	"github.com/glimps-re/host-connector/test/internal/harness"
 )
 
-// p3/T62b: an over-limit document with one encrypted member is not delivered: it
+// An over-limit document with one encrypted member is not delivered: it
 // follows the encrypted policy (error by default) and stays in INPUT. The same
 // document without the encrypted member is delivered in the same run.
 func TestE2E_anOverLimitDocumentWithAnEncryptedMemberStaysInInput(t *testing.T) {
@@ -44,7 +44,7 @@ func seenMembers(unique string) (files []harness.File) {
 	return files
 }
 
-// p3/T62b (F1): the budget a document gets is what its parent left. An outer zip
+// The budget a document gets is what its parent left. An outer zip
 // of 9,999 plain files holding a document with an encrypted member leaves the
 // document no budget: the outer archive is held in INPUT, never delivered.
 // The same outer archive with a plain document is delivered, and the members
@@ -84,7 +84,7 @@ func TestE2E_aDocumentInAFullArchiveIsCheckedForEncryption(t *testing.T) {
 // errEncryptedText is the error a file held for its encryption is reported with.
 const errEncryptedText = "file is encrypted and cannot be analyzed"
 
-// p3/T62b: the encrypted verdict is what holds the document, not its size: with
+// The encrypted verdict is what holds the document, not its size: with
 // the encrypted policy at pass the same document is delivered, marked
 // encrypted. Only a real encrypted outcome does that.
 func TestE2E_anOverLimitEncryptedDocumentFollowsTheEncryptedPolicy(t *testing.T) {
@@ -114,7 +114,7 @@ func TestE2E_anOverLimitEncryptedDocumentFollowsTheEncryptedPolicy(t *testing.T)
 	}
 }
 
-// p3/T62b (F1): same as above for a document in a full archive.
+// Same as above for a document in a full archive.
 func TestE2E_anEncryptedDocumentInAFullArchiveFollowsTheEncryptedPolicy(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -142,7 +142,7 @@ func TestE2E_anEncryptedDocumentInAFullArchiveFollowsTheEncryptedPolicy(t *testi
 	}
 }
 
-// T17a: an encrypted archive follows the encrypted policy, at the top level and
+// An encrypted archive follows the encrypted policy, at the top level and
 // nested in a plain zip: error keeps it in INPUT, pass delivers it marked
 // encrypted, mitigate quarantines it as encrypted. The fixtures are under
 // extract_min_size: a small archive goes through the extraction too. Mirrors
@@ -195,7 +195,7 @@ func TestE2E_anEncryptedArchiveFollowsTheEncryptedPolicy(t *testing.T) {
 	}
 }
 
-// T17b: under extract_error as_file, an archive in which damage may hide an
+// Under extract_error as_file, an archive in which damage may hide an
 // encryption follows the encrypted policy: with encrypted pass it is delivered
 // marked encrypted, never as a plain file marked extract-error. Mirrors
 // TestPipeline_asFileFollowsTheEncryptedPolicyWhenEncryptionIsPossible and
@@ -311,7 +311,7 @@ func TestAESDocumentHasNoEncryptionFlag(t *testing.T) {
 	}
 }
 
-// p3/T62b: an AES member whose encryption flag is cleared in both headers does
+// An AES member whose encryption flag is cleared in both headers does
 // not slip an over-limit document through: the method says it is encrypted,
 // and the document is held as encrypted.
 func TestE2E_anOverLimitDocumentWithAnAESMemberWithoutFlagIsHeldAsEncrypted(t *testing.T) {

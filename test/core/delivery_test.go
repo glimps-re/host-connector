@@ -80,7 +80,7 @@ func TestE2E_gmalwareOutageThenRecovery(t *testing.T) {
 	}
 }
 
-// P6: a file delivered under a name already taken in OUTPUT never overwrites
+// A file delivered under a name already taken in OUTPUT never overwrites
 // it, with a copy or a rename: both contents are delivered, the second under
 // another name that the report names. The second file is dropped once the
 // first one left INPUT, so the scenario is a conflict in OUTPUT and not a
@@ -133,7 +133,7 @@ func inotifyWatches(pid int) int {
 	return n
 }
 
-// P11: with the filesystem watcher disabled the process holds no inotify watch
+// With the filesystem watcher disabled the process holds no inotify watch
 // and the periodic rescan finds and delivers the files. By default it watches,
 // and the rescan is so far away (1 h) that only the watcher can deliver.
 func TestE2E_watcherSwitch(t *testing.T) {
@@ -157,7 +157,7 @@ func TestE2E_watcherSwitch(t *testing.T) {
 	}
 }
 
-// P1: a file that is still being written is not analyzed, and what a depositor
+// A file that is still being written is not analyzed, and what a depositor
 // that keeps the file open writes after the delivery does not reach OUTPUT.
 // The modification delay is 5 s against a writer that appends every 400 ms:
 // with the 1 s default a stall of more than 600 ms is a legitimate delivery of
@@ -215,7 +215,7 @@ func TestE2E_slowUploadAndWriterThatKeepsTheFileOpen(t *testing.T) {
 	}
 }
 
-// P4: with a table of tracked files too small for the load (the least the
+// With a table of tracked files too small for the load (the least the
 // product accepts, 1 MiB, against files with long names), nothing is lost: the
 // files that did not fit are found again by the rescan. The pressure event is
 // the guard: without it the table never overflowed, and the scenario would
@@ -250,8 +250,8 @@ func TestE2E_manyFilesWithATinyTable(t *testing.T) {
 	}
 }
 
-// rescanPeriod is the rescan period of the T11 scenarios: the watcher is off, so
-// only the rescans find the files.
+// rescanPeriod is the rescan period of the scenarios below: the watcher is off, so only
+// the rescans find the files.
 const rescanPeriod = time.Second
 
 // rescanConfig leaves the files in INPUT (the move is off) and rescans them every
@@ -263,7 +263,7 @@ func rescanConfig() map[string]any {
 	}
 }
 
-// T11: an unchanged file left in INPUT is analyzed once over many rescans (the
+// An unchanged file left in INPUT is analyzed once over many rescans (the
 // file is watched in INPUT for harness.NotDeliveredWindow, about 12 rescans).
 func TestE2E_anUnchangedFileLeftInInputIsAnalyzedOnceOverManyRescans(t *testing.T) {
 	t.Parallel()
@@ -285,7 +285,7 @@ func TestE2E_anUnchangedFileLeftInInputIsAnalyzedOnceOverManyRescans(t *testing.
 	}
 }
 
-// T11: a file left in INPUT that is modified is analyzed again, once per
+// A file left in INPUT that is modified is analyzed again, once per
 // version.
 func TestE2E_aModifiedFileIsAnalyzedAgain(t *testing.T) {
 	t.Parallel()
@@ -311,7 +311,7 @@ func TestE2E_aModifiedFileIsAnalyzedAgain(t *testing.T) {
 	}
 }
 
-// T11: while the service fails, a file is retried with growing delays and
+// While the service fails, a file is retried with growing delays and
 // never more often than its backoff allows. Each attempt starts with a search
 // of its SHA256, which the outage fails.
 func TestE2E_aTransientFailureIsRetriedWithGrowingDelaysAndNeverTooOften(t *testing.T) {

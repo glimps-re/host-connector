@@ -390,8 +390,8 @@ func TestLZ4Core_anomalyIsAnExtractErrorWithoutEncryption(t *testing.T) {
 	})
 }
 
-// Over the extraction budget an LZ4 gives one extract-limit entry and no error, as
-// in T91: the member is left out and the default too_big policy fails the file.
+// Over the extraction budget an LZ4 gives one extract-limit entry and no error:
+// the member is left out and the default too_big policy fails the file.
 func TestLZ4Core_overBudgetLeavesTheMemberOut(t *testing.T) {
 	file := lz4Bytes(t, make([]byte, 100000))
 	var calls atomic.Int32

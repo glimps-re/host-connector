@@ -57,11 +57,11 @@ func finishExtraction(outputDir string, limits plugins.ExtractLimits, e plugins.
 // extractrule.TooManyEntries allows gives overBudget with outputDir emptied. Errors: plugins.ErrArchiveAnomaly for an
 // archive the core refuses, a failure of the host (isEnvironmentError) as is,
 // anything else wraps plugins.ErrArchiveAnomaly and
-// plugins.ErrEncryptionPossible (D-053).
+// plugins.ErrEncryptionPossible.
 func settleExtraction(outputDir string, limits plugins.ExtractLimits, e plugins.Extraction) (plugins.Extraction, error) {
 	// A cost guard, not the budget (enforceBudget counts the members): xtractr
 	// lists "./" and the folders a tar repeats beyond MaxFiles, so the list may
-	// be longer, but not past the slack the extract plugin allows (D-052).
+	// be longer, but not past the slack the extract plugin allows.
 	if extractrule.TooManyEntries(len(e.Files), limits.MaxFiles) {
 		emptyFolder(outputDir)
 		return overBudget(), nil
@@ -187,9 +187,9 @@ func splitExtracted(outputDir string, listed []string) (members []settledMember,
 		}
 		linkCount++
 	}
-	// A member written through a link is gone once the link is removed
-	// (D-048), so only a removal can make one; two names the file system merged
-	// are checkNoCollapse's (D-049).
+	// A member written through a link is gone once the link is removed,
+	// so only a removal can make one; two names the file system merged
+	// are checkNoCollapse's.
 	for i := 0; len(linkRels) > 0 && i < len(memberRels); i++ {
 		if _, statErr := root.Lstat(memberRels[i]); errors.Is(statErr, fs.ErrNotExist) {
 			return nil, nil, 0, memberAnomaly("member written through a link", memberRels[i])
@@ -312,7 +312,7 @@ func countFiles(outputDir string) (int, error) {
 // under outputDir are not as many as the members listed: fewer means that the
 // file system merged two names and one member overwrote another ("members
 // that share a location"), more that the extractor wrote files it did not
-// list ("files not listed by the extractor", D-056).
+// list ("files not listed by the extractor").
 func checkNoCollapse(outputDir string, members int) error {
 	count, err := countFiles(outputDir)
 	if err != nil {

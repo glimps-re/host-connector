@@ -14,7 +14,7 @@ import (
 	"github.com/glimps-re/host-connector/test/internal/harness"
 )
 
-// P10: the path filters judge the logical path: the real path of a file, and
+// The path filters judge the logical path: the real path of a file, and
 // for a member of an archive the path of the archive followed by the member's.
 // A forbidden path is treated as malware, a skipped one is delivered without
 // analysis.
@@ -62,7 +62,7 @@ func TestE2E_pathFiltersJudgeTheLogicalPath(t *testing.T) {
 	}
 }
 
-// T51c: the paths rules of the core, with no plugin. A forbidden path (a file,
+// The paths rules of the core, with no plugin. A forbidden path (a file,
 // a member of an archive) is malware and is quarantined; a skipped folder is
 // delivered without analysis, marked skipped-path; a refusal beats a skip.
 func TestE2E_corePathRules(t *testing.T) {
@@ -105,7 +105,7 @@ func TestE2E_corePathRules(t *testing.T) {
 	}
 }
 
-// T51c: a newline inside the name of an archive does not make it escape a
+// A newline inside the name of an archive does not make it escape a
 // forbidden path. The rule `^/.*\.zip$` does not cross a newline with `.`, so the
 // raw name "pack\nx.zip" would slip under it: the archive is refused all the same.
 func TestE2E_aNewlineInAnArchiveNameDoesNotEscapeAForbiddenPath(t *testing.T) {
@@ -135,7 +135,7 @@ func TestE2E_aNewlineInAnArchiveNameDoesNotEscapeAForbiddenPath(t *testing.T) {
 	}
 }
 
-// T51c: a skipped archive refused because listed members match a forbidden path
+// A skipped archive refused because listed members match a forbidden path
 // names those members in its report, as if it had been extracted: each appears
 // among the malicious members of the archive.
 func TestE2E_aRefusedSkippedArchiveNamesItsForbiddenMembers(t *testing.T) {
@@ -171,7 +171,7 @@ func TestE2E_aRefusedSkippedArchiveNamesItsForbiddenMembers(t *testing.T) {
 	}
 }
 
-// T51c, Amendment 3: a skip waives the analysis, never a refusal. An archive in
+// A skip waives the analysis, never a refusal. An archive in
 // a skipped folder is listed, not extracted: a member under a forbidden path
 // makes it malware; without such a member it is delivered, skipped-path, and
 // none of its members is analyzed.
@@ -214,7 +214,7 @@ func TestE2E_aSkippedArchiveIsStillCheckedAgainstTheForbiddenPaths(t *testing.T)
 	}
 }
 
-// p3/T66: a member whose name ends with a zero-width space does not escape
+// A member whose name ends with a zero-width space does not escape
 // `\.exe$`: the archive is refused and the member is named in the report.
 func TestE2E_aZeroWidthSpaceAfterTheExtensionDoesNotEscapeAForbiddenPath(t *testing.T) {
 	t.Parallel()
@@ -247,7 +247,7 @@ func TestE2E_aZeroWidthSpaceAfterTheExtensionDoesNotEscapeAForbiddenPath(t *test
 	}
 }
 
-// p3/T66: a variation selector after the extension does not escape `\.exe$`.
+// A variation selector after the extension does not escape `\.exe$`.
 func TestE2E_aVariationSelectorAfterTheExtensionDoesNotEscapeAForbiddenPath(t *testing.T) {
 	t.Parallel()
 	const variationSelector = "\U0000fe0f"
@@ -279,7 +279,7 @@ func TestE2E_aVariationSelectorAfterTheExtensionDoesNotEscapeAForbiddenPath(t *t
 	}
 }
 
-// D-003: a release lifts the filters for the released archive at its place: it
+// A release lifts the filters for the released archive at its place: it
 // is delivered with the restored mark, neither listed nor extracted, whether a
 // member matches forbidden_paths or not. The same archive deposited elsewhere is
 // not released there: it is extracted and refused for its member.
@@ -367,7 +367,7 @@ func encrypted7z(t *testing.T, password string, members map[string]string) []byt
 	return raw
 }
 
-// D-003: a restored 7z whose names cannot be listed (encrypted headers, no
+// A restored 7z whose names cannot be listed (encrypted headers, no
 // known password), with forbidden_paths set, is delivered with the restored
 // mark: it is not listed, not submitted, and carries no error. The same archive
 // elsewhere is not released there and is quarantined again.

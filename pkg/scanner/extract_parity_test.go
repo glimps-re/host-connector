@@ -370,7 +370,7 @@ type parityCase struct {
 	loose bool
 	// budget compares what a budget leaves by its reasons only: after an
 	// abandon the built-in extractor lists one unlisted entry and analyzes
-	// nothing (D-052).
+	// nothing.
 	budget bool
 	// direct skips the pipeline.
 	direct bool

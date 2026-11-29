@@ -583,6 +583,11 @@ func (t *tableState) packedForRatio(archiveSize int64) int64 {
 	return min(t.packed, archiveSize)
 }
 
+// bombAnomaly is the anomaly of a bomb, with packed the text weigh gave.
+func (t *tableState) bombAnomaly(packed string) string {
+	return fmt.Sprintf("%s (declared: %d, %s)", zipBombAnomaly, t.declared, packed)
+}
+
 // packedText says what the archive packs to and the ratio, for the message of a bomb.
 func (t *tableState) packedText(archiveSize int64) string {
 	packed := t.packedForRatio(archiveSize)

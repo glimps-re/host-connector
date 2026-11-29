@@ -543,8 +543,7 @@ func TestRealSevenZip_aMemberOfGigabytesWithNoPackedByteIsABomb(t *testing.T) {
 		"extraction, member under the size limit": {MaxFileSize: 1 << 40, MaxFiles: 100, MaxTotalSize: 1 << 30},
 	} {
 		_, err := realPlugin(t).ExtractFile(path, t.TempDir(), limits)
-		// A check says it as an anomaly, an extraction as the ZipBomb refusal.
-		if !errors.Is(err, plugins.ErrArchiveAnomaly) && (err == nil || !strings.Contains(err.Error(), "ZipBomb")) {
+		if !isZipBomb(err) {
 			t.Errorf("%s: error = %v, want a bomb", mode, err)
 		}
 	}
@@ -690,7 +689,7 @@ func TestRealSevenZip_membersThatPackToNothingAreNoCrash(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			_, err := realPlugin(t).ExtractFile(tt.zip, t.TempDir(), tt.limits)
-			isBomb := errors.Is(err, plugins.ErrArchiveAnomaly) || (err != nil && strings.Contains(err.Error(), "ZipBomb"))
+			isBomb := isZipBomb(err)
 			if isBomb != tt.wantBomb {
 				t.Errorf("error = %v, want a bomb: %t", err, tt.wantBomb)
 			}
@@ -815,7 +814,7 @@ func TestRealSevenZip_aSolidArchiveWhoseFirstMemberIsOverTheLimit(t *testing.T) 
 					continue // the extraction of an honest block writes gigabytes
 				}
 				_, err := plugin.ExtractFile(archive, t.TempDir(), plugins.ExtractLimits{MaxFileSize: limit, MaxFiles: 1000, MaxTotalSize: 1 << 40, CheckOnly: check})
-				isBomb := errors.Is(err, plugins.ErrArchiveAnomaly) || (err != nil && strings.Contains(err.Error(), "ZipBomb"))
+				isBomb := isZipBomb(err)
 				if tt.bomb && !isBomb {
 					t.Errorf("%s: error = %v, want a bomb", mode, err)
 				}
@@ -856,7 +855,7 @@ func TestRealSevenZip_anOverLimitMemberThatPacksToAByteIsNoShelter(t *testing.T)
 	}
 	for mode, check := range map[string]bool{"extraction": false, "check": true} {
 		_, err := realPlugin(t).ExtractFile(path, t.TempDir(), plugins.ExtractLimits{MaxFileSize: 5 << 30, MaxFiles: 100, MaxTotalSize: 10 << 30, CheckOnly: check})
-		if !errors.Is(err, plugins.ErrArchiveAnomaly) && (err == nil || !strings.Contains(err.Error(), "ZipBomb")) {
+		if !isZipBomb(err) {
 			t.Errorf("%s: error = %v, want a bomb", mode, err)
 		}
 	}
@@ -888,7 +887,7 @@ func TestRealSevenZip_anAllHoleSparseTarIsABomb(t *testing.T) {
 	}
 	_, err = realPlugin(t).ExtractFile(archive, t.TempDir(), plugins.ExtractLimits{MaxFileSize: 5 << 30, MaxFiles: 100, MaxTotalSize: 10 << 30})
 	t.Logf("sparse tar: %v", err)
-	if !errors.Is(err, plugins.ErrArchiveAnomaly) && (err == nil || !strings.Contains(err.Error(), "ZipBomb")) {
+	if !isZipBomb(err) {
 		t.Errorf("error = %v, want a bomb", err)
 	}
 }
@@ -939,7 +938,7 @@ func TestRealSevenZip_aForgedPackedSizeDoesNotHideABomb(t *testing.T) {
 	for name, checkOnly := range map[string]bool{"extraction": false, "check": true} {
 		t.Run(name, func(t *testing.T) {
 			_, err := realPlugin(t).ExtractFile(archive, t.TempDir(), plugins.ExtractLimits{MaxFileSize: 100 << 20, MaxFiles: 1000, MaxTotalSize: 1 << 40, CheckOnly: checkOnly})
-			if err == nil || !strings.Contains(err.Error(), "potential ZipBomb") {
+			if !isZipBomb(err) {
 				t.Errorf("ExtractFile() = %v, want the zip bomb itself, not any other anomaly", err)
 			}
 		})

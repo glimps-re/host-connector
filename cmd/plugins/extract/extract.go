@@ -47,6 +47,8 @@ const (
 
 	zipBombThreshold int64 = 3 * 1000 * 1000 * 1000 // 3GB
 	zipBombRatio     int64 = 100
+	// zipBombAnomaly starts the anomaly of a bomb, whatever the mode: logs and tests look for it.
+	zipBombAnomaly = "the sizes of the members are high compared to the archive, potential ZipBomb"
 
 	szRunTimeout time.Duration = 1 * time.Hour // deliberately large timeout, more to have at least a deadline and avoid indefinite run
 	// szExtractTimeout bounds the whole extraction of one archive.
@@ -123,6 +125,14 @@ type extractResult struct {
 func (ec *extractResult) drop(name string, size int64, reason datamodel.NotAnalyzedReason) {
 	ec.skipped.add(name, size, reason)
 	ec.dropped++
+}
+
+// markBomb makes the result a bomb: damage, never retried, whose untested members
+// leave the encryption possible, reported bare, without the members over the budget.
+func (ec *extractResult) markBomb(anomaly string) {
+	ec.anomalies = noteAnomaly(ec.anomalies, anomaly)
+	ec.dataFailure = true
+	ec.skipped = skipList{}
 }
 
 // skipState is what the listing decided about the members, kept to start again
@@ -577,7 +587,7 @@ func (sze *sevenZipExtract) checkOnly(ctx context.Context, archivePath string, l
 		}
 	}()
 	t := &sink.table
-	bomb, _, weighErr := t.weigh(archivePath)
+	bomb, text, weighErr := t.weigh(archivePath)
 	if weighErr != nil {
 		// A failure of the host, not of the archive: a plain error, which is retried.
 		sze.logger.Warn("the size of the archive could not be read", slog.String("error", weighErr.Error()))
@@ -587,8 +597,7 @@ func (sze *sevenZipExtract) checkOnly(ctx context.Context, archivePath string, l
 	// The bomb first: a member that declares gigabytes is over any small budget,
 	// and must stay what it is, an anomaly, not a document left out by the limits.
 	case bomb:
-		res.anomalies = noteAnomaly(res.anomalies, "the sizes of the members are high compared to the archive, potential ZipBomb")
-		res.dataFailure = true
+		res.markBomb(t.bombAnomaly(text))
 		return res, nil
 	case t.skipped.count > 0:
 		if len(res.anomalies) == 0 {
@@ -770,7 +779,7 @@ func (sze *sevenZipExtract) extract(ctx context.Context, archivePath string, ext
 		return
 	}
 	if bomb {
-		err = fmt.Errorf("size of files within archive is high compared to archive size, potential ZipBomb (declared: %d, %s)", t.declared, text)
+		extraction.markBomb(t.bombAnomaly(text))
 		return
 	}
 

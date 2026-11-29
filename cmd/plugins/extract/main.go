@@ -11,9 +11,12 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/glimps-re/host-connector/pkg/datamodel"
 	"github.com/glimps-re/host-connector/pkg/plugins"
@@ -129,6 +132,15 @@ func (p *SevenZipExtractPlugin) ExtractFile(archiveLocation, outputDir string, l
 	}
 	ctx, cancel := context.WithTimeout(parent, szExtractTimeout)
 	defer cancel()
+	kind, f, size, err := sniffContent(archiveLocation)
+	if err != nil {
+		return plugins.Extraction{}, err
+	}
+	if kind == kindLZ4 {
+		defer p.closeSniffed(f)
+		return p.extractLZ4(ctx, f, size, archiveLocation, outputDir, limits)
+	}
+	p.closeSniffed(f)
 	if limits.NamesOnly {
 		return p.namesOnly(ctx, archiveLocation, limits)
 	}
@@ -153,6 +165,54 @@ func (p *SevenZipExtractPlugin) ExtractFile(archiveLocation, outputDir string, l
 		return p.anomalyOf(archiveLocation, result, extraction)
 	}
 	return extraction, nil
+}
+
+// contentKind is the reader a file is given to, from its first bytes.
+type contentKind int
+
+const (
+	kindSevenZip contentKind = iota
+	kindLZ4
+)
+
+// sniffHeadSize is how many bytes sniffContent reads.
+const sniffHeadSize = 512
+
+// sniffContent reads the first bytes of the file at path (the core's link to the
+// verified descriptor: followed) and tells its reader. A failure to read is a
+// plain error (the host's: retried).
+func sniffContent(path string) (kind contentKind, f *os.File, size int64, err error) {
+	// O_NONBLOCK: a FIFO put in place of the file must not hang the open.
+	f, err = os.OpenFile(filepath.Clean(path), os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return kindSevenZip, nil, 0, fmt.Errorf("cannot open the archive: %w", err)
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		return kindSevenZip, nil, 0, errors.Join(fmt.Errorf("cannot read the archive: %w", err), f.Close())
+	}
+	if !fi.Mode().IsRegular() {
+		return kindSevenZip, f, fi.Size(), nil
+	}
+	var buf [sniffHeadSize]byte
+	head := buf[:min(fi.Size(), sniffHeadSize)]
+	if n, err := f.ReadAt(head, 0); n < len(head) {
+		if err == nil || errors.Is(err, io.EOF) {
+			err = io.ErrUnexpectedEOF
+		}
+		return kindSevenZip, nil, 0, errors.Join(fmt.Errorf("cannot read the archive: %w", err), f.Close())
+	}
+	if isLZ4(head) {
+		return kindLZ4, f, fi.Size(), nil
+	}
+	return kindSevenZip, f, fi.Size(), nil
+}
+
+// closeSniffed closes the file sniffContent opened.
+func (p *SevenZipExtractPlugin) closeSniffed(f *os.File) {
+	if err := f.Close(); err != nil {
+		p.logger.Warn("cannot close the archive", slog.String("error", err.Error()))
+	}
 }
 
 // Interrupt kills the 7-Zip commands running: their extractions return an error

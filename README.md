@@ -451,7 +451,7 @@ Allowed types for extraction:
 "application/x-virtualbox-vdi"       // .vdi
 ```
 MIME type detection is done using https://github.com/gabriel-vasile/mimetype.
-A DMG (`application/x-apple-diskimage`) is recognized by its UDIF trailer (the last 512 bytes), only when the detector types its first bytes `application/octet-stream` or `application/zlib`: any other type is kept, so a trailer never retypes an executable or a text. A bzip2-compressed DMG (UDBZ) is typed `application/x-bzip2` and is not recognized: 7-Zip opens it as bzip2 and finds data after its end, so it is handled as damaged (`extract_error`). LZ4 and VMDK files are not typed from their content and are only tried as `application/octet-stream` above `extract_min_size`.
+A DMG (`application/x-apple-diskimage`) is recognized by its UDIF trailer (the last 512 bytes), only when the detector types its first bytes `application/octet-stream` or `application/zlib`: any other type is kept, so a trailer never retypes an executable or a text. A bzip2-compressed DMG (UDBZ) is typed `application/x-bzip2` and is not recognized: 7-Zip opens it as bzip2 and finds data after its end, so it is handled as damaged (`extract_error`). LZ4 and VMDK files are not typed from their content and are only tried as `application/octet-stream` above `extract_min_size`. With the extract plugin, an LZ4 file (frame format, recognized by its first bytes) is decompressed by the plugin into one member (`x.lz4` gives `x`, `x.tlz4` gives `x.tar`); it must be a run of standard frames that ends exactly at the end of the file, otherwise (skippable frame, legacy frame after a standard one, trailing bytes, dictionary, bad checksum) it is handled as damaged (`extract_error`). An LZ4 file that starts with a legacy frame is analyzed whole.
 
 **Important notes:**
 - If any member is malicious, the whole archive is malicious. Members are never removed from an archive.
@@ -535,7 +535,7 @@ A complete example is available at `rsc/plugin_config.yml`.
 
 #### Extract Plugin
 
-Extracts archives with an embedded 7-Zip (ZIP, RAR, 7Z, TAR, GZIP, BZIP2, ISO, disk images, etc.). Size limits are the global ones (`recursive_extract_*`; `max_file_size` bounds only what is submitted, not what is extracted).
+Extracts archives with an embedded 7-Zip (ZIP, RAR, 7Z, TAR, GZIP, BZIP2, ISO, disk images, etc.), and LZ4 frames itself (7-Zip has no LZ4), above `extract_min_size` like any `application/octet-stream` file. Size limits are the global ones (`recursive_extract_*`; `max_file_size` bounds only what is submitted, not what is extracted).
 
 | Key | Default | Description |
 |---|---|---|

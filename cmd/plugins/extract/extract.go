@@ -1099,6 +1099,12 @@ func archiveTimeout(path string, maxTotal int64) time.Duration {
 	if fi, err := os.Stat(path); err == nil {
 		size = fi.Size()
 	}
+	return archiveTimeoutFor(size, maxTotal)
+}
+
+// archiveTimeoutFor is the time budget of the extraction of an archive of size
+// bytes.
+func archiveTimeoutFor(size, maxTotal int64) time.Duration {
 	// Bounded before the addition: a limit near MaxInt64 must not overflow.
 	const bound = int64(1) << 50
 	seconds := min((min(size, bound)+min(max(maxTotal, 0), bound))/archiveBytesPerSecond, int64(szRunTimeout/time.Second))

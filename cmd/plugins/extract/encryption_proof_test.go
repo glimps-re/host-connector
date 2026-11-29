@@ -414,11 +414,15 @@ func recordingWrapper(t *testing.T, target, record string) string {
 func TestExtractFile_aStatErrorOfTheArchiveIsAFailureOfTheHost(t *testing.T) {
 	for name, checkOnly := range map[string]bool{"extraction": false, "check": true} {
 		t.Run(name, func(t *testing.T) {
+			archive := fakeArchiveNamed(t, "absent.zip")
 			sze := fakeWithListings(t, listing(nil, listingLine("a.txt", 3)), techListing(""))
+			// The archive is read when ExtractFile starts, and is gone once 7z listed it.
+			listed := fakeSevenZip(t, `"`+sze.sevenZipPath+`" "$@"; s=$?; rm -f "`+archive+`"; exit $s`)
+			sze.sevenZipPath = listed.sevenZipPath
 			plugin := &SevenZipExtractPlugin{sze: sze, logger: sze.logger, consoleLogger: sze.logger}
 			limits := openLimits
 			limits.CheckOnly = checkOnly
-			_, err := plugin.ExtractFile(filepath.Join(t.TempDir(), "absent.zip"), t.TempDir(), limits)
+			_, err := plugin.ExtractFile(archive, t.TempDir(), limits)
 			if err == nil || !strings.Contains(err.Error(), "size of the archive could not be read") {
 				t.Fatalf("ExtractFile() = %v, want an error that says the size could not be read", err)
 			}

@@ -1,7 +1,7 @@
 # Test data
 
 Fixtures of the extract plugin tests, all benign: small 7z archives, the embedded
-`reference.7z`, a bzip2 file and disk images. The archives below were built with
+`reference.7z`, a bzip2 file, an LZ4 file (`test.lz4`) and disk images. The 7z archives below were built with
 the embedded 7-Zip (`7zzs`, 25.01) to exercise the real extractor on tricky member
 names; they contain only short text members.
 
@@ -13,6 +13,7 @@ names; they contain only short text members.
 | esc.7z | `e<ESC>[31mf.txt` and `plain.txt` | 4d904cbc47269d9eee399627c730641ad18875bb6c9a55fe07f8ca026ccff713 |
 | twin.7z | `evil<LF>.exe` and `evil_.exe`, which 7-Zip shows with the same name | 3b1c7e8645abecb578d9561cddda3d273025e56da638b3732841457838d61e37 |
 | trailing.7z | wildcard.7z followed by 22 bytes of garbage | 8357204c5fc2a1c420e9d534cdb59152a63810672dd0bdd553902022995134fe |
+| test.lz4 | one LZ4 frame (64 KiB blocks, content checksum) of a 9000-byte benign member (content sha256 5dc1cd2593633394f225b7071c3296d499e9392c90c83c562fd00cc6b60d8059), from connector-manager-test `samples/file/archive/` | c24c9203d6e10bd3df7c64199e3ad756788afee8116250aa8e1261570b731b10 |
 
 ## reference.7z (embedded in the plugin)
 

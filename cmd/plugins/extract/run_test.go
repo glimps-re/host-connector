@@ -311,7 +311,7 @@ func TestExtract_notAnArchiveIsUnsupportedFormat(t *testing.T) {
 	sze := fakeSevenZip(t, `for a; do case "$a" in *file.bin) p="$a";; esac; done; echo "ERROR: $p : Cannot open the file as archive" >&2; exit 2`)
 	bigConfig(sze)
 	plugin := &SevenZipExtractPlugin{sze: sze, logger: sze.logger, consoleLogger: sze.logger}
-	_, err := plugin.ExtractFile("file.bin", t.TempDir(), openLimits)
+	_, err := plugin.ExtractFile(fakeArchiveNamed(t, "file.bin"), t.TempDir(), openLimits)
 	if !errors.Is(err, plugins.ErrUnsupportedFormat) {
 		t.Errorf("ExtractFile() error = %v, want ErrUnsupportedFormat", err)
 	}

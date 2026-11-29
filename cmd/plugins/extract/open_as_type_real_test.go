@@ -74,21 +74,6 @@ func TestRealSevenZip_aMonolithicSparseVMDKIsStillExtracted(t *testing.T) {
 	}
 }
 
-func TestRealSevenZip_aStreamOptimizedVMDKIsRefusedAsUnsupported(t *testing.T) {
-	for mode, limits := range realModes() {
-		t.Run(mode, func(t *testing.T) {
-			path := unpack(t, streamOptimizedSample)
-			ex, err := realPlugin(t).ExtractFile(path, t.TempDir(), limits)
-			if !errors.Is(err, plugins.ErrUnsupportedFormat) {
-				t.Fatalf("ExtractFile() = %+v, error %v, want ErrUnsupportedFormat", ex, err)
-			}
-			if errors.Is(err, plugins.ErrArchiveAnomaly) {
-				t.Errorf("error %v must not be an anomaly", err)
-			}
-		})
-	}
-}
-
 func TestRealSevenZip_whatWasOpenedStaysAnAnomalyOrEncrypted(t *testing.T) {
 	t.Run("data after the end of a 7z", func(t *testing.T) {
 		_, err := realPlugin(t).ExtractFile(filepath.Join("testdata", "trailing.7z"), t.TempDir(), openLimits)

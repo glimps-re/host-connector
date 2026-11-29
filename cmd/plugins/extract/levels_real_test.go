@@ -21,7 +21,6 @@ import (
 const (
 	fixedDiskBytes = 64 * 1024
 
-	vhdFooterSize       = 512
 	vhdFeatures         = 2
 	vhdFormatVersion    = 0x00010000
 	vhdNoDynamicHeader  = ^uint64(0)

@@ -136,18 +136,29 @@ func (p *SevenZipExtractPlugin) ExtractFile(archiveLocation, outputDir string, l
 	if err != nil {
 		return plugins.Extraction{}, err
 	}
-	if kind == kindLZ4 {
+	switch kind {
+	case kindLZ4:
 		defer p.closeSniffed(f)
 		return p.extractLZ4(ctx, f, size, archiveLocation, outputDir, limits)
+	case kindStreamVMDK:
+		defer p.closeSniffed(f)
+		return p.extractStreamVMDK(ctx, f, size, archiveLocation, outputDir, limits)
 	}
 	p.closeSniffed(f)
 	if limits.NamesOnly {
 		return p.namesOnly(ctx, archiveLocation, limits)
 	}
+	return p.sevenZip(ctx, archiveLocation, archiveLocation, outputDir, limits)
+}
+
+// sevenZip checks (limits.CheckOnly) or extracts with 7z the archive at path,
+// reported as archiveLocation: the file the core gave, which path stands for
+// when the plugin converted it first.
+func (p *SevenZipExtractPlugin) sevenZip(ctx context.Context, path, archiveLocation, outputDir string, limits plugins.ExtractLimits) (extraction plugins.Extraction, err error) {
 	if limits.CheckOnly {
-		return p.checkOnly(ctx, archiveLocation, limits)
+		return p.checkOnly(ctx, path, archiveLocation, limits)
 	}
-	result, err := p.sze.extract(ctx, archiveLocation, outputDir, nil, limits)
+	result, err := p.sze.extract(ctx, path, outputDir, nil, limits)
 	if err != nil {
 		return plugins.Extraction{}, classifyFailure(err)
 	}
@@ -173,6 +184,7 @@ type contentKind int
 const (
 	kindSevenZip contentKind = iota
 	kindLZ4
+	kindStreamVMDK
 )
 
 // sniffHeadSize is how many bytes sniffContent reads.
@@ -202,8 +214,11 @@ func sniffContent(path string) (kind contentKind, f *os.File, size int64, err er
 		}
 		return kindSevenZip, nil, 0, errors.Join(fmt.Errorf("cannot read the archive: %w", err), f.Close())
 	}
-	if isLZ4(head) {
+	switch {
+	case isLZ4(head):
 		return kindLZ4, f, fi.Size(), nil
+	case isStreamVMDK(head):
+		return kindStreamVMDK, f, fi.Size(), nil
 	}
 	return kindSevenZip, f, fi.Size(), nil
 }
@@ -213,6 +228,67 @@ func (p *SevenZipExtractPlugin) closeSniffed(f *os.File) {
 	if err := f.Close(); err != nil {
 		p.logger.Warn("cannot close the archive", slog.String("error", err.Error()))
 	}
+}
+
+// hostSource reads a file while ctx is live, and keeps the first failure of
+// the host, to tell it apart from damage found by a decoder. It is not safe
+// for concurrent use: err is written by the reads without a lock.
+type hostSource struct {
+	ctx context.Context
+	r   io.ReaderAt
+	err error
+}
+
+func (s *hostSource) ReadAt(p []byte, off int64) (int, error) {
+	if err := s.ctx.Err(); err != nil {
+		s.fail(err)
+		return 0, err
+	}
+	n, err := s.r.ReadAt(p, off)
+	if err != nil && !errors.Is(err, io.EOF) {
+		s.fail(err)
+	}
+	return n, err
+}
+
+func (s *hostSource) fail(err error) {
+	if s.err == nil {
+		s.err = err
+	}
+}
+
+// readerAnomaly is the failure of a file that a reader of the plugin (not 7z)
+// found damaged, err wrapping plugins.ErrArchiveAnomaly: joined to
+// plugins.ErrEncryptionPossible unless the format has no encryption, and an
+// extract-error entry for the report.
+func (p *SevenZipExtractPlugin) readerAnomaly(archiveLocation string, err error, encryptionExcluded bool) (plugins.Extraction, error) {
+	p.logger.Error("extraction anomaly", slog.String("archive", sanitizeOutput(archiveLocation)), slog.String("anomalies", sanitizeOutput(err.Error())), slog.Bool("encryption_excluded", encryptionExcluded))
+	if !encryptionExcluded && !errors.Is(err, plugins.ErrEncryptionPossible) {
+		err = errors.Join(err, plugins.ErrEncryptionPossible)
+	}
+	return plugins.Extraction{
+		Skipped:      []datamodel.NotAnalyzedFile{{FileName: truncateName(filepath.Base(archiveLocation)), Reason: datamodel.NotAnalyzedExtractError}},
+		SkippedCount: 1,
+	}, err
+}
+
+// readerOutcome is the answer to a file a reader of the plugin (not 7z) gave
+// up on or finished, from err: nil, overBudget (skippedName left out as
+// extract-limit, no error), damaged (readerAnomaly) or a failure of the host,
+// as is.
+func (p *SevenZipExtractPlugin) readerOutcome(archiveLocation, skippedName string, overBudget error, encryptionExcluded bool, err error) (plugins.Extraction, error) {
+	switch {
+	case err == nil:
+		return plugins.Extraction{}, nil
+	case errors.Is(err, overBudget):
+		return plugins.Extraction{
+			Skipped:      []datamodel.NotAnalyzedFile{{FileName: skippedName, Reason: datamodel.NotAnalyzedExtractLimit}},
+			SkippedCount: 1,
+		}, nil
+	case errors.Is(err, plugins.ErrArchiveAnomaly):
+		return p.readerAnomaly(archiveLocation, err, encryptionExcluded)
+	}
+	return plugins.Extraction{}, err
 }
 
 // Interrupt kills the 7-Zip commands running: their extractions return an error
@@ -287,10 +363,10 @@ func (p *SevenZipExtractPlugin) namesOnly(ctx context.Context, archiveLocation s
 	return plugins.Extraction{Names: names}, nil
 }
 
-// checkOnly checks the archive without extracting anything: what 7z lists and
-// what it finds testing every member.
-func (p *SevenZipExtractPlugin) checkOnly(ctx context.Context, archiveLocation string, limits plugins.ExtractLimits) (plugins.Extraction, error) {
-	result, err := p.sze.checkOnly(ctx, archiveLocation, limits)
+// checkOnly checks the archive at path, reported as archiveLocation, without
+// extracting anything: what 7z lists and what it finds testing every member.
+func (p *SevenZipExtractPlugin) checkOnly(ctx context.Context, path, archiveLocation string, limits plugins.ExtractLimits) (plugins.Extraction, error) {
+	result, err := p.sze.checkOnly(ctx, path, limits)
 	if err != nil {
 		return plugins.Extraction{}, classifyFailure(err)
 	}

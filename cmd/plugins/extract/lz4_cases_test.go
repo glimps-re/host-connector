@@ -423,13 +423,13 @@ func TestInflateLZ4HostFailuresArePlain(t *testing.T) {
 	data := lz4Multi(t)
 	ctx := t.Context()
 
-	src := &lz4Source{ctx: ctx, r: failingReaderAt{err: os.ErrPermission}}
+	src := &hostSource{ctx: ctx, r: failingReaderAt{err: os.ErrPermission}}
 	_, err := inflateLZ4(ctx, src, int64(len(data)), io.Discard, lz4TestLimits)
 	if !errors.Is(err, os.ErrPermission) || errors.Is(err, plugins.ErrArchiveAnomaly) {
 		t.Fatalf("read failure: %v, want the host error, not an anomaly", err)
 	}
 
-	src = &lz4Source{ctx: ctx, r: bytes.NewReader(data)}
+	src = &hostSource{ctx: ctx, r: bytes.NewReader(data)}
 	_, err = inflateLZ4(ctx, src, int64(len(data)), failingWriter{}, lz4TestLimits)
 	if err == nil || errors.Is(err, plugins.ErrArchiveAnomaly) || errors.Is(err, errLZ4OverBudget) {
 		t.Fatalf("write failure: %v, want a plain error", err)
@@ -468,7 +468,7 @@ func TestExtractLZ4ContextCancelledMidStream(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	reader := &cancellingReaderAt{r: bytes.NewReader(data), cancel: cancel}
-	src := &lz4Source{ctx: ctx, r: reader}
+	src := &hostSource{ctx: ctx, r: reader}
 	got, err := newLZ4TestPlugin().writeLZ4Member(ctx, src, int64(len(data)), "/in/noise.lz4", outputDir, "noise", lz4TestLimits)
 	if reader.reads < 2 {
 		t.Fatalf("only %d reads: the cancel never happened", reader.reads)
@@ -483,7 +483,7 @@ func TestExtractLZ4ContextCancelledMidStream(t *testing.T) {
 
 func TestLZ4SourceStopsOnceContextEnds(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	src := &lz4Source{ctx: ctx, r: bytes.NewReader([]byte("abcd"))}
+	src := &hostSource{ctx: ctx, r: bytes.NewReader([]byte("abcd"))}
 	buf := make([]byte, 2)
 	if n, err := src.ReadAt(buf, 0); n != 2 || err != nil {
 		t.Fatalf("live: %d, %v", n, err)
@@ -498,7 +498,7 @@ func TestLZ4LayoutContextCancelledStopsTheWalk(t *testing.T) {
 	data := bytes.Repeat(lz4Frame(t, []byte("x")), lz4MaxFrames)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	err := lz4Layout(&lz4Source{ctx: ctx, r: bytes.NewReader(data)}, int64(len(data)))
+	err := lz4Layout(&hostSource{ctx: ctx, r: bytes.NewReader(data)}, int64(len(data)))
 	if !errors.Is(err, context.Canceled) || errors.Is(err, plugins.ErrArchiveAnomaly) {
 		t.Fatalf("error = %v, want context.Canceled", err)
 	}
@@ -939,7 +939,7 @@ func TestExtractLZ4PartialMemberNotRemovableIsPlain(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	src := &lz4Source{ctx: t.Context(), r: lockingReaderAt{dir: outputDir, err: os.ErrPermission}}
+	src := &hostSource{ctx: t.Context(), r: lockingReaderAt{dir: outputDir, err: os.ErrPermission}}
 	got, err := newLZ4TestPlugin().writeLZ4Member(t.Context(), src, int64(len(data)), "/in/x.lz4", outputDir, "x", lz4TestLimits)
 	if err == nil || !strings.Contains(err.Error(), "cannot remove the partial LZ4 member") || errors.Is(err, plugins.ErrArchiveAnomaly) {
 		t.Fatalf("%+v, %v; want a plain 'cannot remove' error", got, err)
@@ -955,7 +955,7 @@ func (panickingWriter) Write([]byte) (int, error) { panic("writer panic") }
 
 func TestInflateLZ4PanicIsAnAnomaly(t *testing.T) {
 	data := lz4Frame(t, []byte("hello"))
-	src := &lz4Source{ctx: t.Context(), r: bytes.NewReader(data)}
+	src := &hostSource{ctx: t.Context(), r: bytes.NewReader(data)}
 	_, err := inflateLZ4(t.Context(), src, int64(len(data)), panickingWriter{}, lz4TestLimits)
 	if !errors.Is(err, plugins.ErrArchiveAnomaly) || errors.Is(err, plugins.ErrEncryptionPossible) {
 		t.Fatalf("error = %v, want an anomaly", err)

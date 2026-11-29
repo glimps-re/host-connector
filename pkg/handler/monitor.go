@@ -422,6 +422,7 @@ func withSeparator(path string) string {
 // dispatchEvents reads filesystem events from the watcher and queue these files for scanning.
 // Returns when m.done or a watcher channel is closed.
 func (m *Monitor) dispatchEvents() {
+	reported := make(map[string]struct{})
 	for {
 		select {
 		case <-m.done:
@@ -433,6 +434,7 @@ func (m *Monitor) dispatchEvents() {
 			if m.skip != nil && m.skip(event.Name) {
 				continue
 			}
+			m.reportRootRemoved(event, reported)
 			if (event.Has(fsnotify.Create) || event.Has(fsnotify.Write)) && !quarantine.IsTempFile(event.Name) {
 				m.discover(event.Name, true)
 			}
@@ -440,9 +442,34 @@ func (m *Monitor) dispatchEvents() {
 			if !ok {
 				return
 			}
-			logger.Error("watcher error", slog.String("error", err.Error()))
+			logger.Error(watcherErrorMsg, slog.String("error", err.Error()))
 		}
 	}
+}
+
+const (
+	watcherErrorMsg = "watcher error"
+	// watchedFolderRemovedPrefix starts the error text logged when a watched folder is removed.
+	watchedFolderRemovedPrefix = "watched folder removed: "
+)
+
+// reportRootRemoved logs an error when a watched root is removed or renamed.
+// The root stays in m.paths and is not watched again if it is recreated: the
+// watch is gone with the folder, until a restart or a reconfiguration.
+func (m *Monitor) reportRootRemoved(event fsnotify.Event, reported map[string]struct{}) {
+	if !event.Has(fsnotify.Remove) && !event.Has(fsnotify.Rename) {
+		return
+	}
+	name := filepath.Clean(event.Name)
+	if _, ok := m.paths.Load(name); !ok {
+		return
+	}
+	// Once per root: a nested root could otherwise be removed and recreated in a loop to flood the log.
+	if _, dup := reported[name]; dup {
+		return
+	}
+	reported[name] = struct{}{}
+	logger.Error(watcherErrorMsg, slog.String("error", watchedFolderRemovedPrefix+name))
 }
 
 // scanFiles is the only goroutine that owns the deadlines: one timer, set to the

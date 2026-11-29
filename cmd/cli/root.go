@@ -85,7 +85,7 @@ func initRoot(rootCmd *cobra.Command) {
 	rootCmd.PersistentFlags().StringVar(&hostConfig.Move.Source, "move-source", "", "Source directory filter (only clean files within this path are moved to destination)")
 	rootCmd.PersistentFlags().StringVar(&hostConfig.Move.Destination, "move-destination", "", "Target directory for moving clean files (preserves subdirectory structure)")
 	rootCmd.PersistentFlags().StringVar(&hostConfig.Print.Location, "print-location", "", "File path for scan reports (leave empty to print to stdout)")
-	rootCmd.PersistentFlags().BoolVar(&hostConfig.FollowSymlinks, "follow-symlinks", false, "Follow symbolic links when scanning directories (if disabled, symlinks are skipped)")
+	rootCmd.PersistentFlags().BoolVar(&hostConfig.FollowSymlinks, "follow-symlinks", false, "Analyze symbolic links to files; a link to a folder found while walking is never entered (if disabled, all links are skipped)")
 
 	monitoringCmd.PersistentFlags().BoolVar(&hostConfig.Monitoring.PreScan, "pre-scan", false, "Immediately scan all existing files in monitored paths when monitoring starts")
 	monitoringCmd.PersistentFlags().Var(&hostConfig.Monitoring.Period, "scan-period", "If set enable periodic rescan. Time interval between periodic re-scans (e.g., '1h', '30m')")

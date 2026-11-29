@@ -60,7 +60,7 @@ Flags:
       --extract                             Enable archive extraction (archives are unpacked and contents scanned)
       --extract-min-size string             Minimum file size to attempt extraction (e.g., '8KB') (default "8KB")
       --extract-workers int                 Number of concurrent workers for archive extraction (default 2)
-      --follow-symlinks                     Follow symbolic links when scanning directories (if disabled, symlinks are skipped)
+      --follow-symlinks                     Analyze symbolic links to files; a link to a folder found while walking is never entered (if disabled, all links are skipped)
       --gmalware-syndetect                  Use syndetect API to analyze files
       --gmalware-token string               GLIMPS Malware Detect token
       --gmalware-url string                 GLIMPS Malware Detect url (E.g https://gmalware.ggp.glimps.re)
@@ -296,7 +296,7 @@ A file is submitted under its host path. A member of an archive is submitted as 
 - **`paths`** (required, at least 1): Directories or files to monitor and scan. On the command line, they are given as arguments. A path that is itself a symbolic link or a Windows junction (valid or broken) is refused at start-up and when a configuration is received (`the watched path is a symbolic link, configure the folder it points to`): give the folder it points to. Only the last component is checked, a link in a parent folder is accepted. If a watched folder is removed or renamed while the connector runs, an `ERROR` log `watcher error` (`watched folder removed: <path>`) is written; the connector stays in its state and does not watch the folder again if it is recreated: restart it or send a new configuration. It is logged once per folder until a restart or a reconfiguration. On Windows only a removal is reported, not a rename of the watched folder. The periodic rescan, when active, still reports the missing folder.
 - **`workers`** (default `4`, flag `--workers`): Number of files analyzed concurrently.
 - **`max_file_size`** (default `100MiB`, flag `--max-file-size`): Largest file submitted to GMalware. A larger file is extracted if it is an archive and `extract` is on, at any level: a nested archive over `max_file_size` is opened as long as its members fit the extraction budget. Otherwise it follows `unanalyzable_policy.too_big`.
-- **`follow_symlinks`** (default `false`, flag `--follow-symlinks`): Follow symbolic links. When off, links are skipped, and a file whose path crosses a link is left in place with a warning. Turning it on disables this protection, and a warning is logged when move, delete or quarantine is active.
+- **`follow_symlinks`** (default `false`, flag `--follow-symlinks`): Analyze a symbolic link to a file. A link to a folder found while walking a folder is never entered, by the monitor or by `scan` (monitor the target folder instead); `scan` does walk a link to a folder given as its argument, and a watched path that is itself a link or junction is refused (see `paths`). When off, links are skipped, and a file whose path crosses a link is left in place with a warning. Turning it on disables this protection, and a warning is logged when move, delete or quarantine is active.
 - **`work_dir`** (default: system temporary directory, `TMPDIR` honored): Base of the private working directory used for extractions and plugin files. A `gmhost-<random>` sub-directory is created there and removed at stop. The connector refuses to start if it is a monitored path or lies under one. Use a local disk: `tmpfs` uses RAM, and locks are unreliable on network file systems. With the extract plugin, a stream-optimized VMDK is first converted into a disk image there (up to `recursive_extract_max_size` of data) and then extracted (up to the same budget): allow `work_dir` at least 2 × `recursive_extract_max_size` per extraction worker for such disks. `work_dir` must support sparse files: a converted disk is written at its virtual size (up to 2 TiB).
 - **`shutdown_timeout`** (default `8s`, at least `2s`, flag `--shutdown-timeout`, local only: not managed by the console): Time allowed to stop on `SIGTERM`/`SIGINT`. Files being processed may finish during part of this time, then they are left in place and processed again at the next start. Set it below the orchestrator's stop delay (`docker stop -t`, systemd `TimeoutStopSec`). A second signal stops at once. The exit code is `1` if the delay was exceeded.
 - **`plugins_config`**: Path to the plugins configuration file (GNU/Linux only, see [Plugin System](#plugin-system)).
@@ -937,7 +937,7 @@ Example log entry:
 - **Extract Workers**: Adjust `extract_workers` based on your archive extraction workload
 - **File size limits**: Adjust `max_file_size` based on your needs and GLIMPS Malware Detect limits
 - **Network timeouts**: Increase `gmalware_timeout` for large files or slow connections
-- **Symlinks**: Disable `follow_symlinks` (the default) if you don't need to scan linked directories: it improves performance and keeps the symbolic link checks on
+- **Symlinks**: Disable `follow_symlinks` (the default) if you don't need to analyze links to files: it keeps the symbolic link checks on. It never makes the connector enter a linked directory found in a folder: monitor the target folder
 
 ## Troubleshooting
 

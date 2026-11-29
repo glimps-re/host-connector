@@ -26,7 +26,6 @@ const (
 	vmdkMaxCapacity     = int64(2) << 40 // bytes
 	vmdkDeflateSlack    = 4096
 	vmdkGDAtEnd         = ^uint64(0)
-	vhdFooterSize       = 512
 
 	vmdkSector        = 512
 	vmdkMagic         = 0x564D444B // "KDMV"
@@ -39,9 +38,10 @@ const (
 	vmdkFlagCompress  = 1 << 16
 	vmdkFlagMarkers   = 1 << 17
 	vmdkDeflate       = 1
+	vmdkOffCompress   = 77
 	// vmdkSniffSize is how many bytes of the header isStreamVMDK reads: up to
-	// compressAlgorithm.
-	vmdkSniffSize = 79
+	// the compress field.
+	vmdkSniffSize = vmdkOffCompress + 2
 
 	vmdkMarkerEOS    = 0
 	vmdkMarkerGT     = 1
@@ -103,16 +103,8 @@ func parseVMDKHeader(b []byte) vmdkHeader {
 		gdOffset:     toInt64(le.Uint64(b[56:])),
 		gdAtEnd:      le.Uint64(b[56:]) == vmdkGDAtEnd,
 		overHead:     toInt64(le.Uint64(b[64:])),
-		compress:     le.Uint16(b[77:]),
+		compress:     le.Uint16(b[vmdkOffCompress:]),
 	}
-}
-
-// toInt64 is v, or -1 when v is over math.MaxInt64.
-func toInt64(v uint64) int64 {
-	if v > math.MaxInt64 {
-		return -1
-	}
-	return int64(v)
 }
 
 func vmdkAnomaly(format string, args ...any) error {
@@ -123,7 +115,7 @@ func vmdkAnomaly(format string, args ...any) error {
 // (size bytes) as a sparse fixed VHD at dst, created with 0o600, writing at most
 // maxWritten bytes of grains: every inflated byte counts, zero grains included,
 // so a file of zero grains costs no more CPU than the budget allows. Errors:
-// errVMDKOverBudget; an error wrapping plugins.ErrArchiveAnomaly for a file that breaks a rule of t89 §5.2; a plain
+// errVMDKOverBudget; an error wrapping plugins.ErrArchiveAnomaly for a file that breaks a rule of the format; a plain
 // error for a failure of the host; ctx.Err() when ctx ends. dst is removed on
 // any error.
 func streamVMDKToVHD(ctx context.Context, src io.ReaderAt, size int64, dst string, maxWritten int64) (err error) {
@@ -264,8 +256,13 @@ func (s *streamVMDK) checkHeader(h vmdkHeader) error {
 	if h.gdOffset < 1 || !s.inFile(h.gdOffset, s.numGDEs*4) {
 		return vmdkAnomaly("grain directory at sector %d out of the file", h.gdOffset)
 	}
-	if h.flags&vmdkFlagRedundant != 0 && (h.rgdOffset < 1 || !s.inFile(h.rgdOffset, s.numGDEs*4)) {
-		return vmdkAnomaly("redundant grain directory at sector %d out of the file", h.rgdOffset)
+	if h.flags&vmdkFlagRedundant != 0 {
+		if h.rgdOffset < 1 || !s.inFile(h.rgdOffset, s.numGDEs*4) {
+			return vmdkAnomaly("redundant grain directory at sector %d out of the file", h.rgdOffset)
+		}
+		if max(h.rgdOffset, h.gdOffset)-min(h.rgdOffset, h.gdOffset) < (s.numGDEs*4+vmdkSector-1)/vmdkSector {
+			return vmdkAnomaly("redundant grain directory at sector %d overlaps the grain directory", h.rgdOffset)
+		}
 	}
 	return nil
 }
@@ -326,7 +323,7 @@ func (g *gdReader) next() (uint32, error) {
 	return v, nil
 }
 
-// tables is pass A of t89 §5.2: the grain tables the directory points to, in
+// tables is the first pass: the grain tables the directory points to, in
 // strictly increasing, non-overlapping order (so they are read once at most:
 // at most the size of the file), their redundant copies identical, and the
 // count of the grains they allocate.
@@ -443,7 +440,7 @@ func (s *streamVMDK) metadataSectors(typ uint32) int64 {
 	return -1
 }
 
-// stream is pass B of t89 §5.2: the markers from the overhead on, each grain
+// stream is the second pass: the markers from the overhead on, each grain
 // the one its grain table points to, written to out at its LBA unless zero.
 func (s *streamVMDK) stream(out *os.File, maxWritten, allocated int64) error {
 	off := s.h.overHead * vmdkSector
@@ -490,6 +487,7 @@ func (s *streamVMDK) stream(out *os.File, maxWritten, allocated int64) error {
 	return nil
 }
 
+// alignSector is off rounded up to a sector boundary.
 func alignSector(off int64) int64 {
 	return (off + vmdkSector - 1) &^ (vmdkSector - 1)
 }
@@ -621,73 +619,6 @@ func (s *streamVMDK) zeros(off, end int64) error {
 	return nil
 }
 
-func allZero(b []byte) bool {
-	for len(b) >= 8 {
-		if byteorder.NativeEndian.Uint64(b) != 0 {
-			return false
-		}
-		b = b[8:]
-	}
-	for _, v := range b {
-		if v != 0 {
-			return false
-		}
-	}
-	return true
-}
-
-// vhdFixedFooter is the footer of a fixed VHD of diskSize bytes (a multiple of
-// 512): "conectix", disk type 2, CHS geometry of the VHD specification, checksum.
-func vhdFixedFooter(diskSize uint64) [vhdFooterSize]byte {
-	var f [vhdFooterSize]byte
-	be := byteorder.BigEndian
-	copy(f[0:], "conectix")
-	be.PutUint32(f[8:], 2)           // features: reserved bit, always set
-	be.PutUint32(f[12:], 0x00010000) // file format version
-	be.PutUint64(f[16:], ^uint64(0)) // data offset: none for a fixed disk
-	copy(f[28:], "hcon")
-	be.PutUint32(f[32:], 0x00010000)
-	copy(f[36:], "Wi2k")
-	be.PutUint64(f[40:], diskSize)
-	be.PutUint64(f[48:], diskSize)
-	cylinders, heads, sectors := vhdGeometry(diskSize / vmdkSector)
-	be.PutUint16(f[56:], cylinders)
-	f[58], f[59] = heads, sectors
-	be.PutUint32(f[60:], 2) // disk type: fixed
-	var sum uint32
-	for _, v := range f {
-		sum += uint32(v)
-	}
-	be.PutUint32(f[64:], ^sum)
-	return f
-}
-
-// vhdGeometry is the CHS geometry of a disk of totalSectors, as computed by
-// the appendix of the VHD specification.
-func vhdGeometry(totalSectors uint64) (cylinders uint16, heads, sectorsPerTrack uint8) {
-	const maxCHS = 65535 * 16 * 255
-	totalSectors = min(totalSectors, maxCHS)
-	var spt, h, cth uint64
-	if totalSectors >= 65535*16*63 {
-		spt, h = 255, 16
-		cth = totalSectors / spt
-	} else {
-		spt = 17
-		cth = totalSectors / spt
-		h = max((cth+1023)/1024, 4)
-		if cth >= h*1024 || h > 16 {
-			spt, h = 31, 16
-			cth = totalSectors / spt
-		}
-		if cth >= h*1024 {
-			spt, h = 63, 16
-			cth = totalSectors / spt
-		}
-	}
-	// The branches above keep cth/h within 65535, h within 16 and spt within 255.
-	return uint16(min(cth/h, math.MaxUint16)), uint8(min(h, math.MaxUint8)), uint8(min(spt, math.MaxUint8))
-}
-
 // extractStreamVMDK converts the stream-optimized VMDK f of size bytes into
 // disk.vhd, in a private folder of the work directory removed on return, and
 // checks or extracts that disk with 7z as ExtractFile does, reported as
@@ -701,7 +632,8 @@ func (p *SevenZipExtractPlugin) extractStreamVMDK(ctx context.Context, f *os.Fil
 	if limits.MaxFiles < 1 || limits.MaxTotalSize < 1 {
 		return p.vmdkOutcome(archiveLocation, name, errVMDKOverBudget)
 	}
-	ctx, cancel := context.WithTimeout(ctx, archiveTimeoutFor(size, limits.MaxTotalSize))
+	// The conversion and the 7z pass can each write up to the budget.
+	ctx, cancel := context.WithTimeout(ctx, archiveTimeoutFor(size, 2*min(limits.MaxTotalSize, math.MaxInt64/2)))
 	defer cancel()
 	dir, err := os.MkdirTemp(p.sze.workDir, "vmdk-")
 	if err != nil {

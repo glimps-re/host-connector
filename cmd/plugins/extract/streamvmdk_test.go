@@ -171,6 +171,7 @@ func TestStreamVMDKToVHD_breakingARuleIsAnAnomalyAndLeavesNothing(t *testing.T) 
 			le.PutUint32(b[soRGTSector*vmdkSector:], 129)
 			return b
 		},
+		"rGD at the GD":        func(b []byte) []byte { copy(b[48:56], b[56:64]); return b },
 		"redundant GT differs": func(b []byte) []byte { le.PutUint32(b[soRGTSector*vmdkSector+8:], 5); return b },
 		"grain hidden from the GD": func(b []byte) []byte {
 			le.PutUint32(b[soGTSector*vmdkSector+4:], 0)
@@ -410,5 +411,22 @@ func TestStreamVMDKToVHD_aBadFooterIsAnAnomaly(t *testing.T) {
 	}
 	if _, err := convert(t, t.Context(), vmwareLayout(t), 1<<30); err != nil {
 		t.Errorf("unchanged: error = %v", err)
+	}
+}
+
+func TestStreamVMDK_overlappingGrainDirectoriesAreAnAnomaly(t *testing.T) {
+	const grain = 128
+	const gdes = 130 // a grain directory of more than one sector
+	capacity := int64(gdes * grain * vmdkGTEsPerGT)
+	l := twImage{capacity: capacity, grain: grain}.build()
+	if l.numGDEs*4 <= vmdkSector {
+		t.Fatalf("grain directory of %d bytes: want more than a sector", l.numGDEs*4)
+	}
+	if _, err := convert(t, t.Context(), l.data, 1<<30); err != nil {
+		t.Fatalf("intact image: %v", err)
+	}
+	l.put64(48, toU64(l.gd+1))
+	if _, err := convert(t, t.Context(), l.data, 1<<30); !errors.Is(err, plugins.ErrArchiveAnomaly) {
+		t.Errorf("rGD one sector after the GD: error %v, want an anomaly", err)
 	}
 }

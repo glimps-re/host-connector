@@ -52,6 +52,40 @@ const (
 	errSubmitPrefix = "error submitting file to detect"
 )
 
+// maxLoggedExtractedBytes caps the size of the member list of the "archive
+// extraction successful" log: member paths are as long as the extractor lets
+// them be, so an entry count alone does not bound the line.
+const maxLoggedExtractedBytes = 64 * 1024
+
+// logExtractionSuccess logs the extracted members as "[a b c]" (the format the
+// e2e suite parses), capped by entries and bytes, with the total in "extracted
+// files count" when cut; nothing is formatted unless Debug is on.
+func logExtractionSuccess(l *slog.Logger, files []string) {
+	ctx := context.Background()
+	if !l.Enabled(ctx, slog.LevelDebug) {
+		return
+	}
+	var list strings.Builder
+	list.WriteByte('[')
+	listed := 0
+	for _, f := range files {
+		if listed >= datamodel.MaxListedSubfiles || list.Len()+1+len(f)+1 > maxLoggedExtractedBytes {
+			break
+		}
+		if listed > 0 {
+			list.WriteByte(' ')
+		}
+		list.WriteString(f)
+		listed++
+	}
+	list.WriteByte(']')
+	attrs := []slog.Attr{slog.String("extracted files", list.String())}
+	if listed < len(files) {
+		attrs = append(attrs, slog.Int("extracted files count", len(files)))
+	}
+	l.LogAttrs(ctx, slog.LevelDebug, "archive extraction successful", attrs...)
+}
+
 // actionTimeoutForSize computes a timeout proportional to file size,
 // accounting for I/O-heavy actions like quarantine (read + encrypt + write).
 func actionTimeoutForSize(fileSize int64) time.Duration {
@@ -1524,7 +1558,7 @@ func (c *Connector) recursiveExtract(archive fileToAnalyze, depth int, totalExtr
 	*totalExtractedSize += int64(extractedSize)
 	*totalExtractedFiles += len(extractedFiles) // add all extracted files in total, including sub-archives
 
-	archiveLogger.Debug("archive extraction successful", slog.Int("extracted files", len(extractedFiles)))
+	logExtractionSuccess(archiveLogger, extractedFiles)
 	eStatus := archiveStatus{
 		archiveLocation: archive.location,
 		identity:        archive.identity,

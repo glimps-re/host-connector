@@ -1,6 +1,7 @@
 package scanner
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -191,6 +192,12 @@ func (a *LogAction) Handle(ctx context.Context, src Source, result datamodel.Res
 		return
 	}
 	report.Action = datamodel.Logged
+	// The console refuses a mitigation event without an element id: with the log
+	// action alone, the detection would not be counted.
+	if report.MitigationID == "" {
+		// The hash the pipeline computed, not the one of the result, which a plugin can replace.
+		report.MitigationID = cmp.Or(src.SHA256, result.SHA256)
+	}
 	if len(result.Malwares) == 0 {
 		result.Malwares = []string{}
 	}

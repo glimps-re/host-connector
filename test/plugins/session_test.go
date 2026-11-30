@@ -3,9 +3,11 @@
 package plugins
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -169,6 +171,204 @@ func TestE2E_aSessionIsClosedAtMaxSpoolSize(t *testing.T) {
 			})
 			if n := in.ReportCount(); n < 2 {
 				t.Errorf("%d session report(s), want at least 2", n)
+			}
+			seen := map[string]int{}
+			for _, e := range entriesOf(t, in, "tom") {
+				seen[e.Filename]++
+			}
+			for name, n := range seen {
+				if n != 1 {
+					t.Errorf("%s appears %d times in the reports, want once", name, n)
+				}
+			}
+		})
+	}
+}
+
+// sessionReports returns the entries of each JSON session report of user,
+// oldest report first.
+func sessionReports(t *testing.T, in *harness.Instance, user string) [][]datamodel.Report {
+	t.Helper()
+	files := harness.GlobOne(t, filepath.Join(in.Export, user, datamodel.SessionReportPrefix+"*.json"))
+	written := map[string]time.Time{}
+	for _, f := range files {
+		info, err := os.Stat(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		written[f] = info.ModTime()
+	}
+	slices.SortFunc(files, func(a, b string) int { return written[a].Compare(written[b]) })
+	reports := make([][]datamodel.Report, 0, len(files))
+	for _, f := range files {
+		content, err := os.ReadFile(filepath.Clean(f))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var entries []datamodel.Report
+		if err := json.Unmarshal(content, &entries); err != nil {
+			t.Fatalf("%s: %v", f, err)
+		}
+		reports = append(reports, entries)
+	}
+	return reports
+}
+
+// namesIn returns the sorted base names of the files a session report lists.
+func namesIn(entries []datamodel.Report) []string {
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		names = append(names, filepath.Base(e.Filename))
+	}
+	slices.Sort(names)
+	return names
+}
+
+// A session closed at once (max_duration, a spool it cannot write) writes its
+// report with what it holds. The files still in flight or waiting for a worker
+// at that moment are not in it: each appears once, in a later report.
+func TestE2E_aForcedCloseWritesItsReportAndLosesNoFile(t *testing.T) {
+	tests := []struct {
+		name    string
+		workers int
+		session map[string]any
+		// breakSpool makes the spool folder read-only once the first session is
+		// reported, so that the next session cannot write its spool.
+		breakSpool bool
+		// forcedReport is the index of the report of the forced close, forced the
+		// files it lists and later the files that must come in a report after it.
+		forcedReport int
+		forced       []string
+		later        []string
+		closeLog     string
+	}{
+		{
+			name:         "max_duration with a file in flight and one waiting for the worker",
+			workers:      1,
+			session:      map[string]any{"delay": "1h", "max_duration": "5s"},
+			forcedReport: 0,
+			forced:       []string{"first.txt"},
+			later:        []string{"last.txt", "slow.txt"},
+			closeLog:     "session closed at once",
+		},
+		{
+			name:         "a spool that cannot be written with a file in flight",
+			workers:      2,
+			session:      map[string]any{"delay": "1s"},
+			breakSpool:   true,
+			forcedReport: 1,
+			forced:       []string{"last.txt"},
+			later:        []string{"slow.txt"},
+			closeLog:     "cannot be written to the spool",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.breakSpool && os.Geteuid() == 0 {
+				t.Skip("a read-only folder does not stop root")
+			}
+			gm := gmalware.New(t)
+			slow := []byte("tom slow")
+			gm.DelayResultOf(slow, 20*time.Second)
+			in := harness.Start(t, gm, harness.Options{
+				Config:  map[string]any{"workers": tt.workers},
+				Plugins: map[string]map[string]any{"session": tt.session},
+			})
+			in.Drop(t, "first.txt", []byte("tom first"))
+			in.WaitFor(t, "the first file to be delivered", func() bool { return in.InOutput("first.txt") })
+			if tt.breakSpool {
+				in.WaitFor(t, "the report of the first session", func() bool { return in.ReportCount() == 1 })
+				dirs := harness.GlobOne(t, filepath.Join(in.Work, "gmhost-*", datamodel.SessionSpoolDir))
+				if len(dirs) != 1 {
+					t.Fatalf("spool folders = %v, want one", dirs)
+				}
+				if err := os.Chmod(dirs[0], 0o500); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Chmod(dirs[0], 0o700) })
+			}
+			in.Drop(t, "slow.txt", slow)
+			in.WaitFor(t, "the slow analysis to start", func() bool { return len(gm.SubmittedNames(slow)) > 0 })
+			in.Drop(t, "last.txt", []byte("tom last"))
+
+			in.WaitFor(t, "the report of the forced close", func() bool { return in.ReportCount() > tt.forcedReport })
+			if _, done := gm.Given(gmalware.SHA256Hex(slow)); done {
+				t.Fatal("the slow analysis ended before the forced close: the file was not in flight")
+			}
+			if !in.LogHas(tt.closeLog) {
+				t.Errorf("no log %q for the forced close", tt.closeLog)
+			}
+			if got := namesIn(sessionReports(t, in, "tom")[tt.forcedReport]); !slices.Equal(got, tt.forced) {
+				t.Errorf("the report of the forced close lists %v, want %v", got, tt.forced)
+			}
+
+			in.WaitFor(t, "every file in a report", func() bool { return len(entriesOf(t, in, "tom")) >= 3 })
+			seen := map[string]int{}
+			for i, entries := range sessionReports(t, in, "tom") {
+				for _, e := range entries {
+					name := filepath.Base(e.Filename)
+					seen[name]++
+					if e.Error != "" {
+						t.Errorf("%s is in error in report %d: %s", name, i, e.Error)
+					}
+					if slices.Contains(tt.later, name) && i <= tt.forcedReport {
+						t.Errorf("%s is in report %d, want it in a report after the forced close (report %d)", name, i, tt.forcedReport)
+					}
+				}
+			}
+			for _, name := range []string{"first.txt", "slow.txt", "last.txt"} {
+				if seen[name] != 1 {
+					t.Errorf("%s appears %d times in the reports %v, want once", name, seen[name], seen)
+				}
+			}
+		})
+	}
+}
+
+// A file whose analysis failed and that waits for its retry does not hold its
+// session: the session closes with the file listed in error, a retry that fails
+// again opens no session, and the retry that succeeds writes another report.
+func TestE2E_aFileWaitingForARetryDoesNotHoldItsSession(t *testing.T) {
+	tests := []struct {
+		name   string
+		period string
+		status int
+	}{
+		// A 5 s period puts the first retry about 10 s after the failure, after
+		// the session is closed and reported (delay 1 s plus a 5 s tick).
+		{name: "gmalware down then back", period: "5s", status: 503},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gm := gmalware.New(t)
+			gm.FailWith(tt.status)
+			in := harness.Start(t, gm, harness.Options{
+				Config:  map[string]any{"monitoring": map[string]any{"period": tt.period}},
+				Plugins: map[string]map[string]any{"session": {"delay": "1s"}},
+			})
+			in.Drop(t, "flaky.bin", []byte("analyzed once the service is back"))
+
+			in.WaitFor(t, "the report of the session", func() bool { return in.ReportCount() == 1 })
+			if n := len(gm.Searches()); n != 1 {
+				t.Errorf("%d attempts before the report, want 1: the session waited for the retry", n)
+			}
+			first := sessionReports(t, in, "tom")[0]
+			if len(first) != 1 || !strings.Contains(first[0].Error, "injected failure") {
+				t.Fatalf("the first report = %+v, want flaky.bin in error", first)
+			}
+
+			in.WaitFor(t, "a retry that fails again", func() bool { return len(gm.Searches()) >= 2 })
+			time.Sleep(2 * time.Second)
+			if n := in.ReportCount(); n != 1 {
+				t.Fatalf("%d reports after a failed retry, want 1: the retry opened a session", n)
+			}
+
+			gm.FailWith(0)
+			in.WaitFor(t, "the report of the retry that succeeds", func() bool { return in.ReportCount() == 2 })
+			in.WaitFor(t, "the file to be delivered", func() bool { return in.InOutput("flaky.bin") })
+			second := sessionReports(t, in, "tom")[1]
+			if len(second) != 1 || second[0].Error != "" || filepath.Base(second[0].Filename) != "flaky.bin" {
+				t.Errorf("the second report = %+v, want flaky.bin without error", second)
 			}
 		})
 	}

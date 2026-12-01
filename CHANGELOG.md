@@ -18,6 +18,7 @@
 
 ### Added
 
+- monitoring: new `host-monitor-stalled` error event, raised once when files wait for analysis and none was handed to it for `max(3 × modification_delay, 1 minute)` while files are refused or waiting files evicted: it tells whether the analysis does not take files or the table evicts files before their `modification_delay`. It is resolved when files are handed to the analysis again, when no file waits any more, or when the monitor stops (shutdown or reconfiguration).
 - monitoring: the removal or the renaming of a watched folder while the connector runs is logged at level `ERROR` (`watcher error`, `watched folder removed: <path>`), where nothing was written. Logged once per folder; on Windows only a removal is reported, not a rename. The connector does not change state and a recreated folder is not watched again before a restart or a reconfiguration
 - filters: a file or archive member waived by `skipped_paths` is now reported `skipped-path` ("Liste blanche par chemin") and one waived by `filetype_filter.skipped_types` `skipped-type` ("Liste blanche par type"), instead of `policy-skipped`; the filtered volume is unchanged
 - datamodel: new not-analyzed reasons `skipped-path`, `skipped-type` and `symlink` (`NotAnalyzedSkippedPath`, `NotAnalyzedSkippedType`, `NotAnalyzedSymlink`), in the JSON reports, the PDF and the console line; `policy-skipped` stays for the other plugins. plugins: new `Extraction.Links` / `LinksCount`, the symbolic links of an archive, listed as not analyzed

@@ -376,6 +376,9 @@ type fileTable struct {
 	rescan    [2]rescanList
 	seenSide  uint8
 	pressure  pressureReport
+	// starvedSince is the first refusal or waiting eviction since the last
+	// submission; zero when a file was submitted since.
+	starvedSince time.Time
 	// The cursors are touched by TrackWalked and EndRescan only, never by
 	// Track. cursorMu is taken after mu, never before: the pass of EndRescan
 	// takes it alone, so that Track never waits for it.
@@ -661,11 +664,11 @@ func (t *fileTable) track(path string, stamp scanner.FileIdentity, seen, deadlin
 		if need > t.maxBytes {
 			// Never admitted, whatever the rotation: it must not hold the
 			// resume point of its owner.
-			t.refuse(ownerName)
+			t.refuse(ownerName, seen)
 			return false
 		}
-		if behind || !t.makeRoom(owner, walk) {
-			t.refuse(ownerName)
+		if behind || !t.makeRoom(owner, walk, seen) {
+			t.refuse(ownerName, seen)
 			if walk && !behind {
 				t.missTurn(ownerName, path)
 			}
@@ -843,7 +846,7 @@ func (t *fileTable) Finish(path string, a finishArgs) (gaveUp, reopened bool) {
 // makeRoom applies one step of the decision table; it returns false for a
 // refusal. With walk (TrackWalked), a waiting entry it evicts is recorded as a
 // lost turn of its owner; Track passes false and never touches the cursors.
-func (t *fileTable) makeRoom(incoming *ownerState, walk bool) bool {
+func (t *fileTable) makeRoom(incoming *ownerState, walk bool, now time.Time) bool {
 	if len(t.ownerH) == 0 {
 		return false
 	}
@@ -863,8 +866,11 @@ func (t *fileTable) makeRoom(incoming *ownerState, walk bool) bool {
 	switch decide(pos, eKind, g.kind()) {
 	case actEvictLargestW:
 		victim := g.waiting.tail
-		if walk && victim != nil {
-			t.missTurn(g.name, victim.path)
+		if victim != nil {
+			t.starve(now)
+			if walk {
+				t.missTurn(g.name, victim.path)
+			}
 		}
 		return t.evict(victim, g)
 	case actEvictLargestR:
@@ -913,7 +919,15 @@ func (t *fileTable) sampleFullOfDone() {
 	}
 }
 
-func (t *fileTable) refuse(ownerName string) {
+// starve starts the clock of starvedSince.
+func (t *fileTable) starve(now time.Time) {
+	if len(t.deadH) > 0 && t.starvedSince.IsZero() {
+		t.starvedSince = now
+	}
+}
+
+func (t *fileTable) refuse(ownerName string, now time.Time) {
+	t.starve(now)
 	t.pressure.Refused++
 	t.sampleFullOfDone()
 	p := t.pressureOf(ownerName)
@@ -962,6 +976,9 @@ func (t *fileTable) remove(f *trackedFile) {
 	}
 	t.rescan[f.rSide].remove(f)
 	delete(t.files, f.path)
+	if len(t.deadH) == 0 {
+		t.starvedSince = time.Time{}
+	}
 	o := f.owner
 	o.bytes -= f.cost()
 	t.used -= f.cost()
@@ -1012,7 +1029,31 @@ func (t *fileTable) PopDue(now time.Time) (path string, stamp scanner.FileIdenti
 	f.owner.waiting.remove(f)
 	f.phase = phaseSubmitted
 	f.owner.submitted++
+	t.starvedSince = time.Time{}
 	return f.path, f.stamp, true
+}
+
+// stallInfo is what the monitor needs to tell a stalled table.
+type stallInfo struct {
+	// Waiting is the number of entries waiting for their deadline.
+	Waiting int
+	// StarvedSince is zero when a file was submitted since the last refusal or
+	// waiting eviction.
+	StarvedSince time.Time
+	// NextDeadline is the earliest deadline; zero when Waiting is zero.
+	NextDeadline time.Time
+}
+
+// Stall returns the stall state of the table in O(1); one lock makes its fields
+// agree.
+func (t *fileTable) Stall() stallInfo {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	info := stallInfo{Waiting: len(t.deadH), StarvedSince: t.starvedSince}
+	if len(t.deadH) > 0 {
+		info.NextDeadline = t.deadH[0].deadline
+	}
+	return info
 }
 
 // Done records the outcome of a submitted file: retryAt zero is a final

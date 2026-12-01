@@ -87,6 +87,19 @@ const (
 	// Console event types of the monitoring table.
 	HostMonitorPressure  events.ErrorEventType = "host-monitor-pressure"
 	HostMonitorTableFull events.ErrorEventType = "host-monitor-table-full"
+
+	// HostMonitorStalled is raised when files wait for analysis and none was
+	// handed to it for several modification delays although files are refused
+	// or evicted; its resolution is raised when files are handed again, when no file waits
+	// any more, or when the monitor stops.
+	HostMonitorStalled events.ErrorEventType = "host-monitor-stalled"
+
+	// stallFactor and minStallWindow give the time without submission after
+	// which the table is told to be stalled: stallFactor modification delays,
+	// at least minStallWindow. The check runs once per minReportInterval, so the
+	// alert comes up to one minute after the window.
+	stallFactor    = 3
+	minStallWindow = time.Minute
 )
 
 type Monitor struct {
@@ -112,6 +125,12 @@ type Monitor struct {
 	pressured   bool
 	tableFull   bool
 	lastReport  time.Time
+	stalled     bool // written by watchStall only
+	stallTick   time.Duration
+	stallMin    time.Duration
+	stallCtx    context.Context // cancelled by Close: a push must not hold it
+	stallCancel context.CancelFunc
+	stallClose  sync.Once
 	started     atomic.Bool
 	move        bool
 }
@@ -151,8 +170,14 @@ func NewMonitor(onNewFile OnNewFileFunc, cfg Config) (*Monitor, error) {
 	// Only a monitor that is made says that its delay is short: one that fails to
 	// start does not.
 	warnShortModDelay(time.Duration(cfg.ModDelay))
+	ctx := context.WithoutCancel(base)
+	stallCtx, stallCancel := context.WithCancel(ctx)
 	return &Monitor{
-		ctx:         context.WithoutCancel(base),
+		ctx:         ctx,
+		stallCtx:    stallCtx,
+		stallCancel: stallCancel,
+		stallTick:   minReportInterval,
+		stallMin:    minStallWindow,
 		watcher:     watcher,
 		cb:          onNewFile,
 		skip:        cfg.Skip,
@@ -212,8 +237,10 @@ func (m *Monitor) Close() (err error) {
 			}
 		}
 		close(m.done)
+		m.stallCancel()
 	})
 	m.wg.Wait()
+	m.stallClose.Do(m.resolveStallOnClose)
 	m.started.Store(false)
 	return err
 }
@@ -234,6 +261,9 @@ func (m *Monitor) Start() {
 	})
 	m.wg.Go(func() {
 		m.walkQueue()
+	})
+	m.wg.Go(func() {
+		m.watchStall()
 	})
 	m.started.Store(true)
 	if m.preScan {
@@ -529,6 +559,69 @@ func (m *Monitor) scanFiles() {
 	}
 }
 
+func (m *Monitor) stallWindow() time.Duration {
+	return max(stallFactor*time.Duration(m.modDelay), m.stallMin)
+}
+
+// watchStall runs the stall check from its own goroutine: scanFiles is
+// blocked while the callback is, which is the very case to tell.
+func (m *Monitor) watchStall() {
+	ticker := time.NewTicker(m.stallTick)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-m.done:
+			return
+		case now := <-ticker.C:
+			m.checkStall(now)
+		}
+	}
+}
+
+// checkStall tells the operator when files wait for analysis while none was
+// handed to it for stallWindow although files are refused or evicted, and when
+// that ends. It pushes on transitions only and is called by watchStall alone.
+func (m *Monitor) checkStall(now time.Time) {
+	info := m.table.Stall()
+	stalled := info.Waiting > 0 && !info.StarvedSince.IsZero() && now.Sub(info.StarvedSince) >= m.stallWindow()
+	if stalled == m.stalled {
+		return
+	}
+	m.stalled = stalled
+	note := pressureNote{resolution: true, key: HostMonitorStalled, msg: "files are handed to analysis again"}
+	switch {
+	case stalled:
+		note = pressureNote{key: HostMonitorStalled, msg: stallMessage(info, now)}
+	case info.Waiting == 0:
+		note.msg = "no file waits for analysis any more"
+	}
+	m.push(m.stallCtx, []pressureNote{note})
+}
+
+// resolveStallOnClose resolves an alert still raised when the monitor stops:
+// nothing watches it any more.
+func (m *Monitor) resolveStallOnClose() {
+	if !m.stalled {
+		return
+	}
+	m.stalled = false
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(m.ctx), notifyTimeout)
+	defer cancel()
+	msg := "the monitor stopped: files are no longer watched for a stall"
+	logger.Info(msg)
+	if err := eventHandler.NotifyResolution(ctx, msg, HostMonitorStalled); err != nil {
+		logger.Warn("could not push console event", slog.String("type", string(HostMonitorStalled)), slog.String("error", err.Error()))
+	}
+}
+
+func stallMessage(info stallInfo, now time.Time) string {
+	since := now.Sub(info.StarvedSince).Round(time.Second)
+	if !info.NextDeadline.After(now) {
+		return fmt.Sprintf("%d file(s) wait for analysis and none was handed to it for %s although files are refused or evicted: the analysis does not take files (check the workers and the detect service)", info.Waiting, since)
+	}
+	return fmt.Sprintf("%d file(s) wait for analysis and none was handed to it for %s: files are evicted from the monitoring table before their modification_delay; increase monitoring.max_tracked_memory", info.Waiting, since)
+}
+
 // processDue hands to the callback the files whose deadline has passed and
 // whose metadata did not change meanwhile; a changed one waits again. No lock
 // is held while stat or the callback run.
@@ -633,7 +726,7 @@ func (m *Monitor) push(parent context.Context, notes []pressureNote) {
 		case n.resolution:
 			logger.Info(n.msg)
 			err = eventHandler.NotifyResolution(ctx, n.msg, n.key)
-		case n.key == HostMonitorTableFull:
+		case n.key == HostMonitorTableFull || n.key == HostMonitorStalled:
 			logger.Error(n.msg)
 			consoleLogger.Error(n.msg)
 			err = eventHandler.NotifyError(ctx, n.key, errors.New(n.msg))

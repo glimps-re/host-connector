@@ -131,15 +131,19 @@ func (c *Connector) unanalyzedResult(input fileToAnalyze, reason datamodel.NotAn
 		SHA256:   input.sha256,
 		FileSize: input.size,
 	}
+	logArgs := []any{slog.String("file", input.location), slog.String(logReasonKey, string(reason))}
+	if failure != nil {
+		logArgs = append(logArgs, slog.String("detail", failure.Error()))
+	}
 	switch policy {
 	case PolicyPass:
 		res.NotAnalyzedReason = reason
 		res.FilteredVolume = input.size
-		logger.Warn("file passed without analysis", slog.String("file", input.location), slog.String(logReasonKey, string(reason)))
+		logger.Warn("file passed without analysis", logArgs...)
 	case PolicyMitigate:
 		markMitigated(&res, mitigationReason(reason))
 		res.FilteredVolume = input.size
-		logger.Warn("file mitigated without analysis", slog.String("file", input.location), slog.String(logReasonKey, string(reason)))
+		logger.Warn("file mitigated without analysis", logArgs...)
 	default:
 		res.Error = failure
 	}

@@ -160,6 +160,36 @@ func TestE2E_extractErrorAsFile(t *testing.T) {
 	}
 }
 
+// A file typed as an archive that the extractor cannot open and that is over
+// max_file_size is damaged, never too big: under extract_error as_file it may
+// hide an encryption, and encrypted pass delivers it marked encrypted. Mirrors
+// TestUnopenedArchive_aboveTheLimitIsAnExtractErrorWhateverThePolicy.
+func TestE2E_anUnopenedArchiveOverTheLimitFollowsTheEncryptedPolicy(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		path    string
+		content []byte
+	}{
+		{name: "a 4 KB rar header over a 1 KB max_file_size", path: "a.rar", content: append([]byte("Rar!\x1a\x07\x01\x00"), bytes.Repeat([]byte{0x9c, 0x17}, 2000)...)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			in := harness.Run(t, harness.Scenario{
+				Plugins: map[string]map[string]any{"extract": nil},
+				Config:  map[string]any{"max_file_size": "1KB", "unanalyzable_policy": map[string]any{"extract_error": "as_file", "encrypted": "pass"}},
+				Files:   []harness.File{{Path: tt.path, Content: tt.content}},
+				Want: map[string]harness.Outcome{
+					tt.path: {In: harness.Output, NotAnalyzed: datamodel.NotAnalyzedEncrypted},
+				},
+			})
+			if !in.LogHas("typed as an archive but the extractor cannot open it") {
+				t.Error("no log of an archive the extractor cannot open: the file did not take the path of an unopened archive")
+			}
+		})
+	}
+}
+
 // A detection always wins. An archive with a member that carries a
 // detection and an analysis error, beside a member in analysis error, is
 // malware: quarantined, never delivered, never left as a plain error; the report

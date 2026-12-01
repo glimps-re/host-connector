@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -65,11 +66,20 @@ type Config struct {
 	// Context carries the values used to push console events; the monitor
 	// outlives its cancellation (nil means context.Background).
 	Context context.Context
+
+	// moveProcessed tells that processed files leave INPUT (actions.move): it
+	// only chooses the advice of the table-full event. Unexported on purpose:
+	// set by apply.
+	moveProcessed bool
 }
 
 const (
 	defaultMaxTracked   = 256 << 20
 	defaultQuotaPercent = 25
+	mib                 = 1 << 20
+
+	// adviceMargin is the room the advised table size keeps over the estimate.
+	adviceMargin = 1.25
 
 	// minReportInterval spaces the pressure reports raised outside a rescan.
 	minReportInterval = time.Minute
@@ -103,6 +113,7 @@ type Monitor struct {
 	tableFull   bool
 	lastReport  time.Time
 	started     atomic.Bool
+	move        bool
 }
 
 func NewMonitor(onNewFile OnNewFileFunc, cfg Config) (*Monitor, error) {
@@ -145,6 +156,7 @@ func NewMonitor(onNewFile OnNewFileFunc, cfg Config) (*Monitor, error) {
 		watcher:     watcher,
 		cb:          onNewFile,
 		skip:        cfg.Skip,
+		move:        cfg.moveProcessed,
 		stat:        statFor(cfg.FollowSymlinks),
 		preScan:     cfg.PreScan,
 		period:      cfg.Period,
@@ -253,13 +265,15 @@ func (m *Monitor) rescan() {
 	m.table.BeginRescan()
 	var unreadable []string
 	overflow := false
+	filesSeen := 0
 	m.paths.Range(func(key, _ any) bool {
 		root, ok := key.(string)
 		if !ok {
 			m.paths.Delete(key)
 			return true
 		}
-		dirs, over := m.walkRoot(root, maxUnreadableDirs-len(unreadable), true)
+		dirs, over, files := m.walkRoot(root, maxUnreadableDirs-len(unreadable), true)
+		filesSeen += files
 		unreadable = append(unreadable, dirs...)
 		overflow = overflow || over
 		return true
@@ -268,7 +282,7 @@ func (m *Monitor) rescan() {
 	if overflow {
 		logger.Warn("too many folders could not be read at rescan: every tracked file is protected for this rescan", slog.Int("folders", maxUnreadableDirs))
 	}
-	m.reportPressure()
+	m.reportPressure(filesSeen)
 }
 
 // maxRescanWarns caps the per-root Warn logs of one rescan: a network
@@ -287,7 +301,10 @@ const maxRescanWarns = 10
 // TrackWalked, which rotates each owner through its files. The folder walks of
 // events pass false (Track). A walk stopped by m.done or a root that cannot be
 // read adds the root to unreadable: EndRescan then leaves the cursors below it.
-func (m *Monitor) walkRoot(root string, room int, walked bool) (unreadable []string, overflow bool) {
+// files counts the non-directory entries handed to discover, which sizes the
+// table advice of the table-full event. It is indicative: low when the walk
+// stops early or folders cannot be read, high when roots are nested.
+func (m *Monitor) walkRoot(root string, room int, walked bool) (unreadable []string, overflow bool, files int) {
 	add := func(dir string) {
 		if len(unreadable) >= room {
 			overflow = true
@@ -338,6 +355,7 @@ func (m *Monitor) walkRoot(root string, room int, walked bool) (unreadable []str
 		if d.IsDir() || quarantine.IsTempFile(path) {
 			return nil
 		}
+		files++
 		m.discover(path, false, walked)
 		return nil
 	})
@@ -348,7 +366,7 @@ func (m *Monitor) walkRoot(root string, room int, walked bool) (unreadable []str
 	if skipped > 0 {
 		logger.Warn("more paths could not be accessed at rescan", slog.String("root", root), slog.Int("more", skipped))
 	}
-	return unreadable, overflow
+	return unreadable, overflow, files
 }
 
 // discover starts tracking path. A rescan only marks the files it already
@@ -419,7 +437,7 @@ func (m *Monitor) reportPressureIfDue(now time.Time) {
 		m.repMu.Unlock()
 		return
 	}
-	notes := m.collectPressure(now)
+	notes := m.collectPressure(now, -1)
 	m.repMu.Unlock()
 	m.push(m.ctx, notes)
 }
@@ -558,10 +576,11 @@ func (m *Monitor) processDue() {
 
 // reportPressure tells the operator what the rescan took from whom, and when
 // it stopped. The first event names the owners that were refused or evicted;
-// the second one is raised when files left in INPUT fill the table.
-func (m *Monitor) reportPressure() {
+// the second one is raised when processed files fill the table. filesSeen is
+// what the walk of the rescan found, zero or negative when no walk ended.
+func (m *Monitor) reportPressure(filesSeen int) {
 	m.repMu.Lock()
-	notes := m.collectPressure(time.Now())
+	notes := m.collectPressure(time.Now(), filesSeen)
 	m.repMu.Unlock()
 	m.push(m.ctx, notes)
 }
@@ -578,7 +597,7 @@ const notifyTimeout = 5 * time.Second
 
 // collectPressure takes the pressure of the table and decides what to tell. It
 // runs under repMu; the events are pushed after the lock is released.
-func (m *Monitor) collectPressure(now time.Time) (notes []pressureNote) {
+func (m *Monitor) collectPressure(now time.Time, filesSeen int) (notes []pressureNote) {
 	rep := m.table.TakePressure()
 	if rep.CursorlessTurns > 0 {
 		logger.Warn("monitoring table: files refused or evicted while no rotation slot was left, or inside a group of paths sharing their first bytes under their folder: they rotate without priority; raise max_tracked_memory or shorten the paths",
@@ -593,13 +612,9 @@ func (m *Monitor) collectPressure(now time.Time) (notes []pressureNote) {
 		m.lastReport = now
 		notes = append(notes, pressureNote{resolution: true, key: HostMonitorPressure, msg: "monitoring table pressure ended"})
 	}
-	full := ""
-	if rep.FullOfDone {
-		full = "the monitoring table is full of files left in INPUT, admission is slowed down: remove those files from INPUT"
-	}
 	switch {
-	case full != "":
-		notes = append(notes, pressureNote{key: HostMonitorTableFull, msg: full})
+	case rep.FullOfDone:
+		notes = append(notes, pressureNote{key: HostMonitorTableFull, msg: tableFullMessage(rep, m.table.maxBytes, m.move, filesSeen)})
 		m.tableFull = true
 		m.lastReport = now
 	case m.tableFull:
@@ -632,6 +647,25 @@ func (m *Monitor) push(parent context.Context, notes []pressureNote) {
 			logger.Warn("could not push console event", slog.String("type", string(n.key)), slog.String("error", err.Error()))
 		}
 	}
+}
+
+// tableFullMessage tells why the table is full of processed files and what to
+// do about it. filesSeen is the number of files of the last rescan walk, zero
+// or negative when unknown; the size advice needs it, and is left out when the
+// table already holds as many files as the walk saw.
+func tableFullMessage(rep pressureReport, maxBytes int64, move bool, filesSeen int) string {
+	switch {
+	case move:
+		return fmt.Sprintf("the monitoring table is full of processed files left in INPUT (%d files): they are analyzed again when the table evicts them; remove them from INPUT", rep.DoneFiles)
+	case filesSeen <= 0 || rep.Files <= 0 || filesSeen <= rep.Files:
+		return "the monitoring table is too small for the files monitored: processed files are evicted and analyzed again; increase monitoring.max_tracked_memory"
+	}
+	need := math.Ceil(float64(filesSeen) * float64(rep.Used) / float64(rep.Files) * adviceMargin / mib)
+	floor := maxBytes/mib + 1
+	if maxBytes%mib != 0 {
+		floor++
+	}
+	return fmt.Sprintf("the monitoring table is too small for the %d files monitored: processed files are evicted and analyzed again at the next rescans; increase monitoring.max_tracked_memory to about %d MiB", filesSeen, max(int64(need), floor))
 }
 
 func describePressure(rep pressureReport) string {

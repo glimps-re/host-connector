@@ -272,9 +272,9 @@ func TestMonitor_pressureResolutionsAreSentOnce(t *testing.T) {
 			if m.table.Track(ctPath("aaa", 200), scanner.FileIdentity{Size: 1}, now, now.Add(delay)) {
 				t.Fatal("the largest owner with only waiting entries left must be refused")
 			}
-			m.reportPressure()
+			m.reportPressure(-1)
 			for range tt.rescans {
-				m.reportPressure()
+				m.reportPressure(-1)
 			}
 			for _, typ := range tt.resolved {
 				if got := len(rec.find("resolution", typ)); got != 1 {
@@ -314,11 +314,11 @@ func TestMonitor_walkRootCapsTheUnreadableFolders(t *testing.T) {
 				})
 			}
 			m := newBareMonitor(t, func(string, scanner.FileIdentity) (bool, error) { return true, nil }, Config{ModDelay: sdk.Duration(time.Hour)})
-			dirs, over := m.walkRoot(root, 50, false)
+			dirs, over, _ := m.walkRoot(root, 50, false)
 			if len(dirs) != 50 || !over {
 				t.Errorf("walkRoot(room 50) = %d folders, overflow %t, want the slice capped at 50 and overflow", len(dirs), over)
 			}
-			dirs, over = m.walkRoot(root, 1024, false)
+			dirs, over, _ = m.walkRoot(root, 1024, false)
 			if len(dirs) != tt.locked || over {
 				t.Errorf("walkRoot(room 1024) = %d folders, overflow %t, want all %d and no overflow", len(dirs), over, tt.locked)
 			}

@@ -493,14 +493,18 @@ func checkConsistency(t *testing.T, tab *fileTable) {
 	if listed != len(tab.files) {
 		t.Fatalf("rescan lists hold %d entries for %d files", listed, len(tab.files))
 	}
-	done := int64(0)
+	done, doneFiles := int64(0), 0
 	for _, f := range tab.files {
 		if f.phase == phaseDone {
 			done += f.cost()
+			doneFiles++
 		}
 	}
 	if done != tab.doneBytes {
 		t.Fatalf("done bytes %d != counted %d", tab.doneBytes, done)
+	}
+	if doneFiles != tab.doneFiles {
+		t.Fatalf("done files %d != counted %d", tab.doneFiles, doneFiles)
 	}
 	for _, o := range tab.owners {
 		sub := 0

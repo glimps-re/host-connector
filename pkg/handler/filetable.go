@@ -346,6 +346,12 @@ type pressureReport struct {
 	// share their first maxCursorPath bytes under the folder of the owner.
 	// Counted in files: a set of owners would grow with hostile input.
 	CursorlessTurns int
+	// Files and Used are the tracked files and counted bytes when the report is
+	// taken. DoneFiles is the peak of tracked done files sampled when FullOfDone
+	// was set, the table's value at that time otherwise.
+	Files     int
+	DoneFiles int
+	Used      int64
 }
 
 // maxPressureOwners bounds the owners a pressure report names.
@@ -366,6 +372,7 @@ type fileTable struct {
 	deadH     deadlineHeap
 	used      int64
 	doneBytes int64
+	doneFiles int
 	rescan    [2]rescanList
 	seenSide  uint8
 	pressure  pressureReport
@@ -723,7 +730,7 @@ func (t *fileTable) Touch(path string, now time.Time) touchResult {
 func (t *fileTable) reopen(f *trackedFile, stamp scanner.FileIdentity, seen, deadline time.Time, resetCounters bool) {
 	switch f.phase {
 	case phaseDone:
-		t.doneBytes -= f.cost()
+		t.doneDrop(f)
 		f.list.remove(f)
 	case phaseSubmitted:
 		f.owner.submitted--
@@ -887,9 +894,22 @@ func (t *fileTable) pressureOf(name string) *ownerPressure {
 	return p
 }
 
+func (t *fileTable) doneAdd(f *trackedFile) {
+	t.doneBytes += f.cost()
+	t.doneFiles++
+}
+
+func (t *fileTable) doneDrop(f *trackedFile) {
+	t.doneBytes -= f.cost()
+	t.doneFiles--
+}
+
+// sampleFullOfDone keeps the peak of done files with the flag: the report is
+// taken after the evictions, which leave few of them.
 func (t *fileTable) sampleFullOfDone() {
 	if t.doneBytes*2 > t.maxBytes {
 		t.pressure.FullOfDone = true
+		t.pressure.DoneFiles = max(t.pressure.DoneFiles, t.doneFiles)
 	}
 }
 
@@ -949,7 +969,7 @@ func (t *fileTable) remove(f *trackedFile) {
 	case phaseSubmitted:
 		o.submitted--
 	case phaseDone:
-		t.doneBytes -= f.cost()
+		t.doneDrop(f)
 	case phaseWaiting:
 	}
 	if o.entries() == 0 {
@@ -1013,7 +1033,7 @@ func (t *fileTable) Done(path string, retryAt time.Time, attempts uint8) {
 func (t *fileTable) complete(f *trackedFile, retryAt time.Time) {
 	f.phase, f.retryAt = phaseDone, retryAt
 	f.owner.submitted--
-	t.doneBytes += f.cost()
+	t.doneAdd(f)
 	if retryAt.IsZero() {
 		f.owner.doneFinal.pushBack(f)
 	} else {
@@ -1147,7 +1167,9 @@ func (t *fileTable) HasPressure() bool {
 	return t.pressure.Refused > 0 || t.pressure.DoneEvicted > 0 || len(t.pressure.Owners) > 0 || t.pressure.Others > 0
 }
 
-// TakePressure returns and resets what the table took from the owners.
+// TakePressure returns and resets what the table took from the owners. Files,
+// DoneFiles and Used describe the table and are not reset: DoneFiles is the
+// peak seen when FullOfDone is set, the current count otherwise.
 func (t *fileTable) TakePressure() pressureReport {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -1156,6 +1178,10 @@ func (t *fileTable) TakePressure() pressureReport {
 		if o := t.owners[p.Owner]; o != nil {
 			p.Share = o.bytes
 		}
+	}
+	r.Files, r.Used = len(t.files), t.used
+	if !r.FullOfDone {
+		r.DoneFiles = t.doneFiles
 	}
 	t.pressure = pressureReport{Owners: make(map[string]*ownerPressure)}
 	return r

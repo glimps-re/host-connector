@@ -30,7 +30,7 @@ func TestMonitor_walkRootUnreadableDirIsPartial(t *testing.T) {
 		}
 	})
 	m := newTestMonitor(t, 0, func(string, scanner.FileIdentity) (bool, error) { return true, nil })
-	unreadable, _ := m.walkRoot(root, maxUnreadableDirs, false)
+	unreadable, _, _ := m.walkRoot(root, maxUnreadableDirs, false)
 	if _, ok := m.table.Get(filepath.Join(root, "ok", "f.txt")); !ok {
 		t.Errorf("sibling file not tracked")
 	}
@@ -139,11 +139,11 @@ func TestMonitor_walkRootCapsTheUnreadableList(t *testing.T) {
 		})
 	}
 	m := newTestMonitor(t, 0, func(string, scanner.FileIdentity) (bool, error) { return true, nil })
-	got, overflow := m.walkRoot(root, 3, false)
+	got, overflow, _ := m.walkRoot(root, 3, false)
 	if len(got) != 3 || !overflow {
 		t.Errorf("walkRoot() = %d folders, overflow %v; want 3 and true", len(got), overflow)
 	}
-	got, overflow = m.walkRoot(root, 10, false)
+	got, overflow, _ = m.walkRoot(root, 10, false)
 	if len(got) != 10 || overflow {
 		t.Errorf("walkRoot() = %d folders, overflow %v; want 10 and false", len(got), overflow)
 	}

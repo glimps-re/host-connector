@@ -79,6 +79,41 @@ func TestE2E_sessionsCloseAndReopen(t *testing.T) {
 	}
 }
 
+// An archive whose sub-archives are extracted over several levels is one file of
+// the session of its owner: the stop, which writes every open session, writes
+// exactly one session report across the folders of all the owners.
+func TestE2E_anArchiveNestedOverSeveralLevelsMakesOneSessionReport(t *testing.T) {
+	t.Parallel()
+	deep := []byte(strings.Repeat("a member three archives deep ", 40))
+	tests := []struct {
+		name    string
+		archive harness.File
+		deepest string
+	}{
+		{
+			name:    "a zip in a zip in a zip",
+			archive: archive(t, "outer.zip", zipOf, archive(t, "l1.zip", zipOf, archive(t, "l2.zip", zipOf, harness.File{Path: "deep.txt", Content: deep}))),
+			deepest: "outer.zip/l1.zip/l2.zip/deep.txt",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			in := harness.Run(t, harness.Scenario{
+				Plugins: map[string]map[string]any{"extract": nil, "session": {"delay": "1h"}},
+				Files:   []harness.File{tt.archive},
+				Steps:   []harness.Step{harness.AwaitDelivered(tt.archive.Path), harness.Stop()},
+				Want: map[string]harness.Outcome{
+					tt.archive.Path: {In: harness.Output},
+					tt.deepest:      {SubmittedAs: []string{tt.deepest}},
+				},
+			})
+			if reports := harness.GlobOne(t, filepath.Join(in.Export, "*", datamodel.SessionReportPrefix+"*")); len(reports) != 1 {
+				t.Errorf("session reports = %v, want exactly one", reports)
+			}
+		})
+	}
+}
+
 // spoolFiles lists the spool files of the open sessions.
 func spoolFiles(t *testing.T, in *harness.Instance) []string {
 	t.Helper()

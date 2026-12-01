@@ -390,7 +390,8 @@ func (m *Monitor) discover(path string, examine, walked bool) {
 	if walked {
 		track = m.table.TrackWalked
 	}
-	admitted := track(path, scanner.IdentityOf(info), now, now.Add(time.Duration(m.modDelay)))
+	id := scanner.IdentityOf(info)
+	admitted := track(path, id, now, stabilityDeadline(id, now, time.Duration(m.modDelay)))
 	if admitted {
 		m.wakeScan()
 	}
@@ -535,7 +536,7 @@ func (m *Monitor) processDue() {
 		if cur := scanner.IdentityOf(info); !cur.Equal(stamp) {
 			m.table.Forget(path)
 			now := time.Now()
-			m.table.Track(path, cur, now, now.Add(time.Duration(m.modDelay)))
+			m.table.Track(path, cur, now, stabilityDeadline(cur, now, time.Duration(m.modDelay)))
 			continue
 		}
 		accepted, err := m.cb(path, stamp)
@@ -772,6 +773,7 @@ func (m *Monitor) FileDone(o scanner.FileOutcome) {
 		return
 	}
 	now := time.Now()
+	current := scanner.IdentityOf(info)
 	gaveUp, reopened := m.table.Finish(o.Location, finishArgs{
 		Retry:     o.Kind != scanner.OutcomeFinal,
 		Resource:  o.Kind == scanner.OutcomeResource,
@@ -779,8 +781,8 @@ func (m *Monitor) FileDone(o scanner.FileOutcome) {
 		Base:      m.retryBase(),
 		Jitter:    m.jitter(o.Location),
 		Submitted: o.Identity,
-		Current:   scanner.IdentityOf(info),
-		Deadline:  now.Add(time.Duration(m.modDelay)),
+		Current:   current,
+		Deadline:  stabilityDeadline(current, now, time.Duration(m.modDelay)),
 	})
 	if reopened {
 		m.wakeScan()

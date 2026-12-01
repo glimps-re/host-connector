@@ -37,36 +37,36 @@ func ctActionOf(a action) ctAction {
 	}
 }
 
-// TestDecide_cardTable copies the decision table of the task card, cell by
-// cell: columns are G = W, R, F, 0.
+// TestDecide_cardTable copies the decision table of the design, cell by cell:
+// columns are G = R, F, W, 0.
 func TestDecide_cardTable(t *testing.T) {
-	kinds := []kind{kindW, kindR, kindF, kind0}
+	kinds := []kind{kindR, kindF, kindW, kind0}
 	names := map[kind]string{kindW: "W", kindR: "R", kindF: "F", kind0: "0"}
 	table := []struct {
 		pos  position
 		name string
 		e    kind
-		want [4]ctAction // for G = W, R, F, 0 ; "" for an impossible cell
+		want [4]ctAction // for G = R, F, W, 0 ; "" for an impossible cell
 	}{
-		{posIsLargest, "E is G", kindW, [4]ctAction{ctRefuse, "", "", ""}},
-		{posIsLargest, "E is G", kindR, [4]ctAction{"", ctER, "", ""}},
-		{posIsLargest, "E is G", kindF, [4]ctAction{"", "", ctEF, ""}},
+		{posIsLargest, "E is G", kindR, [4]ctAction{ctER, "", "", ""}},
+		{posIsLargest, "E is G", kindF, [4]ctAction{"", ctEF, "", ""}},
+		{posIsLargest, "E is G", kindW, [4]ctAction{"", "", ctRefuse, ""}},
 		{posIsLargest, "E is G", kind0, [4]ctAction{"", "", "", ctRefuse}},
 
-		{posSameSize, "same size", kindW, [4]ctAction{ctRefuse, ctRefuse, ctRefuse, ctRefuse}},
 		{posSameSize, "same size", kindR, [4]ctAction{ctER, ctER, ctER, ctER}},
 		{posSameSize, "same size", kindF, [4]ctAction{ctEF, ctEF, ctEF, ctEF}},
-		{posSameSize, "same size", kind0, [4]ctAction{ctGW, ctGR, ctGF, ctRefuse}},
+		{posSameSize, "same size", kindW, [4]ctAction{ctGR, ctGF, ctRefuse, ctRefuse}},
+		{posSameSize, "same size", kind0, [4]ctAction{ctGR, ctGF, ctRefuse, ctRefuse}},
 
-		{posAboveQuota, "smaller, above quota", kindW, [4]ctAction{ctGW, ctGR, ctGF, ctRefuse}},
 		{posAboveQuota, "smaller, above quota", kindR, [4]ctAction{ctER, ctER, ctER, ctER}},
 		{posAboveQuota, "smaller, above quota", kindF, [4]ctAction{ctEF, ctEF, ctEF, ctEF}},
-		{posAboveQuota, "smaller, above quota", kind0, [4]ctAction{ctGW, ctGR, ctGF, ctRefuse}},
+		{posAboveQuota, "smaller, above quota", kindW, [4]ctAction{ctGR, ctGF, ctGW, ctRefuse}},
+		{posAboveQuota, "smaller, above quota", kind0, [4]ctAction{ctGR, ctGF, ctGW, ctRefuse}},
 
-		{posUnderQuota, "smaller, under quota", kindW, [4]ctAction{ctGW, ctGR, ctGF, ctRefuse}},
-		{posUnderQuota, "smaller, under quota", kindR, [4]ctAction{ctGW, ctGR, ctGF, ctER}},
-		{posUnderQuota, "smaller, under quota", kindF, [4]ctAction{ctGW, ctGR, ctGF, ctEF}},
-		{posUnderQuota, "smaller, under quota", kind0, [4]ctAction{ctGW, ctGR, ctGF, ctRefuse}},
+		{posUnderQuota, "smaller, under quota", kindR, [4]ctAction{ctGR, ctGF, ctER, ctER}},
+		{posUnderQuota, "smaller, under quota", kindF, [4]ctAction{ctGR, ctGF, ctEF, ctEF}},
+		{posUnderQuota, "smaller, under quota", kindW, [4]ctAction{ctGR, ctGF, ctGW, ctRefuse}},
+		{posUnderQuota, "smaller, under quota", kind0, [4]ctAction{ctGR, ctGF, ctGW, ctRefuse}},
 	}
 	cells := 0
 	for _, row := range table {
@@ -84,7 +84,7 @@ func TestDecide_cardTable(t *testing.T) {
 		}
 	}
 	if cells != 52 {
-		t.Fatalf("the table holds %d cells, the card says 52", cells)
+		t.Fatalf("the table holds %d cells, the design says 52", cells)
 	}
 }
 
@@ -207,10 +207,10 @@ func TestFileTableContract_V3_smallerOwnerIsNeverEvicted(t *testing.T) {
 	}
 }
 
-func TestFileTableContract_V4_doneEntriesOfAnOwnerWithWaitingWorkStay(t *testing.T) {
+func TestFileTableContract_V6_doneEntriesYieldBeforeWaitingOnes(t *testing.T) {
 	const delay = time.Hour
 	c := newCTTable(40)
-	for n := range 30 {
+	for n := range 36 {
 		c.track("big", n, delay)
 	}
 	for range 5 {
@@ -220,32 +220,215 @@ func TestFileTableContract_V4_doneEntriesOfAnOwnerWithWaitingWorkStay(t *testing
 		}
 		c.Done(p, time.Time{}, 1)
 	}
-	doneBefore := 0
-	for n := range 30 {
-		if f, ok := c.Get(ctPath("big", n)); ok && f.phase == phaseDone {
-			doneBefore++
-		}
-	}
-	if doneBefore != 5 {
-		t.Fatalf("big holds %d done entries, want 5", doneBefore)
-	}
-	for rescan := range 20 {
-		c.BeginRescan()
-		for n := range 30 {
-			c.track("big", n, delay)
-		}
-		small := ctPath("small", rescan)
-		c.Track(small, scanner.FileIdentity{Size: 1}, c.now, c.now.Add(delay))
-		c.EndRescan(nil, false)
-		c.Forget(small)
-		done := 0
-		for n := range 30 {
-			if f, ok := c.Get(ctPath("big", n)); ok && f.phase == phaseDone {
-				done++
+	count := func() (waiting, done int) {
+		for n := range 36 {
+			if f, ok := c.Get(ctPath("big", n)); ok {
+				if f.phase == phaseDone {
+					done++
+				} else {
+					waiting++
+				}
 			}
 		}
-		if done != doneBefore {
-			t.Fatalf("rescan %d: big holds %d done entries, want %d: none may be evicted while it has waiting entries", rescan, done, doneBefore)
+		return waiting, done
+	}
+	waitingBefore, doneBefore := count()
+	if doneBefore != 5 || waitingBefore != 31 {
+		t.Fatalf("big holds %d waiting and %d done entries, want 31 and 5", waitingBefore, doneBefore)
+	}
+	for n := 0; ; n++ {
+		if n > 20 {
+			t.Fatal("small was never admitted enough to push the done entries of big out")
+		}
+		if !c.track("small", n, delay) {
+			t.Fatalf("small file %d refused while big still holds done entries", n)
+		}
+		waiting, done := count()
+		if waiting != waitingBefore {
+			t.Fatalf("after %d small files big holds %d waiting entries, want %d: done entries go first", n+1, waiting, waitingBefore)
+		}
+		if done == 0 {
+			break
+		}
+	}
+}
+
+func TestFileTableContract_P1_theOldestWaitingEntryOfAnOwnerIsNeverEvicted(t *testing.T) {
+	const delay = time.Hour
+	c := newCTTable(40, "big")
+	for n := 0; c.track("big", n, delay+time.Duration(n)*time.Second); n++ {
+		if n > 1000 {
+			t.Fatal("the table never fills")
+		}
+	}
+	full := c.count("big")
+	for rescan := range 200 {
+		c.track(fmt.Sprintf("small%d", rescan%7), rescan, delay)
+		if _, ok := c.Get(ctPath("big", 0)); !ok {
+			t.Fatalf("after %d admissions the oldest waiting entry of big is gone", rescan+1)
+		}
+	}
+	if got := c.count("big"); got < 1 || got >= full {
+		t.Fatalf("big holds %d entries of %d, want some of its newest evicted and the oldest kept", got, full)
+	}
+	next, ok := c.NextDeadline()
+	if !ok || !next.Equal(c.now.Add(delay)) {
+		t.Errorf("NextDeadline() = %v, %v, want the deadline of the oldest entry of big", next, ok)
+	}
+}
+
+func TestFileTableContract_equalOwnersNeverEvictEachOthersWaiting(t *testing.T) {
+	const delay = time.Hour
+	c := newCTTable(40, "aaa", "bbb")
+	for n := range 20 {
+		if !c.track("aaa", n, delay) || !c.track("bbb", n, delay) {
+			t.Fatalf("file %d refused before the table is full", n)
+		}
+	}
+	if c.Used()+fileCost(ctPath("aaa", 99)) <= c.maxBytes {
+		t.Fatalf("setup: the table must be full, used %d of %d", c.Used(), c.maxBytes)
+	}
+	c.TakePressure()
+	for n := range 100 {
+		if c.track("aaa", 100+n, delay) {
+			t.Fatalf("file %d of aaa admitted: owners of the same size must not evict each other's waiting entries", n)
+		}
+		if c.track("bbb", 100+n, delay) {
+			t.Fatalf("file %d of bbb admitted: owners of the same size must not evict each other's waiting entries", n)
+		}
+	}
+	if a, b := c.count("aaa"), c.count("bbb"); a != 20 || b != 20 {
+		t.Errorf("aaa holds %d entries and bbb %d, want 20 each", a, b)
+	}
+	rep := c.TakePressure()
+	if rep.Refused != 200 {
+		t.Errorf("refused = %d, want 200", rep.Refused)
+	}
+	for name, p := range rep.Owners {
+		if p.Waiting != 0 {
+			t.Errorf("%s lost %d waiting entries, want none", name, p.Waiting)
+		}
+	}
+}
+
+func TestFileTableContract_manyOwnersWithOneWaitingEntryAreNeverEvicted(t *testing.T) {
+	const (
+		delay  = time.Hour
+		owners = 60
+	)
+	names := make([]string, owners)
+	for i := range names {
+		names[i] = fmt.Sprintf("o%03d", i)
+	}
+	limit := int64(owners) * (int64(len("/in/o000")) + ownerOverhead + fileCost(ctPath("o000", 0)))
+	c := &ctTable{fileTable: newFileTable(limit, 25, nil, []string{"/in"}), now: time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)}
+	for _, o := range names {
+		if !c.track(o, 0, delay) {
+			t.Fatalf("%s refused before the table is full", o)
+		}
+	}
+	c.TakePressure()
+	for n := range 100 {
+		c.track(fmt.Sprintf("n%03d", n), 0, delay)
+	}
+	for _, o := range names {
+		if c.count(o) != 1 {
+			t.Fatalf("%s lost its only waiting entry: it would never reach its deadline", o)
+		}
+	}
+	for _, p := range c.TakePressure().Owners {
+		if p.Waiting != 0 {
+			t.Errorf("%+v: a waiting entry was evicted", p)
+		}
+	}
+	if got := len(c.popDue()); got != 0 {
+		t.Fatalf("%d entries due before their deadline", got)
+	}
+	c.now = c.now.Add(delay)
+	if got := len(c.popDue()); got < owners {
+		t.Errorf("%d entries reached their deadline, want at least %d", got, owners)
+	}
+}
+
+func TestFileTableContract_singleOwnerFullOfDoneAdmitsEveryNewFile(t *testing.T) {
+	const (
+		delay = time.Hour
+		files = 200
+		kept  = 3
+	)
+	c := newCTTable(40)
+	n := 0
+	for ; c.track("solo", n, delay); n++ {
+		if n > 1000 {
+			t.Fatal("the table never fills")
+		}
+	}
+	if n < 20 {
+		t.Fatalf("setup: only %d files fit", n)
+	}
+	finishDue(c.fileTable, c.now.Add(delay), nil)
+	for i := range kept {
+		c.Forget(ctPath("solo", i))
+		c.track("solo", 4000+i, delay)
+	}
+	if got := c.count("solo"); got != n {
+		t.Fatalf("setup: solo holds %d entries, want %d", got, n)
+	}
+	c.TakePressure()
+	for i := range files {
+		if !c.track("solo", 1000+i, 0) {
+			t.Fatalf("new file %d refused: a done entry of the same owner must be evicted for it", i)
+		}
+		if p, _, ok := c.PopDue(c.now); ok {
+			c.Done(p, time.Time{}, 1)
+		}
+	}
+	rep := c.TakePressure()
+	if rep.Refused != 0 {
+		t.Errorf("refused = %d, want 0", rep.Refused)
+	}
+	if p := rep.Owners["/in/solo"]; p == nil || p.Waiting != 0 || p.Retry+p.Final != files {
+		t.Errorf("pressure on solo = %+v, want %d done entries evicted and no waiting one", p, files)
+	}
+	if rep.DoneEvicted != files {
+		t.Errorf("DoneEvicted = %d, want %d", rep.DoneEvicted, files)
+	}
+	for i := range kept {
+		if f, ok := c.Get(ctPath("solo", 4000+i)); !ok || f.phase != phaseWaiting {
+			t.Errorf("waiting entry %d of solo = %+v, %v, want it kept waiting", i, f, ok)
+		}
+	}
+}
+
+func TestFileTableContract_fullOfSubmittedRefusesWithoutEvicting(t *testing.T) {
+	const delay = time.Hour
+	c := newCTTable(40, "aaa", "bbb")
+	for n := range 20 {
+		c.track("aaa", n, delay)
+		c.track("bbb", n, delay)
+	}
+	c.now = c.now.Add(delay)
+	if got := len(c.popDue()); got != c.Len() {
+		t.Fatalf("setup: %d entries submitted of %d", got, c.Len())
+	}
+	before := c.Len()
+	for n := range 50 {
+		for _, o := range []string{"aaa", "bbb", "ccc"} {
+			if c.track(o, 500+n, delay) {
+				t.Fatalf("file %d of %s admitted in a table full of submitted entries", n, o)
+			}
+		}
+	}
+	if c.Len() != before {
+		t.Errorf("table holds %d entries, want the %d submitted ones", c.Len(), before)
+	}
+	rep := c.TakePressure()
+	if rep.Refused != 150 || rep.DoneEvicted != 0 {
+		t.Errorf("report = %+v, want 150 refusals and no eviction", rep)
+	}
+	for _, p := range rep.Owners {
+		if p.Waiting+p.Retry+p.Final != 0 {
+			t.Errorf("%+v: an entry was evicted", p)
 		}
 	}
 }

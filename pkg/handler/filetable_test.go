@@ -12,8 +12,8 @@ import (
 	"github.com/glimps-re/host-connector/pkg/scanner"
 )
 
-// The decision table of the plan, one row per (position, incoming state).
-// Columns: the state of the largest owner W, R, F, 0.
+// The decision table, one row per (position, incoming state).
+// Columns: the state of the largest owner R, F, W, 0.
 func TestDecide(t *testing.T) {
 	const (
 		R  = actRefuse
@@ -27,34 +27,34 @@ func TestDecide(t *testing.T) {
 	type row struct {
 		pos  position
 		e    kind
-		want [4]action // largest = W, R, F, 0
+		want [4]action // largest = R, F, W, 0
 	}
 	rows := []row{
-		{posIsLargest, kindW, [4]action{R, na, na, na}},
-		{posIsLargest, kindR, [4]action{na, ER, na, na}},
-		{posIsLargest, kindF, [4]action{na, na, EF, na}},
+		{posIsLargest, kindR, [4]action{ER, na, na, na}},
+		{posIsLargest, kindF, [4]action{na, EF, na, na}},
+		{posIsLargest, kindW, [4]action{na, na, R, na}},
 		{posIsLargest, kind0, [4]action{na, na, na, R}},
 
-		{posSameSize, kindW, [4]action{R, R, R, R}},
 		{posSameSize, kindR, [4]action{ER, ER, ER, ER}},
 		{posSameSize, kindF, [4]action{EF, EF, EF, EF}},
-		{posSameSize, kind0, [4]action{GW, GR, GF, R}},
+		{posSameSize, kindW, [4]action{GR, GF, R, R}},
+		{posSameSize, kind0, [4]action{GR, GF, R, R}},
 
-		{posAboveQuota, kindW, [4]action{GW, GR, GF, R}},
 		{posAboveQuota, kindR, [4]action{ER, ER, ER, ER}},
 		{posAboveQuota, kindF, [4]action{EF, EF, EF, EF}},
-		{posAboveQuota, kind0, [4]action{GW, GR, GF, R}},
+		{posAboveQuota, kindW, [4]action{GR, GF, GW, R}},
+		{posAboveQuota, kind0, [4]action{GR, GF, GW, R}},
 
-		{posUnderQuota, kindW, [4]action{GW, GR, GF, R}},
-		{posUnderQuota, kindR, [4]action{GW, GR, GF, ER}},
-		{posUnderQuota, kindF, [4]action{GW, GR, GF, EF}},
-		{posUnderQuota, kind0, [4]action{GW, GR, GF, R}},
+		{posUnderQuota, kindR, [4]action{GR, GF, ER, ER}},
+		{posUnderQuota, kindF, [4]action{GR, GF, EF, EF}},
+		{posUnderQuota, kindW, [4]action{GR, GF, GW, R}},
+		{posUnderQuota, kind0, [4]action{GR, GF, GW, R}},
 	}
-	gKinds := [4]kind{kindW, kindR, kindF, kind0}
+	gKinds := [4]kind{kindR, kindF, kindW, kind0}
 	cells := 0
 	for _, r := range rows {
 		for i, g := range gKinds {
-			if r.pos == posIsLargest && kind(i) != r.e {
+			if r.pos == posIsLargest && g != r.e {
 				continue // the incoming owner is the largest: one state
 			}
 			cells++
@@ -361,6 +361,7 @@ type ownerSnap struct {
 	waiting      map[string]bool
 	done         int
 	newestWaiter string
+	oldestWaiter string
 }
 
 func snapshot(t *fileTable) map[string]ownerSnap {
@@ -370,6 +371,9 @@ func snapshot(t *fileTable) map[string]ownerSnap {
 	for name, o := range t.owners {
 		s := ownerSnap{bytes: o.bytes, waiting: map[string]bool{}, done: o.doneRetry.n + o.doneFinal.n}
 		for f := o.waiting.head; f != nil; f = f.next {
+			if s.oldestWaiter == "" {
+				s.oldestWaiter = f.path
+			}
 			s.waiting[f.path] = true
 			s.newestWaiter = f.path
 		}
@@ -388,6 +392,9 @@ func checkEvictions(t *testing.T, before map[string]ownerSnap, tab *fileTable, i
 	if _, ok := before[incoming]; ok {
 		incomingBytes = after[incoming].bytes - added
 	}
+	// Evictions only remove entries: an owner without done entry at the end of
+	// the call had none when its waiting entry was evicted.
+	holdsDone := func(name string) bool { return after[name].done > 0 }
 	for name, b := range before {
 		a, still := after[name]
 		evictedWaiting := 0
@@ -396,15 +403,23 @@ func checkEvictions(t *testing.T, before map[string]ownerSnap, tab *fileTable, i
 				evictedWaiting++
 			}
 		}
+		if b.oldestWaiter != "" && !a.waiting[b.oldestWaiter] {
+			t.Fatalf("P1: owner %s lost its oldest waiting entry", name)
+		}
+		if evictedWaiting > 0 {
+			if name == incoming {
+				t.Fatalf("V7: owner %s evicted %d of its own waiting entries to admit a file", name, evictedWaiting)
+			}
+			if holdsDone(name) || holdsDone(incoming) {
+				t.Fatalf("V6: a waiting entry of %s was evicted while it or the incoming owner %s held done entries", name, incoming)
+			}
+		}
 		doneLost := b.done - a.done
 		if !still {
 			doneLost = b.done
 		}
 		if (evictedWaiting > 0 || doneLost > 0) && name != incoming && b.bytes < incomingBytes {
 			t.Fatalf("owner %s (%d bytes) lost entries for a larger incoming owner (%d bytes)", name, b.bytes, incomingBytes)
-		}
-		if doneLost > 0 && len(b.waiting) > 0 && evictedWaiting == 0 {
-			t.Fatalf("a done entry of %s was evicted while it had waiting entries", name)
 		}
 		if evictedWaiting > 1 {
 			continue
@@ -478,18 +493,24 @@ func checkConsistency(t *testing.T, tab *fileTable) {
 	if listed != len(tab.files) {
 		t.Fatalf("rescan lists hold %d entries for %d files", listed, len(tab.files))
 	}
+	done := int64(0)
+	for _, f := range tab.files {
+		if f.phase == phaseDone {
+			done += f.cost()
+		}
+	}
+	if done != tab.doneBytes {
+		t.Fatalf("done bytes %d != counted %d", tab.doneBytes, done)
+	}
 	for _, o := range tab.owners {
-		sub, done := 0, int64(0)
+		sub := 0
 		for _, f := range tab.files {
-			switch {
-			case f.owner == o && f.phase == phaseSubmitted:
+			if f.owner == o && f.phase == phaseSubmitted {
 				sub++
-			case f.owner == o && f.phase == phaseDone:
-				done += f.cost()
 			}
 		}
-		if sub != o.submitted || done != o.doneBytes {
-			t.Fatalf("owner %s: submitted %d/%d, done bytes %d/%d", o.name, o.submitted, sub, o.doneBytes, done)
+		if sub != o.submitted {
+			t.Fatalf("owner %s: submitted %d/%d", o.name, o.submitted, sub)
 		}
 	}
 	if len(tab.ownerH) != len(tab.owners) {
@@ -619,31 +640,52 @@ func TestFileTable_changedStampPushesTheDeadlineBackInOrder(t *testing.T) {
 	checkConsistency(t, tab)
 }
 
-func TestFileTable_doneBytesOverHalfIsReported(t *testing.T) {
+func TestFileTable_fullOfDoneIsReported(t *testing.T) {
+	const owners = 48
 	now := time.Unix(1000, 0)
-	entry := int64(len(tp("solo", 0))) + fileOverhead
-	own := int64(len("/in/solo")) + ownerOverhead
-	tab := newTestTable(own+20*entry, 25)
-	for i := 0; tab.Track(tp("solo", i), scanner.FileIdentity{}, now, now); i++ {
-		if i > 100 {
-			t.Fatal("never full")
+	entry := int64(len(tp("u00", 0))) + fileOverhead
+	own := int64(len("/in/u00")) + ownerOverhead
+	build := func(donePerOwner, total int) *fileTable {
+		tab := newTestTable(owners*own+int64(owners*total)*entry, 25)
+		for o := range owners {
+			for i := range total {
+				tab.Track(tp(fmt.Sprintf("u%02d", o), i), scanner.FileIdentity{}, now, now.Add(time.Duration(i)*time.Second))
+			}
 		}
-	}
-	for {
-		p, _, ok := tab.PopDue(now)
-		if !ok {
-			break
+		for range owners * donePerOwner {
+			p, _, ok := tab.PopDue(now.Add(time.Hour))
+			if !ok {
+				t.Fatal("expected a due entry")
+			}
+			tab.Done(p, time.Time{}, 1)
 		}
-		tab.Done(p, time.Time{}, 1)
+		return tab
 	}
-	tab.TakePressure()
-	if tab.Track(tp("solo", 500), scanner.FileIdentity{}, now, now) && tab.Track(tp("solo", 501), scanner.FileIdentity{}, now, now) && tab.Track(tp("solo", 502), scanner.FileIdentity{}, now, now) {
-		t.Fatal("a table full of final entries admits one file per eviction, not many")
+	tests := []struct {
+		name         string
+		donePerOwner int
+		arrivals     int
+		want         bool
+	}{
+		{name: "all done, arrivals", donePerOwner: 4, arrivals: 20, want: true},
+		{name: "40 percent done", donePerOwner: 2, arrivals: 20, want: false},
+		{name: "all done, no arrival", donePerOwner: 4, arrivals: 0, want: false},
 	}
-	rep := tab.TakePressure()
-	p := rep.Owners["/in/solo"]
-	if p == nil || !p.DoneBytesOverHalf || p.RefusedFiles == 0 {
-		t.Errorf("pressure = %+v, want refusals and DoneBytesOverHalf", p)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tab := build(tt.donePerOwner, 5)
+			tab.TakePressure()
+			for i := range tt.arrivals {
+				tab.Track(tp(fmt.Sprintf("u%02d", i%owners), 100+i), scanner.FileIdentity{}, now, now.Add(time.Hour))
+			}
+			rep := tab.TakePressure()
+			if rep.FullOfDone != tt.want {
+				t.Errorf("FullOfDone = %v, want %v (report %+v)", rep.FullOfDone, tt.want, rep)
+			}
+			if tt.want && rep.DoneEvicted == 0 {
+				t.Error("DoneEvicted = 0, want done entries evicted")
+			}
+		})
 	}
 }
 
@@ -783,32 +825,38 @@ func bobEntries(t *fileTable) int {
 	return 0
 }
 
-// The largest owner has waiting entries and final ones; a small owner
-// depositing and removing files every rescan never costs it a done entry.
-func TestFileTable_doneEntriesOfAnOwnerThatWaitsAreNeverEvicted(t *testing.T) {
+// The largest owner has waiting entries and done ones; a small owner
+// depositing and removing files every rescan costs it done entries, never a
+// waiting one.
+func TestFileTable_doneEntriesOfAnOwnerThatWaitsYieldBeforeItsWaitingOnes(t *testing.T) {
 	now := time.Unix(1000, 0)
 	entry := int64(len(tp("victim", 0))) + fileOverhead
 	own := int64(len("/in/victim")) + ownerOverhead
 	tab := newTestTable(2*own+80*entry, 25)
-	for i := range 20 {
-		tab.Track(tp("victim", i), scanner.FileIdentity{}, now, now)
-	}
+	fillOwner(tab, "victim", now, now.Add(time.Hour))
 	for range 20 {
-		if p, _, ok := tab.PopDue(now); ok {
-			tab.Done(p, time.Time{}, 1)
+		p, _, ok := tab.PopDue(now.Add(2 * time.Hour))
+		if !ok {
+			t.Fatal("expected a due entry")
 		}
+		tab.Done(p, time.Time{}, 1)
 	}
-	fillOwner(tab, "victim", now, now.Add(time.Hour)) // waiting entries until the table is full
-	doneBefore := victimDone(tab)
+	doneBefore, waitingBefore := victimDone(tab), victimWaiting(tab)
+	if doneBefore != 20 {
+		t.Fatalf("victim holds %d done entries, want 20", doneBefore)
+	}
 	for rescan := range 20 {
 		for i := range 8 {
 			p := tp("mallory", rescan*8+i)
 			tab.Track(p, scanner.FileIdentity{}, now, now.Add(time.Hour))
 			tab.Forget(p)
 		}
-		if got := victimDone(tab); got != doneBefore {
-			t.Fatalf("rescan %d: victim lost done entries (%d, was %d) while it still had waiting ones", rescan, got, doneBefore)
+		if got := victimWaiting(tab); got != waitingBefore {
+			t.Fatalf("rescan %d: victim lost waiting entries (%d, was %d) while it still had done ones", rescan, got, waitingBefore)
 		}
+	}
+	if got := victimDone(tab); got >= doneBefore {
+		t.Errorf("victim still holds %d done entries, want fewer than %d: they yield first", got, doneBefore)
 	}
 }
 
@@ -821,15 +869,27 @@ func victimDone(t *fileTable) int {
 	return 0
 }
 
+func victimWaiting(t *fileTable) int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if o := t.owners["/in/victim"]; o != nil {
+		return o.waiting.n
+	}
+	return 0
+}
+
 // A flat deposit in a table of final entries only: one admission per eviction,
-// and the "files left in INPUT" condition is raised once refusals pile up.
+// and the owner is refused once its done entries are all gone: it never yields
+// its own waiting entries.
 func TestFileTable_nothingWaitingSingleOwnerEvictsFinalEntriesFirst(t *testing.T) {
 	now := time.Unix(1000, 0)
 	entry := int64(len(tp("solo", 0))) + fileOverhead
 	own := int64(len("/in/solo")) + ownerOverhead
 	tab := newTestTable(own+10*entry, 25)
-	for i := 0; tab.Track(tp("solo", i), scanner.FileIdentity{}, now, now); i++ {
-		if i > 100 {
+	capacity := 0
+	for tab.Track(tp("solo", capacity), scanner.FileIdentity{}, now, now) {
+		capacity++
+		if capacity > 100 {
 			t.Fatal("never full")
 		}
 	}
@@ -840,11 +900,17 @@ func TestFileTable_nothingWaitingSingleOwnerEvictsFinalEntriesFirst(t *testing.T
 		}
 		tab.Done(p, time.Time{}, 1)
 	}
-	if !tab.Track(tp("solo", 900), scanner.FileIdentity{}, now, now) {
-		t.Error("a new file must be admitted by evicting a final entry")
+	for i := range capacity {
+		if !tab.Track(tp("solo", 900+i), scanner.FileIdentity{}, now, now) {
+			t.Fatalf("new file %d refused: a final entry must be evicted for it", i)
+		}
 	}
-	if tab.Track(tp("solo", 901), scanner.FileIdentity{}, now, now) {
-		t.Error("with a waiting entry the owner is now refused: it yields only when nothing waits")
+	if tab.Track(tp("solo", 999), scanner.FileIdentity{}, now, now) {
+		t.Error("the owner now holds only waiting entries: it must be refused, never evict its own")
+	}
+	rep := tab.TakePressure()
+	if p := rep.Owners["/in/solo"]; p == nil || p.Final != capacity || p.Waiting != 0 {
+		t.Errorf("pressure on solo = %+v, want %d final entries evicted for itself and no waiting one", p, capacity)
 	}
 }
 

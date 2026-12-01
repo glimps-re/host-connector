@@ -3,6 +3,7 @@ package handler
 import (
 	"container/heap"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -131,7 +132,6 @@ func (l *rescanList) moveAll(dst *rescanList, side uint8) {
 type ownerState struct {
 	name      string
 	bytes     int64 // cost of its entries
-	doneBytes int64 // cost of its phaseDone entries
 	submitted int   // entries handed to the pipeline: they keep the owner alive
 	waiting   fileList
 	doneRetry fileList
@@ -145,24 +145,30 @@ func (o *ownerState) entries() int {
 	return o.waiting.n + o.doneRetry.n + o.doneFinal.n + o.submitted
 }
 
-// kind is what an owner holds that can be evicted.
+// kind is what an owner would yield first: a done entry to retry, a final done
+// entry, then its newest waiting entry.
 type kind uint8
 
 const (
-	kindW kind = iota // at least one waiting entry
-	kindR             // no waiting entry, at least one done entry to retry
-	kindF             // neither, at least one final done entry
+	kindR kind = iota // at least one done entry to retry
+	kindF             // no retry, at least one final done entry
+	kindW             // no done entry, at least two waiting entries
 	kind0             // nothing evictable
 )
 
+// hasDone reports whether an owner in state k holds a done entry.
+func (k kind) hasDone() bool { return k == kindR || k == kindF }
+
+// kind reports kindW only from two waiting entries: the oldest waiting entry
+// of an owner is never evicted, so that its deadline is always reached.
 func (o *ownerState) kind() kind {
 	switch {
-	case o.waiting.n > 0:
-		return kindW
 	case o.doneRetry.n > 0:
 		return kindR
 	case o.doneFinal.n > 0:
 		return kindF
+	case o.waiting.n >= 2:
+		return kindW
 	default:
 		return kind0
 	}
@@ -247,15 +253,26 @@ const (
 // decide is the decision table of the monitoring table under pressure. e is
 // the state of the incoming owner, g the state of the largest one.
 //
-// Two rules produce it: an owner yields in its own entries (R before F) only
-// when it has no waiting entry; making the largest owner yield follows the
-// order waiting, retry, final, and is impossible when it holds nothing
-// evictable.
+// Done entries go before waiting ones: a waiting entry is evicted only when
+// neither e nor g holds a done entry. The incoming owner never yields a
+// waiting entry, and the largest one only to a strictly smaller owner: between
+// owners of the same size, evicting waiting entries lets them evict each
+// other's forever and nothing reaches its deadline.
 func decide(pos position, e, g kind) action {
 	yieldLargest := func() action {
 		switch g {
+		case kindR:
+			return actEvictLargestR
+		case kindF:
+			return actEvictLargestF
 		case kindW:
 			return actEvictLargestW
+		default:
+			return actRefuse
+		}
+	}
+	yieldLargestDone := func() action {
+		switch g {
 		case kindR:
 			return actEvictLargestR
 		case kindF:
@@ -278,17 +295,20 @@ func decide(pos position, e, g kind) action {
 	case posIsLargest:
 		return yieldSelf()
 	case posSameSize:
-		if e == kind0 {
-			return yieldLargest()
+		if e.hasDone() {
+			return yieldSelf()
 		}
-		return yieldSelf()
+		return yieldLargestDone()
 	case posAboveQuota:
-		if e == kindR || e == kindF {
+		if e.hasDone() {
 			return yieldSelf()
 		}
 		return yieldLargest()
 	case posUnderQuota:
-		if (e == kindR || e == kindF) && g == kind0 {
+		if g.hasDone() {
+			return yieldLargest()
+		}
+		if e.hasDone() {
 			return yieldSelf()
 		}
 		return yieldLargest()
@@ -298,12 +318,11 @@ func decide(pos position, e, g kind) action {
 
 // ownerPressure counts what a rescan took from one owner.
 type ownerPressure struct {
-	Owner             string
-	Share             int64 // bytes held when it was visited
-	Waiting, Retry    int
-	Final             int
-	RefusedFiles      int
-	DoneBytesOverHalf bool
+	Owner          string
+	Share          int64 // bytes held when it was visited
+	Waiting, Retry int
+	Final          int
+	RefusedFiles   int
 }
 
 // pressureReport is what a rescan reports about the table: nil owners and no
@@ -314,6 +333,19 @@ type pressureReport struct {
 	// Others counts the files refused or evicted for owners beyond
 	// maxPressureOwners: the report must not grow with the number of owners.
 	Others int
+	// DoneEvicted counts the done entries evicted since the last report,
+	// whoever their owner: files that will be analyzed again.
+	DoneEvicted int
+	// FullOfDone: a refusal or a done eviction happened while done entries
+	// held more than half of the bound. It is sampled when it happens: a rescan
+	// that evicts the done entries leaves few of them at its end.
+	FullOfDone bool
+	// CursorlessTurns counts the files refused, or evicted while waiting,
+	// during a walk, whose turn the rotation could not record: the owner could
+	// not get a cursor (budget full), or the file lies in a group of paths that
+	// share their first maxCursorPath bytes under the folder of the owner.
+	// Counted in files: a set of owners would grow with hostile input.
+	CursorlessTurns int
 }
 
 // maxPressureOwners bounds the owners a pressure report names.
@@ -323,19 +355,168 @@ const maxPressureOwners = 32
 // fairly between owners under pressure. Every operation is O(1) or O(log n)
 // under one short mutex, which is never held while calling out.
 type fileTable struct {
-	mu       sync.Mutex
-	maxBytes int64
-	quotaPct int
-	rules    []scanner.OwnerRule
-	watched  []string
-	files    map[string]*trackedFile
-	owners   map[string]*ownerState
-	ownerH   ownerHeap
-	deadH    deadlineHeap
-	used     int64
-	rescan   [2]rescanList
-	seenSide uint8
-	pressure pressureReport
+	mu        sync.Mutex
+	maxBytes  int64
+	quotaPct  int
+	rules     []scanner.OwnerRule
+	watched   []string
+	files     map[string]*trackedFile
+	owners    map[string]*ownerState
+	ownerH    ownerHeap
+	deadH     deadlineHeap
+	used      int64
+	doneBytes int64
+	rescan    [2]rescanList
+	seenSide  uint8
+	pressure  pressureReport
+	// The cursors are touched by TrackWalked and EndRescan only, never by
+	// Track. cursorMu is taken after mu, never before: the pass of EndRescan
+	// takes it alone, so that Track never waits for it.
+	cursorBudget int64
+	cursorMu     sync.Mutex
+	cursors      map[string]*ownerCursor // by owner name
+	cursorBytes  int64                   // sum of cursorCost of the owners in cursors
+}
+
+// ownerCursor is where the rescans resume the rotation of one owner through
+// its files, in walk order (walkLess). An entry exists only while resume or
+// pending is set. Both points are relative to the folder of the owner (see
+// ownerRel): a long folder name must not use up the bytes a point keeps.
+type ownerCursor struct {
+	// resume: the files of the owner before it only take free room; "": none.
+	resume string
+	// pending: first file at or after resume refused, or evicted while
+	// waiting, by a walk since the last EndRescan; "": none.
+	pending string
+	// held counts the consecutive rescans that kept the cursor without a
+	// pending point because the walk may have stopped early; the cursor is
+	// dropped after maxProtectedScans, like the entries an unreadable folder
+	// protects.
+	held uint8
+}
+
+// Limits of the cursors.
+const (
+	// cursorBudgetDiv: the cursors take at most maxBytes/cursorBudgetDiv on top
+	// of the table; beyond it a new owner rotates without priority.
+	cursorBudgetDiv = 16
+	// minCursorBudget keeps a few cursors for tables below the configuration
+	// minimum; it equals minTrackedMemory/cursorBudgetDiv, so it never acts on
+	// an accepted configuration.
+	minCursorBudget = 64 << 10
+	// maxCursorPath bounds what a cursor keeps of a path: its cost must not
+	// depend on names an attacker chooses.
+	maxCursorPath = 512
+	// cursorOverhead is what a cursor takes besides its strings.
+	cursorOverhead = 128
+)
+
+// cursorCost is what the cursor of owner is charged, once, when it is made:
+// moving its points asks nothing more, so a cursor is never lost for budget.
+func cursorCost(owner string) int64 {
+	return cursorOverhead + int64(len(owner)) + 2*maxCursorPath
+}
+
+// cursorPoint returns path, or a copy of its first maxCursorPath bytes. A
+// truncated point is a prefix of the path, so it lies at or before it in walk
+// order: the files in between are walked as "at or after", never skipped.
+func cursorPoint(path string) string {
+	if len(path) <= maxCursorPath {
+		return path
+	}
+	// A copy: a slice would keep the whole path alive.
+	return strings.Clone(path[:maxCursorPath])
+}
+
+// ownerRel returns path relative to the folder owner, or path itself when it
+// does not lie strictly below it (the folder itself, a sibling such as
+// owner + "x", or a watched path that is a file, which is its own owner):
+// never "" for a non-empty path, since "" means "no point" in a cursor. No
+// allocation.
+func ownerRel(owner, path string) string {
+	if rel, ok := strings.CutPrefix(path, owner); ok {
+		if len(rel) > 1 && rel[0] == filepath.Separator {
+			return rel[1:]
+		}
+		if rel != "" && strings.HasSuffix(owner, string(filepath.Separator)) {
+			return rel // owner is the root folder
+		}
+	}
+	return path
+}
+
+// before reports whether rel, relative to the folder of the owner of c, lies
+// before the resume point of c; false for a nil cursor or an empty resume.
+func (c *ownerCursor) before(rel string) bool {
+	return c != nil && c.resume != "" && walkLess(rel, c.resume)
+}
+
+// walkLess reports whether a comes before b in the order of filepath.WalkDir:
+// byte by byte, the separator before any other byte. No allocation.
+func walkLess(a, b string) bool {
+	n := min(len(a), len(b))
+	for i := range n {
+		ca, cb := a[i], b[i]
+		if ca == cb {
+			continue
+		}
+		// WalkDir sorts the names of a folder and enters a sub-folder when its
+		// name comes: "a" (then "a/x") before "a-b", although '-' < '/'.
+		if ca == filepath.Separator {
+			return true
+		}
+		if cb == filepath.Separator {
+			return false
+		}
+		return ca < cb
+	}
+	return len(a) < len(b)
+}
+
+// behind reports whether path, of the owner named owner, lies before the
+// resume point of that owner. The caller holds t.mu.
+func (t *fileTable) behind(owner, path string) bool {
+	t.cursorMu.Lock()
+	defer t.cursorMu.Unlock()
+	return t.cursors[owner].before(ownerRel(owner, path))
+}
+
+// missTurn records that path, of the owner named owner, met by a walk at or
+// after the resume point of that owner, was refused or evicted while waiting:
+// it becomes the pending resume point when it is the first such file. A turn
+// that cannot be recorded, because the budget leaves no room for a new cursor
+// or because of the no-progress rule below, is counted in CursorlessTurns: the
+// file rotates without priority, and the operator is told. The caller holds
+// t.mu.
+func (t *fileTable) missTurn(owner, path string) {
+	t.cursorMu.Lock()
+	defer t.cursorMu.Unlock()
+	rel := ownerRel(owner, path)
+	c := t.cursors[owner]
+	if c == nil {
+		cost := cursorCost(owner)
+		if t.cursorBytes+cost > t.cursorBudget {
+			t.pressure.CursorlessTurns++
+			return
+		}
+		// owner may be a slice of a longer string the map would keep alive.
+		t.cursors[strings.Clone(owner)] = &ownerCursor{pending: cursorPoint(rel)}
+		t.cursorBytes += cost
+		return
+	}
+	if c.before(rel) || (c.pending != "" && !walkLess(rel, c.pending)) {
+		return
+	}
+	// No progress: every path between a truncated resume point and the real
+	// one truncates to that point; recording it would hold the cursor there
+	// forever, and the files of the owner before it would never be served.
+	// A resume point of exactly maxCursorPath bytes that was not truncated
+	// matches too: the file costs at most one more turn.
+	if len(rel) > maxCursorPath && rel[:maxCursorPath] == c.resume {
+		t.pressure.CursorlessTurns++
+		return
+	}
+	c.pending = cursorPoint(rel)
 }
 
 func (t *fileTable) seenList() *rescanList   { return &t.rescan[t.seenSide] }
@@ -360,6 +541,9 @@ func newFileTable(maxBytes int64, quotaPercent int, rules []scanner.OwnerRule, w
 		files:    make(map[string]*trackedFile),
 		owners:   make(map[string]*ownerState),
 		pressure: pressureReport{Owners: make(map[string]*ownerPressure)},
+
+		cursorBudget: max(maxBytes/cursorBudgetDiv, minCursorBudget),
+		cursors:      make(map[string]*ownerCursor),
 	}
 }
 
@@ -417,6 +601,21 @@ func (t *fileTable) Get(path string) (trackedFile, bool) {
 // waits, its deadline is pushed back to the given one, which also moves it to
 // the end of its owner's waiting list: the list stays in deadline order.
 func (t *fileTable) Track(path string, stamp scanner.FileIdentity, seen, deadline time.Time) (admitted bool) {
+	return t.track(path, stamp, seen, deadline, false)
+}
+
+// TrackWalked is Track for a file met by the walk of a rescan; only the rescan
+// goroutine calls it. A new file before the resume point of its owner is
+// admitted only if the table has room: it evicts nothing. A new file at or
+// after it is tracked like by Track; when it is refused, or when a waiting
+// entry is evicted to make room for it, the first such file of the owner
+// concerned becomes its pending resume point, applied by EndRescan. A path
+// already tracked behaves as with Track.
+func (t *fileTable) TrackWalked(path string, stamp scanner.FileIdentity, seen, deadline time.Time) (admitted bool) {
+	return t.track(path, stamp, seen, deadline, true)
+}
+
+func (t *fileTable) track(path string, stamp scanner.FileIdentity, seen, deadline time.Time, walk bool) (admitted bool) {
 	ownerName := scanner.OwnerOf(path, t.rules, t.watched)
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -441,6 +640,7 @@ func (t *fileTable) Track(path string, stamp scanner.FileIdentity, seen, deadlin
 		}
 		return true
 	}
+	behind := walk && t.behind(ownerName, path)
 	incomingCost := fileCost(path)
 	for {
 		owner := t.owners[ownerName]
@@ -452,11 +652,16 @@ func (t *fileTable) Track(path string, stamp scanner.FileIdentity, seen, deadlin
 			break
 		}
 		if need > t.maxBytes {
+			// Never admitted, whatever the rotation: it must not hold the
+			// resume point of its owner.
 			t.refuse(ownerName)
 			return false
 		}
-		if !t.makeRoom(owner, ownerName) {
+		if behind || !t.makeRoom(owner, walk) {
 			t.refuse(ownerName)
+			if walk && !behind {
+				t.missTurn(ownerName, path)
+			}
 			return false
 		}
 	}
@@ -518,7 +723,7 @@ func (t *fileTable) Touch(path string, now time.Time) touchResult {
 func (t *fileTable) reopen(f *trackedFile, stamp scanner.FileIdentity, seen, deadline time.Time, resetCounters bool) {
 	switch f.phase {
 	case phaseDone:
-		f.owner.doneBytes -= f.cost()
+		t.doneBytes -= f.cost()
 		f.list.remove(f)
 	case phaseSubmitted:
 		f.owner.submitted--
@@ -629,8 +834,9 @@ func (t *fileTable) Finish(path string, a finishArgs) (gaveUp, reopened bool) {
 }
 
 // makeRoom applies one step of the decision table; it returns false for a
-// refusal.
-func (t *fileTable) makeRoom(incoming *ownerState, incomingName string) bool {
+// refusal. With walk (TrackWalked), a waiting entry it evicts is recorded as a
+// lost turn of its owner; Track passes false and never touches the cursors.
+func (t *fileTable) makeRoom(incoming *ownerState, walk bool) bool {
 	if len(t.ownerH) == 0 {
 		return false
 	}
@@ -649,15 +855,19 @@ func (t *fileTable) makeRoom(incoming *ownerState, incomingName string) bool {
 	}
 	switch decide(pos, eKind, g.kind()) {
 	case actEvictLargestW:
-		return t.evict(g.waiting.tail, incomingName, g)
+		victim := g.waiting.tail
+		if walk && victim != nil {
+			t.missTurn(g.name, victim.path)
+		}
+		return t.evict(victim, g)
 	case actEvictLargestR:
-		return t.evict(g.doneRetry.head, incomingName, g)
+		return t.evict(g.doneRetry.head, g)
 	case actEvictLargestF:
-		return t.evict(g.doneFinal.head, incomingName, g)
+		return t.evict(g.doneFinal.head, g)
 	case actEvictIncomingR:
-		return t.evict(incoming.doneRetry.head, incomingName, incoming)
+		return t.evict(incoming.doneRetry.head, incoming)
 	case actEvictIncomingF:
-		return t.evict(incoming.doneFinal.head, incomingName, incoming)
+		return t.evict(incoming.doneFinal.head, incoming)
 	default:
 		return false
 	}
@@ -677,8 +887,15 @@ func (t *fileTable) pressureOf(name string) *ownerPressure {
 	return p
 }
 
+func (t *fileTable) sampleFullOfDone() {
+	if t.doneBytes*2 > t.maxBytes {
+		t.pressure.FullOfDone = true
+	}
+}
+
 func (t *fileTable) refuse(ownerName string) {
 	t.pressure.Refused++
+	t.sampleFullOfDone()
 	p := t.pressureOf(ownerName)
 	if p == nil {
 		t.pressure.Others++
@@ -687,27 +904,28 @@ func (t *fileTable) refuse(ownerName string) {
 	p.RefusedFiles++
 }
 
-// evict removes f for the sake of the owner named for, recording it when the
-// victim is another owner. It returns false when there was nothing to evict,
-// which a consistent table never does: the caller then refuses instead of
-// looping.
-func (t *fileTable) evict(f *trackedFile, forOwner string, victim *ownerState) bool {
+// evict removes f, an entry of victim, and records it in the pressure report.
+// It returns false when there was nothing to evict, which a consistent table
+// never does: the caller then refuses instead of looping.
+func (t *fileTable) evict(f *trackedFile, victim *ownerState) bool {
 	if f == nil {
 		return false
 	}
-	if victim.name != forOwner {
-		if p := t.pressureOf(victim.name); p == nil {
-			t.pressure.Others++
-		} else {
-			p.Share = victim.bytes
-			switch {
-			case f.phase == phaseWaiting:
-				p.Waiting++
-			case !f.retryAt.IsZero():
-				p.Retry++
-			default:
-				p.Final++
-			}
+	if f.phase == phaseDone {
+		t.pressure.DoneEvicted++
+		t.sampleFullOfDone()
+	}
+	if p := t.pressureOf(victim.name); p == nil {
+		t.pressure.Others++
+	} else {
+		p.Share = victim.bytes
+		switch {
+		case f.phase == phaseWaiting:
+			p.Waiting++
+		case !f.retryAt.IsZero():
+			p.Retry++
+		default:
+			p.Final++
 		}
 	}
 	t.remove(f)
@@ -731,7 +949,7 @@ func (t *fileTable) remove(f *trackedFile) {
 	case phaseSubmitted:
 		o.submitted--
 	case phaseDone:
-		o.doneBytes -= f.cost()
+		t.doneBytes -= f.cost()
 	case phaseWaiting:
 	}
 	if o.entries() == 0 {
@@ -795,7 +1013,7 @@ func (t *fileTable) Done(path string, retryAt time.Time, attempts uint8) {
 func (t *fileTable) complete(f *trackedFile, retryAt time.Time) {
 	f.phase, f.retryAt = phaseDone, retryAt
 	f.owner.submitted--
-	f.owner.doneBytes += f.cost()
+	t.doneBytes += f.cost()
 	if retryAt.IsZero() {
 		f.owner.doneFinal.pushBack(f)
 	} else {
@@ -830,12 +1048,48 @@ const (
 // kept for at most maxProtectedScans consecutive rescans. When overflow is
 // true the walk found more than maxUnreadableDirs such folders and could not
 // list them all: every file is then protected, with the same limit of rescans.
+//
+// After the purge, every cursor with a pending point moves to it. A cursor
+// without one starts again from the first file of its owner, unless overflow
+// is true or the folder of the owner or one of its ancestors could not be
+// read: the walk may have stopped before the end of the owner.
 func (t *fileTable) EndRescan(unreadable []string, overflow bool) {
 	dirs := make(map[string]struct{}, len(unreadable))
 	for _, d := range unreadable {
 		dirs[filepath.Clean(d)] = struct{}{}
 	}
 	for t.purgeBatch(dirs, overflow) {
+	}
+	t.moveCursors(dirs, overflow)
+}
+
+// moveCursors is the pass of EndRescan over the cursors. It holds cursorMu
+// alone: O(cursors) work must not stall Track. A pending point is applied even
+// after an incomplete walk: it is a file this walk reached, or one admitted and
+// then evicted, so an attacker who keeps folders unreadable cannot freeze the
+// rotation of every owner. A cursor without a pending point is kept after an
+// incomplete walk, for at most maxProtectedScans rescans in a row.
+//
+// TrackWalked must not run concurrently: it would hold t.mu while waiting for
+// this pass, and Track would wait behind it.
+func (t *fileTable) moveCursors(dirs map[string]struct{}, overflow bool) {
+	t.cursorMu.Lock()
+	defer t.cursorMu.Unlock()
+	for owner, c := range t.cursors {
+		if c.pending != "" {
+			c.resume, c.pending, c.held = c.pending, "", 0
+			continue
+		}
+		if c.held < maxProtectedScans && (overflow || dirOrAncestorIn(dirs, owner)) {
+			c.held++
+			continue
+		}
+		t.cursorBytes -= cursorCost(owner)
+		delete(t.cursors, owner)
+	}
+	if len(t.cursors) == 0 {
+		// A map keeps its buckets once grown: drop them after a large rotation.
+		t.cursors = make(map[string]*ownerCursor)
 	}
 }
 
@@ -866,10 +1120,15 @@ func (t *fileTable) purgeBatch(dirs map[string]struct{}, protectAll bool) (more 
 // underAnyDir reports whether path lies below a folder of dirs, walking up its
 // parents: O(depth), whatever the number of folders.
 func underAnyDir(dirs map[string]struct{}, path string) bool {
+	return dirOrAncestorIn(dirs, filepath.Dir(path))
+}
+
+// dirOrAncestorIn reports whether dir or one of its parents is in dirs.
+func dirOrAncestorIn(dirs map[string]struct{}, dir string) bool {
 	if len(dirs) == 0 {
 		return false
 	}
-	for dir := filepath.Dir(path); ; {
+	for {
 		if _, ok := dirs[dir]; ok {
 			return true
 		}
@@ -885,7 +1144,7 @@ func underAnyDir(dirs map[string]struct{}, path string) bool {
 func (t *fileTable) HasPressure() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.pressure.Refused > 0 || len(t.pressure.Owners) > 0 || t.pressure.Others > 0
+	return t.pressure.Refused > 0 || t.pressure.DoneEvicted > 0 || len(t.pressure.Owners) > 0 || t.pressure.Others > 0
 }
 
 // TakePressure returns and resets what the table took from the owners.
@@ -896,7 +1155,6 @@ func (t *fileTable) TakePressure() pressureReport {
 	for _, p := range r.Owners {
 		if o := t.owners[p.Owner]; o != nil {
 			p.Share = o.bytes
-			p.DoneBytesOverHalf = p.RefusedFiles > 0 && o.doneBytes*2 > t.maxBytes
 		}
 	}
 	t.pressure = pressureReport{Owners: make(map[string]*ownerPressure)}

@@ -259,7 +259,7 @@ func (m *Monitor) rescan() {
 			m.paths.Delete(key)
 			return true
 		}
-		dirs, over := m.walkRoot(root, maxUnreadableDirs-len(unreadable))
+		dirs, over := m.walkRoot(root, maxUnreadableDirs-len(unreadable), true)
 		unreadable = append(unreadable, dirs...)
 		overflow = overflow || over
 		return true
@@ -282,7 +282,12 @@ const maxRescanWarns = 10
 // walk. A subdirectory removed during the walk is not one: its files are
 // really gone. At most room folders are listed, whatever the walk meets (a
 // hostile tree must not grow the list); overflow tells that more were met.
-func (m *Monitor) walkRoot(root string, room int) (unreadable []string, overflow bool) {
+//
+// walked is true for the walk of a rescan: its files are tracked by
+// TrackWalked, which rotates each owner through its files. The folder walks of
+// events pass false (Track). A walk stopped by m.done or a root that cannot be
+// read adds the root to unreadable: EndRescan then leaves the cursors below it.
+func (m *Monitor) walkRoot(root string, room int, walked bool) (unreadable []string, overflow bool) {
 	add := func(dir string) {
 		if len(unreadable) >= room {
 			overflow = true
@@ -333,7 +338,7 @@ func (m *Monitor) walkRoot(root string, room int) (unreadable []string, overflow
 		if d.IsDir() || quarantine.IsTempFile(path) {
 			return nil
 		}
-		m.discover(path, false)
+		m.discover(path, false, walked)
 		return nil
 	})
 	if err != nil {
@@ -348,8 +353,9 @@ func (m *Monitor) walkRoot(root string, room int) (unreadable []string, overflow
 
 // discover starts tracking path. A rescan only marks the files it already
 // tracks (no stat); an event always examines the file, so that a change pushes
-// its deadline back.
-func (m *Monitor) discover(path string, examine bool) {
+// its deadline back. walked (files met by the walk of a rescan) tracks with
+// TrackWalked.
+func (m *Monitor) discover(path string, examine, walked bool) {
 	if !examine {
 		switch m.table.Touch(path, time.Now()) {
 		case touchSeen:
@@ -380,7 +386,12 @@ func (m *Monitor) discover(path string, examine bool) {
 		return
 	}
 	now := time.Now()
-	if m.table.Track(path, scanner.IdentityOf(info), now, now.Add(time.Duration(m.modDelay))) {
+	track := m.table.Track
+	if walked {
+		track = m.table.TrackWalked
+	}
+	admitted := track(path, scanner.IdentityOf(info), now, now.Add(time.Duration(m.modDelay)))
+	if admitted {
 		m.wakeScan()
 	}
 	if m.period == 0 {
@@ -436,7 +447,7 @@ func (m *Monitor) dispatchEvents() {
 			}
 			m.reportRootRemoved(event, reported)
 			if (event.Has(fsnotify.Create) || event.Has(fsnotify.Write)) && !quarantine.IsTempFile(event.Name) {
-				m.discover(event.Name, true)
+				m.discover(event.Name, true, false)
 			}
 		case err, ok := <-m.watcher.Errors:
 			if !ok {
@@ -568,6 +579,10 @@ const notifyTimeout = 5 * time.Second
 // runs under repMu; the events are pushed after the lock is released.
 func (m *Monitor) collectPressure(now time.Time) (notes []pressureNote) {
 	rep := m.table.TakePressure()
+	if rep.CursorlessTurns > 0 {
+		logger.Warn("monitoring table: files refused or evicted while no rotation slot was left, or inside a group of paths sharing their first bytes under their folder: they rotate without priority; raise max_tracked_memory or shorten the paths",
+			slog.Int("files", rep.CursorlessTurns), slog.Int("shared_bytes", maxCursorPath))
+	}
 	if rep.Refused > 0 || len(rep.Owners) > 0 || rep.Others > 0 {
 		notes = append(notes, pressureNote{key: HostMonitorPressure, msg: describePressure(rep)})
 		m.pressured = true
@@ -578,11 +593,8 @@ func (m *Monitor) collectPressure(now time.Time) (notes []pressureNote) {
 		notes = append(notes, pressureNote{resolution: true, key: HostMonitorPressure, msg: "monitoring table pressure ended"})
 	}
 	full := ""
-	for _, p := range rep.Owners {
-		if p.DoneBytesOverHalf {
-			full = fmt.Sprintf("the monitoring table is full of files left in INPUT by %q, admission is slowed down: remove those files from INPUT", p.Owner)
-			break
-		}
+	if rep.FullOfDone {
+		full = "the monitoring table is full of files left in INPUT, admission is slowed down: remove those files from INPUT"
 	}
 	switch {
 	case full != "":
@@ -630,6 +642,9 @@ func describePressure(rep pressureReport) string {
 	}
 	if rep.Others > 0 {
 		fmt.Fprintf(&b, "; %d more file(s) of other owners", rep.Others)
+	}
+	if rep.CursorlessTurns > 0 {
+		fmt.Fprintf(&b, "; %d file(s) were refused or evicted while no rotation slot was left, or inside a group of paths sharing their first %d bytes under their folder: they rotate without priority, raise max_tracked_memory or shorten the paths", rep.CursorlessTurns, maxCursorPath)
 	}
 	return b.String()
 }
@@ -719,7 +734,7 @@ func (m *Monitor) walkQueue() {
 			if !ok {
 				break
 			}
-			m.walkRoot(root, 0)
+			m.walkRoot(root, 0, false)
 		}
 	}
 }

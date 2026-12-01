@@ -165,7 +165,7 @@ func TestMonitor_fileModifiedWhileSubmittedIsReopenedEvenWithoutRescan(t *testin
 	om.Start() // period 0: no rescan will ever come
 	// The folder is not watched: no event can report the modification, only the
 	// comparison of the identities when the outcome arrives can.
-	om.discover(file, true)
+	om.discover(file, true, false)
 	waitFor(t, "the file to be submitted again", func() bool { return om.count(file) >= 2 })
 }
 
@@ -293,7 +293,7 @@ func BenchmarkRescanUnchanged(b *testing.B) {
 	for b.Loop() {
 		m.table.BeginRescan()
 		for _, p := range paths {
-			m.discover(p, false)
+			m.discover(p, false, false)
 		}
 		m.table.EndRescan(nil, false)
 	}
@@ -582,7 +582,7 @@ func TestFileTable_evictedRetryEntryForgetsItsFailures(t *testing.T) {
 		t.Fatalf("attempts = %d, want 1", f.attempts)
 	}
 	tab.mu.Lock()
-	tab.evict(tab.files[p], "someone else", tab.files[p].owner)
+	tab.evict(tab.files[p], tab.files[p].owner)
 	tab.mu.Unlock()
 	if _, ok := tab.Get(p); ok {
 		t.Fatal("the entry must be gone")

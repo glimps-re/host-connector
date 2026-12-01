@@ -242,7 +242,7 @@ func TestMonitor_ownersDeclaredByPluginsReachTheTable(t *testing.T) {
 	for _, p := range []string{"a/x/f.bin", "a/y/f.bin", "b/x/f.bin"} {
 		path := filepath.Join(root, p)
 		writeTestFile(t, path)
-		m.discover(path, true)
+		m.discover(path, true, false)
 	}
 	if got := m.table.Owners(); got != 3 {
 		t.Errorf("owners = %d, want 3 (depth 2 declared)", got)
@@ -269,7 +269,7 @@ func TestMonitor_eventOnlyModeReportsPressureOncePerMinute(t *testing.T) {
 		for i := range 20 {
 			path := filepath.Join(root, "owner", fmt.Sprintf("%s%d.bin", prefix, i))
 			writeTestFile(t, path)
-			m.discover(path, true)
+			m.discover(path, true, false)
 		}
 	}
 	flood("a")
@@ -308,7 +308,7 @@ func TestMonitor_eventOnlyModeReportsTheEndOfThePressure(t *testing.T) {
 	for i := range 20 {
 		path := filepath.Join(root, "owner", fmt.Sprintf("f%d.bin", i))
 		writeTestFile(t, path)
-		m.discover(path, true)
+		m.discover(path, true, false)
 	}
 	if got := len(rec.find("error", HostMonitorPressure)); got != 1 {
 		t.Fatalf("pressure events = %d, want 1", got)
@@ -380,7 +380,7 @@ func TestMonitor_goroutinesDoNotGrowWithTheFiles(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	before := runtime.NumGoroutine()
 	for i := range 50_000 {
-		m.discover(filepath.Join(root, fmt.Sprintf("u%d", i%50), fmt.Sprintf("f%d", i)), true)
+		m.discover(filepath.Join(root, fmt.Sprintf("u%d", i%50), fmt.Sprintf("f%d", i)), true, false)
 	}
 	if after := runtime.NumGoroutine(); after > before+1 {
 		t.Errorf("goroutines went from %d to %d with 50 000 waiting files", before, after)

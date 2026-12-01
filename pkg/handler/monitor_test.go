@@ -350,7 +350,7 @@ func TestMonitor_walkRoot(t *testing.T) {
 	t.Run("missing root is partial", func(t *testing.T) {
 		m := newTestMonitor(t, 0, func(string, scanner.FileIdentity) (bool, error) { return true, nil })
 		missing := filepath.Join(t.TempDir(), "missing")
-		unreadable, _ := m.walkRoot(missing, maxUnreadableDirs)
+		unreadable, _ := m.walkRoot(missing, maxUnreadableDirs, false)
 		if m.table.Len() != 0 {
 			t.Errorf("tracked = %d, want none", m.table.Len())
 		}
@@ -363,7 +363,7 @@ func TestMonitor_walkRoot(t *testing.T) {
 		f := filepath.Join(root, "d", "f.txt")
 		writeTestFile(t, f)
 		m := newTestMonitor(t, 0, func(string, scanner.FileIdentity) (bool, error) { return true, nil })
-		if u, _ := m.walkRoot(root+string(filepath.Separator), maxUnreadableDirs); len(u) != 0 {
+		if u, _ := m.walkRoot(root+string(filepath.Separator), maxUnreadableDirs, false); len(u) != 0 {
 			t.Errorf("unreadable = %v, want none", u)
 		}
 		if _, ok := m.table.Get(f); !ok || m.table.Len() != 1 {
@@ -375,7 +375,7 @@ func TestMonitor_walkRoot(t *testing.T) {
 		writeTestFile(t, filepath.Join(root, "a1.txt"))
 		writeTestFile(t, filepath.Join(root, "c", "last.txt"))
 		m := newTestMonitor(t, 0, func(string, scanner.FileIdentity) (bool, error) { return true, nil })
-		unreadable, _ := m.walkRoot(root, maxUnreadableDirs)
+		unreadable, _ := m.walkRoot(root, maxUnreadableDirs, false)
 		if m.table.Len() != 2 || len(unreadable) != 0 {
 			t.Errorf("tracked = %d, unreadable = %v", m.table.Len(), unreadable)
 		}
@@ -387,7 +387,7 @@ func TestMonitor_walkRoot(t *testing.T) {
 		if err := m.Close(); err != nil {
 			t.Fatalf("Close() error = %v", err)
 		}
-		unreadable, _ := m.walkRoot(root, maxUnreadableDirs)
+		unreadable, _ := m.walkRoot(root, maxUnreadableDirs, false)
 		if len(unreadable) == 0 {
 			t.Error("an interrupted walk must protect the root from the purge")
 		}
@@ -411,7 +411,7 @@ func TestMonitor_walkRoot(t *testing.T) {
 			}
 		}
 		m := newTestMonitor(t, 0, func(string, scanner.FileIdentity) (bool, error) { return true, nil })
-		if u, _ := m.walkRoot(root, maxUnreadableDirs); len(u) != 0 {
+		if u, _ := m.walkRoot(root, maxUnreadableDirs, false); len(u) != 0 {
 			t.Errorf("unreadable = %v, want none", u)
 		}
 		var queued []string
@@ -446,7 +446,7 @@ func TestMonitor_ignoresQuarantineTempFiles(t *testing.T) {
 		writeTestFile(t, realFile)
 		writeTestFile(t, filepath.Join(root, quarantine.TempPrefix+"real.txt-0123456789abcdef"))
 		m := newTestMonitor(t, 0, func(string, scanner.FileIdentity) (bool, error) { return true, nil })
-		if u, _ := m.walkRoot(root, maxUnreadableDirs); len(u) != 0 {
+		if u, _ := m.walkRoot(root, maxUnreadableDirs, false); len(u) != 0 {
 			t.Errorf("unreadable = %v, want none", u)
 		}
 		if _, ok := m.table.Get(realFile); !ok || m.table.Len() != 1 {

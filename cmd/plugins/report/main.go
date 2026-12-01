@@ -261,7 +261,10 @@ type ReportData struct {
 	// NbFileNotAnalyzed is the exact number of files and members not analyzed,
 	// whatever the number listed.
 	NbFileNotAnalyzed int
-	NotAnalyzedFiles  []NotAnalyzedFileData
+	// DeliveredNotAnalyzed tells that a file or a member not analyzed was moved
+	// to the destination.
+	DeliveredNotAnalyzed bool
+	NotAnalyzedFiles     []NotAnalyzedFileData
 	// More* are the numbers of rows left out of the lists, which are cut at maxRows.
 	MoreNotAnalyzed       int
 	MoreMitigatedFiles    int
@@ -362,6 +365,11 @@ func reportDataFrom(ctx context.Context, reportContext datamodel.ScanContext, re
 		// datamodel.MaxFileCount). The sums below saturate whatever Bound did: the
 		// report may not have been bounded.
 		reportData.NbFileNotAnalyzed = datamodel.AddCount(reportData.NbFileNotAnalyzed, max(report.NotAnalyzedExtractedCount, len(report.NotAnalyzedExtractedFiles)))
+		// Only the move delivers: a file blocked, in error or never moved was not,
+		// whatever its reason, and neither were the members of its archive.
+		if report.MovedTo != "" && (report.NotAnalyzedReason != "" || report.NotAnalyzedExtractedCount > 0 || len(report.NotAnalyzedExtractedFiles) > 0) {
+			reportData.DeliveredNotAnalyzed = true
+		}
 		for _, member := range report.NotAnalyzedExtractedFiles {
 			reportData.NotAnalyzedFiles = appendCapped(reportData.NotAnalyzedFiles, func() NotAnalyzedFileData {
 				return NotAnalyzedFileData{

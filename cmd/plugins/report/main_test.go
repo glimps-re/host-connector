@@ -280,6 +280,44 @@ func TestReportPlugin_GenerateHTMLReport(t *testing.T) {
 	}
 }
 
+func TestReportPlugin_conclusionSaysWhetherFilesNotAnalyzedWereDelivered(t *testing.T) {
+	const (
+		onlyClean     = "Seuls les fichiers analysés comme sains ont pu être déplacés par l'application sur le support de destination."
+		withUnchecked = "Les fichiers analysés comme sains, ainsi que les fichiers non analysés listés ci-dessous (contenu non vérifié), ont pu être déplacés par l'application sur le support de destination."
+	)
+	members := []datamodel.NotAnalyzedFile{{FileName: "big.bin", Reason: datamodel.NotAnalyzedExtractLimit}}
+	tests := []struct {
+		name    string
+		reports []datamodel.Report
+		want    string
+	}{
+		{name: "no file not analyzed", reports: []datamodel.Report{{Filename: "/in/ok.txt", MovedTo: "/out/ok.txt"}}, want: onlyClean},
+		{name: "a file passed without analysis", reports: []datamodel.Report{{Filename: "/in/big.bin", NotAnalyzedReason: datamodel.NotAnalyzedTooBig, MovedTo: "/out/big.bin"}}, want: withUnchecked},
+		{name: "a file not analyzed whose move failed", reports: []datamodel.Report{{Filename: "/in/big.bin", NotAnalyzedReason: datamodel.NotAnalyzedTooBig, Error: "the file could not be moved"}}, want: onlyClean},
+		{name: "a file not analyzed then blocked by a plugin", reports: []datamodel.Report{{Filename: "/in/big.bin", NotAnalyzedReason: datamodel.NotAnalyzedSkippedType, Malicious: true, MalwareReason: datamodel.MalwareDetected}}, want: onlyClean},
+		{name: "an archive delivered with members not analyzed", reports: []datamodel.Report{{Filename: "/in/a.zip", NotAnalyzedExtractedFiles: members, NotAnalyzedExtractedCount: 1, MovedTo: "/out/a.zip"}}, want: withUnchecked},
+		{name: "an archive blocked with members not analyzed", reports: []datamodel.Report{{Filename: "/in/a.zip", NotAnalyzedExtractedFiles: members, NotAnalyzedExtractedCount: 1, Malicious: true, MalwareReason: datamodel.TooBig}}, want: onlyClean},
+	}
+	p := newTestPlugin(t)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			buf, err := p.generateHTMLReport(mustReportData(t, datamodel.ScanContext{ScanID: "s"}, tt.reports))
+			if err != nil {
+				t.Fatal(err)
+			}
+			html := buf.String()
+			if !strings.Contains(html, tt.want) {
+				t.Errorf("HTML does not conclude with %q", tt.want)
+			}
+			for _, other := range []string{onlyClean, withUnchecked} {
+				if other != tt.want && strings.Contains(html, other) {
+					t.Errorf("HTML also concludes with %q", other)
+				}
+			}
+		})
+	}
+}
+
 func TestReportPlugin_GenerateReport(t *testing.T) {
 	p := &ReportPlugin{}
 

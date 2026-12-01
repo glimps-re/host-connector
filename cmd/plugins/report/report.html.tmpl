@@ -165,7 +165,11 @@
     <p class="kicker">Conclusion</p>
     <h1>{{ $title }}</h1>
     <p>{{ $detail }}</p>
+    {{ if .DeliveredNotAnalyzed }}
+    <p>Les fichiers analysés comme sains, ainsi que les fichiers non analysés listés ci-dessous (contenu non vérifié), ont pu être déplacés par l'application sur le support de destination.</p>
+    {{ else }}
     <p>Seuls les fichiers analysés comme sains ont pu être déplacés par l'application sur le support de destination.</p>
+    {{ end }}
 </div>
 
 <div class="tiles" id="analysis-details">

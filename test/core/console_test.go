@@ -40,7 +40,10 @@ func TestE2E_consoleStopThenStart(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			harness.Run(t, tt.scenario)
+			in := harness.Run(t, tt.scenario)
+			if !in.LogHas(cleanupLog) {
+				t.Errorf("no log %q for the stop of the console", cleanupLog)
+			}
 		})
 	}
 }

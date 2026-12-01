@@ -2653,6 +2653,7 @@ func (c *Connector) Shutdown(drain, closing context.Context) (summary ShutdownSu
 		}
 
 		c.waitForWorkers(closing)
+		logger.Info("cleanup: closing plugins and removing the work directory", slog.String("work_dir", c.GetWorkDir()))
 		summary.PluginErrors = closePlugins(closing, c.loadedPlugins)
 
 		closeErr := c.work.close()

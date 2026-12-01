@@ -108,6 +108,13 @@ func TestShutdown_sigtermStopsTheAgent(t *testing.T) {
 			if m := harness.GlobOne(t, filepath.Join(in.Work, "gmhost-*")); len(m) != 0 {
 				t.Errorf("work directory left: %v", m)
 			}
+			if !in.LogHas(cleanupLog) {
+				t.Errorf("no log %q", cleanupLog)
+			}
 		})
 	}
 }
+
+// cleanupLog is the log of Connector.Shutdown before it closes the plugins and
+// removes the work directory, whatever asked for the stop.
+const cleanupLog = "cleanup: closing plugins and removing the work directory"

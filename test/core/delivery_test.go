@@ -164,17 +164,23 @@ func TestE2E_watcherSwitch(t *testing.T) {
 // a partial file, and the test would be red for no reason.
 func TestE2E_slowUploadAndWriterThatKeepsTheFileOpen(t *testing.T) {
 	tests := []struct {
-		name              string
-		modificationDelay string
-		chunks            int
-		every             time.Duration
+		name       string
+		monitoring map[string]any
+		chunks     int
+		every      time.Duration
 	}{
-		{name: "12 chunks every 400 ms under a 5 s delay", modificationDelay: "5s", chunks: 12, every: 400 * time.Millisecond},
+		{name: "12 chunks every 400 ms under a 5 s delay", monitoring: map[string]any{"modification_delay": "5s"}, chunks: 12, every: 400 * time.Millisecond},
+		{
+			name:       "4 chunks every 2 s under a 5 s delay, watcher off",
+			monitoring: map[string]any{"modification_delay": "5s", "disable_fs_watcher": true, "period": "1s"},
+			chunks:     4,
+			every:      2 * time.Second,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			gm := gmalware.New(t)
-			in := harness.Start(t, gm, harness.Options{Config: map[string]any{"monitoring": map[string]any{"modification_delay": tt.modificationDelay}}})
+			in := harness.Start(t, gm, harness.Options{Config: map[string]any{"monitoring": tt.monitoring}})
 			path := filepath.Join(in.Input, "tom", "upload.bin")
 			f, err := os.OpenFile(filepath.Clean(path), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 			if err != nil {

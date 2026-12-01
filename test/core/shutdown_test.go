@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/glimps-re/host-connector/pkg/config"
 	"github.com/glimps-re/host-connector/test/internal/fakes/gmalware"
 	"github.com/glimps-re/host-connector/test/internal/harness"
 )
@@ -118,3 +119,42 @@ func TestShutdown_sigtermStopsTheAgent(t *testing.T) {
 // cleanupLog is the log of Connector.Shutdown before it closes the plugins and
 // removes the work directory, whatever asked for the stop.
 const cleanupLog = "cleanup: closing plugins and removing the work directory"
+
+// A SIGTERM during an analysis that ends before the drain does: the file is
+// delivered and listed in the session report written by the stop.
+func TestShutdown_anAnalysisThatEndsWithinTheDrainIsDelivered(t *testing.T) {
+	tests := []struct {
+		name    string
+		timeout string
+		delay   time.Duration
+	}{
+		{name: "a 1 s analysis under the default shutdown timeout", timeout: config.DefaultShutdownTimeout.String(), delay: time.Second},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := gmalware.New(t)
+			content := []byte("an analysis that ends during the drain")
+			g.DelayResultOf(content, tt.delay)
+			in := harness.Start(t, g, harness.Options{Timeout: tt.timeout})
+			in.Drop(t, "a.txt", content)
+			in.WaitFor(t, "the analysis to start", func() bool { return len(g.SubmittedNames(content)) > 0 })
+			in.Signal(t, syscall.SIGTERM)
+			if _, done := g.Given(gmalware.SHA256Hex(content)); done {
+				t.Fatal("the verdict was given before the SIGTERM: the analysis was not under way")
+			}
+			if _, err := in.Wait(t, 2*config.DefaultShutdownTimeout); err != nil {
+				t.Errorf("exit = %v, want code 0; log:\n%s", err, in.Stderr.String())
+			}
+			if _, done := g.Given(gmalware.SHA256Hex(content)); !done {
+				t.Error("the verdict was never given: the analysis was cut")
+			}
+			if !in.InOutput("a.txt") {
+				t.Error("the file is not in OUTPUT")
+			}
+			entries := in.ReportsOf(t, content)
+			if len(entries) != 1 || entries[0].Error != "" || entries[0].MovedTo == "" {
+				t.Errorf("session report entries = %+v, want one, delivered and without error", entries)
+			}
+		})
+	}
+}

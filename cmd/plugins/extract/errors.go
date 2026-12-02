@@ -79,7 +79,12 @@ var (
 		"Data Error in encrypted file. Wrong password?",
 		"CRC Failed in encrypted file. Wrong password?",
 	}
-	recoverableLabels = []string{"Headers Error", "Data Error", "CRC Failed", "Unexpected end of archive", "There are some data after the end of the payload data"}
+	// recoverableLabels say damage. "Unexpected end of data" is said of a gzip, xz or
+	// bzip2 cut short, which 7-Zip lists before finding it cut while extracting it.
+	recoverableLabels = []string{
+		"Headers Error", "Data Error", "CRC Failed", "Unexpected end of archive", "Unexpected end of data",
+		"There are some data after the end of the payload data",
+	}
 	// recoverableLines are the lines 7z prints alone, under its ERRORS: or WARNINGS: blocks.
 	recoverableLines = []string{
 		"Headers Error", "Data Error", "Unexpected end of archive",

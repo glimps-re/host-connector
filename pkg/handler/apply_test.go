@@ -419,6 +419,38 @@ func TestApply_warningsOnEverySuccessfulApplication(t *testing.T) {
 	}
 }
 
+// The rename and as_file warnings are raised at each configuration applied:
+// the first setup, an unchanged Configure (once, not twice) and a Start after a Stop.
+func TestApply_moveRenameAndExtractErrorAtEachApplication(t *testing.T) {
+	rec := recordEvents(t)
+	conf := validConf(t, t.TempDir())
+	conf.Actions.Move = true
+	conf.Move.Destination = t.TempDir()
+	conf.Move.Mode = string(scanner.MoveModeRename)
+	conf.UnanalyzablePolicy.ExtractError = string(scanner.PolicyAsFile)
+	h := newRunningHandler(t, conf)
+	want := func(step string, n int) {
+		t.Helper()
+		for _, key := range []events.ErrorEventType{HostMoveRename, HostExtractErrorAsFile} {
+			if got := len(rec.find("error", key)); got != n {
+				t.Errorf("after %s: %s events = %d, want %d", step, key, got, n)
+			}
+		}
+	}
+	want("the first start", 1)
+	if err := h.Configure(t.Context(), rawConf(t, conf)); err != nil {
+		t.Fatalf("Configure() error = %v", err)
+	}
+	want("a Configure", 2)
+	if err := h.Stop(t.Context()); err != nil {
+		t.Fatalf("Stop() error = %v", err)
+	}
+	if err := h.Start(t.Context()); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	want("a Start after a Stop", 3)
+}
+
 // failStart makes the start of the workers fail for the next n calls (every
 // call when n is 0) and restores it at the end of the test.
 func failStart(t *testing.T, n int) {

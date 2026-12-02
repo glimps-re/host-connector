@@ -54,12 +54,13 @@ func TestConfigure_asFileRaisesTheEventAndErrorResolvesIt(t *testing.T) {
 		t.Fatalf("events after as_file = %d, want 1", got)
 	}
 
+	before := len(rec.find("resolution", HostExtractErrorAsFile))
 	back := validConf(t, watched)
 	back.UnanalyzablePolicy.ExtractError = "error"
 	if err := h.Configure(t.Context(), rawConf(t, back)); err != nil {
 		t.Fatalf("Configure(error) error = %v", err)
 	}
-	if got := len(rec.find("resolution", HostExtractErrorAsFile)); got != 1 {
-		t.Errorf("resolutions after error = %d, want 1", got)
+	if got := len(rec.find("resolution", HostExtractErrorAsFile)) - before; got != 1 {
+		t.Errorf("resolutions raised by the Configure(error) = %d, want 1", got)
 	}
 }

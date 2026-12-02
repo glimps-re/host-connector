@@ -134,6 +134,11 @@ type Monitor struct {
 	stallClose  sync.Once
 	started     atomic.Bool
 	move        bool
+	lostMu      sync.Mutex
+	lost        map[string]bool // roots removed or renamed, not watched again yet; true once a failed watch was warned
+	rootChecks  atomic.Uint64   // completed checks of the lost roots, read by tests
+	lostWake    chan struct{}
+	rootCheck   time.Duration
 }
 
 func NewMonitor(onNewFile OnNewFileFunc, cfg Config) (*Monitor, error) {
@@ -194,6 +199,9 @@ func NewMonitor(onNewFile OnNewFileFunc, cfg Config) (*Monitor, error) {
 		seed:        maphash.MakeSeed(),
 		walkPending: make(map[string]struct{}),
 		walkWake:    make(chan struct{}, 1),
+		lost:        make(map[string]bool),
+		lostWake:    make(chan struct{}, 1),
+		rootCheck:   rootCheckInterval,
 		done:        make(chan struct{}),
 	}, nil
 }
@@ -251,6 +259,9 @@ func (m *Monitor) Start() {
 	if m.watcher != nil {
 		m.wg.Go(func() {
 			m.dispatchEvents()
+		})
+		m.wg.Go(func() {
+			m.watchLostRoots()
 		})
 	}
 	if m.period != 0 {
@@ -345,6 +356,15 @@ func (m *Monitor) walkRoot(root string, room int, walked bool) (unreadable []str
 		unreadable = append(unreadable, dir)
 	}
 	root = filepath.Clean(root)
+	if !walked {
+		// The walk of an event or of a root watched again must not follow a
+		// root swapped for a link since it was queued: it would track files
+		// out of the tree. Best effort, the swap can still happen after this check.
+		if info, err := os.Lstat(root); err == nil && pathutil.IsLinkLike(info.Mode()) {
+			logger.Warn("link to a folder ignored", slog.String("path", root))
+			return nil, false, 0
+		}
+	}
 	// The trailing separator makes WalkDir follow a root that is a symlink.
 	walkPath := withSeparator(root)
 	warns, skipped := 0, 0
@@ -484,7 +504,8 @@ func withSeparator(path string) string {
 // dispatchEvents reads filesystem events from the watcher and queue these files for scanning.
 // Returns when m.done or a watcher channel is closed.
 func (m *Monitor) dispatchEvents() {
-	reported := make(map[string]struct{})
+	var lastConsole time.Time
+	muted := 0
 	for {
 		select {
 		case <-m.done:
@@ -496,7 +517,7 @@ func (m *Monitor) dispatchEvents() {
 			if m.skip != nil && m.skip(event.Name) {
 				continue
 			}
-			m.reportRootRemoved(event, reported)
+			m.reportRootRemoved(event)
 			if (event.Has(fsnotify.Create) || event.Has(fsnotify.Write)) && !quarantine.IsTempFile(event.Name) {
 				m.discover(event.Name, true, false)
 			}
@@ -505,20 +526,44 @@ func (m *Monitor) dispatchEvents() {
 				return
 			}
 			logger.Error(watcherErrorMsg, slog.String("error", err.Error()))
+			// An event queue overflow repeats as fast as events come: the console
+			// gets at most one line per minReportInterval.
+			if now := time.Now(); now.Sub(lastConsole) >= minReportInterval {
+				consoleLogger.Error(watcherErrorConsole(err.Error(), muted))
+				lastConsole, muted = now, 0
+			} else {
+				muted++
+			}
 		}
 	}
+}
+
+func watcherErrorConsole(text string, muted int) string {
+	msg := watcherErrorMsg + ": " + text
+	if muted > 0 {
+		msg += fmt.Sprintf(" (%d more watcher error(s) since the last one reported here)", muted)
+	}
+	return msg
 }
 
 const (
 	watcherErrorMsg = "watcher error"
 	// watchedFolderRemovedPrefix starts the error text logged when a watched folder is removed.
 	watchedFolderRemovedPrefix = "watched folder removed: "
+	// watchedFolderBackMsg starts the log raised when a removed watched folder is watched again.
+	watchedFolderBackMsg = "watched folder is back"
+
+	// rootCheckInterval spaces the checks of a removed watched folder: one Lstat
+	// per removed folder, and at most one removal and one recovery logged per
+	// folder and interval when a folder is removed and recreated in a loop.
+	rootCheckInterval = 10 * time.Second
 )
 
-// reportRootRemoved logs an error when a watched root is removed or renamed.
-// The root stays in m.paths and is not watched again if it is recreated: the
-// watch is gone with the folder, until a restart or a reconfiguration.
-func (m *Monitor) reportRootRemoved(event fsnotify.Event, reported map[string]struct{}) {
+// reportRootRemoved logs an error, to the console too, when a watched root is
+// removed or renamed, and hands the root to watchLostRoots, which watches it
+// again once it is back. Once per loss: a nested root removed and recreated in
+// a loop is logged again only after it was watched again.
+func (m *Monitor) reportRootRemoved(event fsnotify.Event) {
 	if !event.Has(fsnotify.Remove) && !event.Has(fsnotify.Rename) {
 		return
 	}
@@ -526,12 +571,146 @@ func (m *Monitor) reportRootRemoved(event fsnotify.Event, reported map[string]st
 	if _, ok := m.paths.Load(name); !ok {
 		return
 	}
-	// Once per root: a nested root could otherwise be removed and recreated in a loop to flood the log.
-	if _, dup := reported[name]; dup {
+	m.lostMu.Lock()
+	_, dup := m.lost[name]
+	if !dup {
+		m.lost[name] = false
+	}
+	m.lostMu.Unlock()
+	if dup {
 		return
 	}
-	reported[name] = struct{}{}
 	logger.Error(watcherErrorMsg, slog.String("error", watchedFolderRemovedPrefix+name))
+	consoleLogger.Error(watcherErrorMsg + ": " + watchedFolderRemovedPrefix + name)
+	select {
+	case m.lostWake <- struct{}{}:
+	default:
+	}
+}
+
+// watchLostRoots checks every rootCheck the roots that were removed, and
+// watches again those that are back. Its ticker only runs while a root is lost.
+func (m *Monitor) watchLostRoots() {
+	var ticker *time.Ticker
+	var tick <-chan time.Time
+	defer func() {
+		if ticker != nil {
+			ticker.Stop()
+		}
+	}()
+	for {
+		select {
+		case <-m.done:
+			return
+		case <-m.lostWake:
+			m.dropLostWatches()
+			if ticker == nil {
+				ticker = time.NewTicker(m.rootCheck)
+				tick = ticker.C
+			}
+			continue
+		case <-tick:
+		}
+		if m.recoverRoots() == 0 {
+			ticker.Stop()
+			ticker, tick = nil, nil
+		}
+	}
+}
+
+// dropLostWatches removes the watches left below the lost roots: the
+// sub-folders of a renamed root stay watched under their old names, and would
+// report the files of the moved folder as if they were still under the root.
+func (m *Monitor) dropLostWatches() {
+	m.lostMu.Lock()
+	roots := slices.Collect(maps.Keys(m.lost))
+	m.lostMu.Unlock()
+	for _, root := range roots {
+		m.dropWatches(root)
+	}
+}
+
+// recoverRoots watches again the lost roots that are folders again, and walks
+// them: their files may predate the new watch. It returns how many stay lost.
+func (m *Monitor) recoverRoots() (left int) {
+	defer m.rootChecks.Add(1)
+	m.lostMu.Lock()
+	roots := slices.Collect(maps.Keys(m.lost))
+	m.lostMu.Unlock()
+	for _, root := range roots {
+		// Out of lost while it is watched again: a removal seen meanwhile is a
+		// new loss, reported and checked again, not a duplicate of this one.
+		m.lostMu.Lock()
+		warned := m.lost[root]
+		delete(m.lost, root)
+		m.lostMu.Unlock()
+		err := m.rewatch(root)
+		if err == nil {
+			logger.Warn(watchedFolderBackMsg, slog.String("path", root))
+			consoleLogger.Warn(watchedFolderBackMsg + ": " + root + " is watched again")
+			m.preScanPath(root)
+			continue
+		}
+		left++
+		if !warned && !errors.Is(err, errRootNotBack) {
+			warned = true
+			msg := fmt.Sprintf("watched folder is back but cannot be watched: %s; it is checked again every %s", err, m.rootCheck)
+			logger.Warn(msg)
+			consoleLogger.Warn(msg)
+		}
+		m.lostMu.Lock()
+		if _, again := m.lost[root]; !again {
+			m.lost[root] = warned
+		}
+		m.lostMu.Unlock()
+	}
+	return left
+}
+
+// errRootNotBack tells that a lost root is not a folder again.
+var errRootNotBack = errors.New("not a folder")
+
+// rewatch places the watches of root again when it is a folder again. The
+// watches a renamed root left under its old names are dropped first.
+func (m *Monitor) rewatch(root string) error {
+	info, err := os.Lstat(root)
+	if err != nil || !info.IsDir() || pathutil.IsLinkLike(info.Mode()) {
+		return errRootNotBack
+	}
+	m.dropWatches(root)
+	return m.watchRoot(root)
+}
+
+func (m *Monitor) dropWatches(root string) {
+	if err := m.watcher.RemoveRecursive(root); err != nil && !errors.Is(err, fsnotify.ErrNonExistentWatch) {
+		logger.Debug("could not drop the watches of a watched folder", slog.String("path", root), slog.String("error", err.Error()))
+	}
+}
+
+// watchRoot refuses a root that does not exist or is a link (refuseLinkRoot),
+// then places its watches. The root is examined again once they are placed: a
+// root swapped meanwhile (for a link to /etc, say) loses its watches and is
+// refused, or the walk that follows would lead out of the tree. A file root is
+// never lost: rfsnotify only watches folders, so no removal event names it.
+func (m *Monitor) watchRoot(root string) error {
+	before, err := refuseLinkRoot(root)
+	if err != nil {
+		return err
+	}
+	if m.watcher == nil {
+		return nil
+	}
+	// Partial watches are kept on failure: below a nested root they are also
+	// those of the enclosing root.
+	if err := m.watcher.AddRecursive(root); err != nil {
+		return fmt.Errorf("error watching %s: %w", root, err)
+	}
+	after, err := os.Lstat(root)
+	if err != nil || pathutil.IsLinkLike(after.Mode()) || !os.SameFile(before, after) {
+		m.dropWatches(root)
+		return fmt.Errorf("error watching %s: the watched path was replaced while its watches were placed", root)
+	}
+	return nil
 }
 
 // scanFiles is the only goroutine that owns the deadlines: one timer, set to the
@@ -782,15 +961,15 @@ func describePressure(rep pressureReport) string {
 // a Windows junction: only the last component is checked, a link in a parent
 // folder is accepted. Best effort: a root swapped for a link after the check is
 // followed.
-func refuseLinkRoot(path string) error {
+func refuseLinkRoot(path string) (fs.FileInfo, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
-		return fmt.Errorf("error watching %s: %w", path, err)
+		return nil, fmt.Errorf("error watching %s: %w", path, err)
 	}
 	if pathutil.IsLinkLike(info.Mode()) {
-		return fmt.Errorf("error watching %s: the watched path is a symbolic link, configure the folder it points to", path)
+		return nil, fmt.Errorf("error watching %s: the watched path is a symbolic link, configure the folder it points to", path)
 	}
-	return nil
+	return info, nil
 }
 
 // Add watches path, made absolute. It refuses a path that does not exist or
@@ -806,13 +985,8 @@ func (m *Monitor) Add(path string) error {
 	if _, ok := m.paths.Load(path); ok {
 		return nil
 	}
-	if err := refuseLinkRoot(path); err != nil {
+	if err := m.watchRoot(path); err != nil {
 		return err
-	}
-	if m.watcher != nil {
-		if err := m.watcher.AddRecursive(path); err != nil {
-			return fmt.Errorf("error watching %s: %w", path, err)
-		}
 	}
 	m.paths.Store(path, struct{}{})
 	if m.preScan && m.started.Load() {

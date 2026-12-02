@@ -301,6 +301,8 @@ func (h *Handler) commit(ctx context.Context, conf *config.Config) {
 	if e := eventHandler.NotifyResolution(ctx, "config setup succeeded", HostConfigError, events.GMalwareConfigError); e != nil {
 		logger.Warn("could not push resolution event to connector manager", slog.String("error", e.Error()))
 	}
+	h.reportMoveMode(ctx, conf)
+	h.reportExtractErrorPolicy(ctx, conf)
 }
 
 // failSetup stops everything and arms the next Start to apply the
@@ -497,7 +499,7 @@ func checkWatchRoots(paths []string) error {
 		if err != nil {
 			return fmt.Errorf("error watching %s: %w", path, err)
 		}
-		if err := refuseLinkRoot(abs); err != nil {
+		if _, err := refuseLinkRoot(abs); err != nil {
 			return err
 		}
 	}

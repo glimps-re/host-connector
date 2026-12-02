@@ -35,7 +35,8 @@ type Expectations struct {
 	archives    map[string][][]byte
 	released    map[releasedFile]bool
 	// QuarantineOff tells that the quarantine action is off in the run: a
-	// detection report in OUTPUT then names no container.
+	// detection report in OUTPUT then names no container, its mitigation ID is
+	// the SHA-256 of the file.
 	QuarantineOff bool
 	flagged       map[string]bool
 	lostByCrash   map[string]bool
@@ -254,7 +255,10 @@ func lockReportViolations(rel, path string, size int64, spec checkSpec, gm *gmal
 	if quarantineDir == "" || !isSHA256(r.SHA256) {
 		return append(violations, rel+": lock report with no verifiable SHA256")
 	}
-	if spec.QuarantineOff && r.MitigationID == "" {
+	// With the quarantine off, nothing holds the file: the log action names the
+	// detection by the SHA-256 of the file, the console refusing an event without
+	// an element id. An older report has no id at all.
+	if spec.QuarantineOff && (r.MitigationID == "" || r.MitigationID == r.SHA256) {
 		return violations
 	}
 	id := hcquarantine.ComputeCacheID(r.Filename, r.SHA256)

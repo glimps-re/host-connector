@@ -600,23 +600,45 @@ func TestOutputViolations_lockReportOfARestoredMalware(t *testing.T) {
 // A lock report padded past the bound cannot hide data behind the cap of the
 // read, and a lock report that is itself a programmed malware is flagged.
 // With the quarantine off, the detection report of a file left in place names
-// no container: accepted only when the scenario declares the quarantine off.
-func TestOutputViolations_lockReportWithoutContainerWhenTheQuarantineIsOff(t *testing.T) {
+// no container and carries the SHA-256 of the file as mitigation ID (or no ID):
+// accepted only when the scenario declares the quarantine off, and the ID of
+// a container or of another file is still flagged.
+func TestOutputViolations_lockReportMitigationIDWhenTheQuarantineIsOff(t *testing.T) {
 	bad := []byte("a malware")
 	sum := gmalware.SHA256Hex(bad)
-	report := `{"filename":"` + inputBadPath + `","sha256":"` + sum + `","malicious":true}`
-	for _, off := range []bool{false, true} {
-		f := newFixture(t)
-		f.gm.MarkMalicious(bad)
-		f.spec.QuarantineOff = off
-		f.deliver("bad.txt-lockreport211126_0818.json", []byte(report))
-		got := f.violations()
-		if off && got != "" {
-			t.Errorf("quarantine off: violations = %q, want none", got)
-		}
-		if !off && !strings.Contains(got, "mitigation ID") {
-			t.Errorf("quarantine on: violations = %q, want the missing mitigation ID flagged", got)
-		}
+	containerID := hcquarantine.ComputeCacheID(inputBadPath, sum)
+	otherSum := gmalware.SHA256Hex([]byte("another file"))
+	tests := []struct {
+		name string
+		id   string
+		off  bool
+		want []string
+	}{
+		{name: "quarantine off, no mitigation ID", off: true},
+		{name: "quarantine off, the SHA-256 of the file", id: sum, off: true},
+		{name: "quarantine off, the ID of a container", id: containerID, off: true, want: []string{"not in the quarantine"}},
+		{name: "quarantine off, the SHA-256 of another file", id: otherSum, off: true, want: []string{"mitigation ID"}},
+		{name: "quarantine on, no mitigation ID", want: []string{"mitigation ID", "not in the quarantine"}},
+		{name: "quarantine on, the SHA-256 of the file", id: sum, want: []string{"mitigation ID", "not in the quarantine"}},
+		{name: "quarantine on, the ID of a missing container", id: containerID, want: []string{"not in the quarantine"}},
+		{name: "quarantine on, the SHA-256 of another file", id: otherSum, want: []string{"mitigation ID"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.gm.MarkMalicious(bad)
+			f.spec.QuarantineOff = tt.off
+			f.deliver("bad.txt-lockreport211126_0818.json", []byte(`{"filename":"`+inputBadPath+`","sha256":"`+sum+`","malicious":true,"mitigation-id":"`+tt.id+`"}`))
+			got := f.violations()
+			if len(tt.want) == 0 && got != "" {
+				t.Errorf("violations = %q, want none", got)
+			}
+			for _, w := range tt.want {
+				if !strings.Contains(got, w) {
+					t.Errorf("violations = %q, want one containing %q", got, w)
+				}
+			}
+		})
 	}
 }
 

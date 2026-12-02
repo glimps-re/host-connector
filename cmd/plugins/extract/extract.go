@@ -273,7 +273,7 @@ func (sze *sevenZipExtract) list(ctx context.Context, archivePath string, passwo
 			failed = true
 			continue
 		case errors.Is(err, errEncryptionHint):
-			trace.hintRuns++
+			trace.hint(pwd, false)
 			failed = true
 			continue
 		default:
@@ -309,10 +309,62 @@ func offsetRefused(sink *listSink, failed bool, err error) bool {
 
 // encTrace is what the passwords tried said about an archive: how many runs
 // said a password is wrong for sure, how many only failed in a way an encryption
-// can explain, and whether a member was extracted cleanly.
+// can explain, and whether a member was extracted cleanly. The runs with
+// noPassword are kept apart until the listing is read (see settleProbe).
 type encTrace struct {
 	wrong, hintRuns int
 	extracted       bool
+	probeHints      int
+	probeExtracted  bool
+}
+
+// hint records a run with the password pwd that only failed in a way an
+// encryption can explain; extracted tells whether it extracted other members.
+func (t *encTrace) hint(pwd string, extracted bool) {
+	if pwd == "" {
+		t.probeHints++
+		t.probeExtracted = t.probeExtracted || extracted
+		return
+	}
+	t.hintRuns++
+	t.extracted = t.extracted || extracted
+}
+
+// clean records a batch that the password pwd extracted cleanly.
+func (t *encTrace) clean(pwd string) {
+	if pwd == "" {
+		t.probeExtracted = true
+		return
+	}
+	t.extracted = true
+}
+
+// settleProbe folds the hint runs of noPassword into the trace. noPassword is
+// known to no archive, so in a zip a member of which says it is encrypted such a
+// run is a wrong password that passed the check by chance (ZipCrypto checks a
+// password with one byte: about one random password in 256 passes it, then
+// fails on the data), counted as a wrong password. Otherwise it is a hint
+// like any other: 7z AES and rar have no such check, every wrong password fails
+// on the data, and a plain member beside a dummy encrypted one must stay damage.
+// A failure under a configured password is never folded: that password may be
+// the right one and the archive damaged.
+func (t *encTrace) settleProbe(zipEncrypted bool) {
+	if zipEncrypted {
+		t.wrong += t.probeHints
+	} else {
+		t.hintRuns += t.probeHints
+		t.extracted = t.extracted || t.probeExtracted
+	}
+	t.probeHints, t.probeExtracted = 0, false
+}
+
+// withoutHints decides a trace in which no run only suggested an encryption: a
+// password refused for sure is an encryption unless a member was extracted.
+func (t *encTrace) withoutHints(err error) error {
+	if t.wrong > 0 && !t.extracted {
+		return ErrInvalidPassword
+	}
+	return err
 }
 
 // decideEncryption settles the failure of every password.
@@ -334,15 +386,12 @@ type encTrace struct {
 // were extracted before: the archive is encrypted. A 7z archive every member of
 // which is corrupted, with a known password, cannot be told from an unknown
 // password: it is taken for encrypted. A 7z archive that mixes a member with an
-// unknown password and a plain one is an extraction error. ZipCrypto checks a
-// password with one byte: about one wrong password in 256 passes the check of a
-// member and then fails on its data, as a run of hints.
+// unknown password and a plain one is an extraction error. A hint run of
+// noPassword is settled by settleProbe once the listing is read.
 func (sze *sevenZipExtract) decideEncryption(ctx context.Context, archivePath string, trace encTrace, entries int, err error) error {
-	if trace.hintRuns == 0 {
-		if trace.wrong > 0 && !trace.extracted {
-			return ErrInvalidPassword
-		}
-		return err
+	if trace.hintRuns == 0 && trace.probeHints == 0 {
+		trace.settleProbe(false) // folds a batch extracted by noPassword into extracted
+		return trace.withoutHints(err)
 	}
 	failure := err
 	if !errors.Is(failure, errEncryptionHint) {
@@ -357,6 +406,11 @@ func (sze *sevenZipExtract) decideEncryption(ctx context.Context, archivePath st
 	case infoErr != nil:
 		sze.logger.Warn("the technical listing of an archive is not as expected", slog.String("error", infoErr.Error()))
 		return failure
+	}
+	trace.settleProbe(info.encrypted && info.zip)
+	switch {
+	case trace.hintRuns == 0:
+		return trace.withoutHints(err)
 	case trace.extracted || info.zip:
 		return failure
 	case info.encrypted || trace.wrong > 0:
@@ -590,7 +644,7 @@ func (sze *sevenZipExtract) checkOnly(ctx context.Context, archivePath string, l
 		trace.wrong++
 		res.dataFailure = true
 	case errors.Is(runErr, errEncryptionHint):
-		trace.hintRuns++
+		trace.hint("", false)
 		res.dataFailure = true
 	case errors.Is(runErr, errSevenZipRecoverable):
 		nopw.recoverableAnomaly(&res.anomalies, "test", runErr)
@@ -883,18 +937,16 @@ PASSWORD_LOOP:
 			switch {
 			case err == nil:
 				extraction.passwordUsed = pwd
-				trace.extracted = true
+				trace.clean(pwd)
 			case errors.Is(err, ErrInvalidPassword), errors.Is(err, errEncryptionHint):
 				extraction.dataFailure = true
 				if errors.Is(err, ErrInvalidPassword) {
 					trace.wrong++
 				} else {
-					trace.hintRuns++
 					// A hint run that failed on fewer members than the batch held
 					// extracted the others cleanly: the password opened the archive.
-					if hint, ok := errors.AsType[*encryptionHintError](err); ok && hint.members > 0 && hint.members < extraction.batchData(batch) {
-						trace.extracted = true
-					}
+					herr, ok := errors.AsType[*encryptionHintError](err)
+					trace.hint(pwd, ok && herr.members > 0 && herr.members < extraction.batchData(batch))
 				}
 				if rmErr := os.RemoveAll(extractLocation); rmErr != nil {
 					return rmErr

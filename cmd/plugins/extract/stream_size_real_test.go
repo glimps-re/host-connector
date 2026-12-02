@@ -412,7 +412,6 @@ func TestHonestGzipOfZeros_isValid(t *testing.T) {
 // the listing, nothing written, whether its header tells the truth or not.
 func TestRealSevenZip_aGzipBombWithinTheBudgetIsStillRefusedAtTheListing(t *testing.T) {
 	requireRoomForABomb(t)
-	limits := plugins.ExtractLimits{MaxFileSize: 4 << 30, MaxFiles: 100, MaxTotalSize: 4 << 30}
 	build := map[string]func(t *testing.T) []byte{
 		"honest 3.25 GiB of zeros": func(t *testing.T) []byte { return honestGzipOfZeros(t, 3328) },
 		"1 KiB announcing 3.75 GiB": func(t *testing.T) []byte {
@@ -424,7 +423,7 @@ func TestRealSevenZip_aGzipBombWithinTheBudgetIsStillRefusedAtTheListing(t *test
 			path := writeFixture(t, "bomb.gz", mk(t))
 			out := t.TempDir()
 			peak := peakWatcher(t, out)
-			ex, err := realPlugin(t).ExtractFile(path, out, limits)
+			ex, err := realPlugin(t).ExtractFile(path, out, fourGiBLimits)
 			requireNoLimitSkip(t, ex)
 			requireAnomaly(t, ex, err, path)
 			if len(ex.Files) != 0 {

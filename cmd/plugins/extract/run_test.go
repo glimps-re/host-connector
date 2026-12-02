@@ -135,6 +135,9 @@ func bigConfig(sze *sevenZipExtract) {
 
 var openLimits = plugins.ExtractLimits{MaxFileSize: 1 << 20, MaxFiles: 100, MaxTotalSize: 1 << 30}
 
+// fourGiBLimits let a declared size over extractrule.ZipBombThreshold be weighed.
+var fourGiBLimits = plugins.ExtractLimits{MaxFileSize: 4 << 30, MaxFiles: 100, MaxTotalSize: 4 << 30}
+
 func TestListAndExtractDisableWildcardsWithSpd(t *testing.T) {
 	record := filepath.Join(t.TempDir(), "args")
 	sze := scriptFor(t, listing(nil, listingLine("a.txt", 3)), `printf abc > "$out/a.txt"`, record)

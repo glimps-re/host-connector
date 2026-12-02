@@ -1,0 +1,186 @@
+package monitorstate
+
+import (
+	"context"
+	"log/slog"
+	"slices"
+	"time"
+)
+
+func (s *Store) enqueue(o op) {
+	if s.closing.Load() {
+		s.dropped.Add(1)
+		return
+	}
+	select {
+	case s.ops <- o:
+	default:
+		s.dropped.Add(1)
+	}
+}
+
+// run is the single writer: it applies the queue in order, by batches of at
+// most batchMax operations or every batchInterval.
+func (s *Store) run(ctx context.Context) {
+	defer close(s.done)
+	batch := make([]op, 0, batchMax)
+	timer := time.NewTimer(s.batchInterval)
+	timer.Stop()
+	for {
+		select {
+		case o := <-s.ops:
+			batch = append(batch, o)
+		case <-s.stop:
+			s.drain(ctx, batch)
+			return
+		}
+		timer.Reset(s.batchInterval)
+	fill:
+		for len(batch) < batchMax {
+			select {
+			case o := <-s.ops:
+				batch = append(batch, o)
+			case <-timer.C:
+				break fill
+			case <-s.stop:
+				timer.Stop()
+				s.drain(ctx, batch)
+				return
+			}
+		}
+		timer.Stop()
+		s.apply(ctx, batch)
+		clear(batch)
+		batch = batch[:0]
+	}
+}
+
+// drain applies what is left until the queue is empty or the close deadline
+// passes; what remains then is dropped.
+func (s *Store) drain(ctx context.Context, batch []op) {
+	ctx, cancel := context.WithDeadline(ctx, s.deadline)
+	defer cancel()
+	for {
+	fill:
+		for len(batch) < batchMax {
+			select {
+			case o := <-s.ops:
+				batch = append(batch, o)
+			default:
+				break fill
+			}
+		}
+		if len(batch) == 0 {
+			return
+		}
+		if ctx.Err() != nil {
+			s.dropped.Add(int64(len(batch) + len(s.ops)))
+			return
+		}
+		s.apply(ctx, batch)
+		clear(batch)
+		batch = batch[:0]
+	}
+}
+
+func (s *Store) apply(ctx context.Context, batch []op) {
+	if err := s.lock(ctx); err != nil {
+		s.dropped.Add(int64(len(batch)))
+		return
+	}
+	defer s.unlock()
+	if s.usable() != nil {
+		return
+	}
+	batch = slices.DeleteFunc(batch, func(o op) bool { return !s.current(o.b) })
+	n := len(batch)
+	if n == 0 {
+		return
+	}
+	err := s.write(ctx, batch)
+	if isFull(err) {
+		s.prune(ctx)
+		err = s.write(ctx, batch)
+	}
+	if err == nil {
+		return
+	}
+	if isCorrupt(s.noteError(err)) {
+		return
+	}
+	s.dropped.Add(int64(n))
+	slog.Warn("cannot record analyzed files in the monitor state database: they will be analyzed again",
+		slog.String("file", s.path), slog.Int("operations", n), slog.String("error", err.Error()))
+}
+
+// current is called with the gate held: only the bindings of the bound
+// fingerprint may write.
+func (s *Store) current(b *Binding) bool { return s.bound && b.fp == s.fp }
+
+func (s *Store) write(ctx context.Context, batch []op) error {
+	return s.inTx(ctx, func() error {
+		for i := range batch {
+			o := &batch[i]
+			var err error
+			if o.del {
+				_, err = s.q.del.ExecContext(ctx, []byte(o.p))
+			} else {
+				r := o.r
+				_, err = s.q.upsert.ExecContext(ctx, []byte(o.p), inoColumn(r.Ino), r.Size, r.ModTime, r.ChangeTime,
+					r.Analyzed, r.RetryAt, int64(r.Attempts), int64(r.Resource))
+			}
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// prune removes pruneBatch rows in key order from the sweep cursor, in their
+// own transaction so that the retried batch can reuse the freed pages; when
+// nothing follows the cursor it starts again from the beginning. A table of
+// fewer than pruneBatch rows after the cursor is emptied up to its end. It is
+// called with the gate held.
+func (s *Store) prune(ctx context.Context) {
+	if s.pruneFromCursor(ctx) == 0 && s.cursor == nil {
+		s.pruneFromCursor(ctx)
+	}
+}
+
+func (s *Store) pruneFromCursor(ctx context.Context) (removed int64) {
+	n, edge, err := s.lastValidKey(ctx, s.cursor, pruneBatch)
+	if err != nil {
+		slog.Warn("cannot prune the monitor state database", slog.String("file", s.path), slog.String("error", s.noteError(err).Error()))
+		return 0
+	}
+	query, args := sqlAllRows, []any{}
+	switch {
+	case n < pruneBatch:
+		edge = nil
+	case edge == nil:
+		// Only invalid rows in the window: no key bounds them, and the
+		// sweep would delete them anyway.
+		query, args = sqlBadRows, []any{maxPath}
+	}
+	err = s.inTx(ctx, func() error {
+		var err error
+		removed, err = s.deleteRange(ctx, query, args, s.cursor, edge, "<=")
+		return err
+	})
+	if err != nil {
+		slog.Warn("cannot prune the monitor state database", slog.String("file", s.path), slog.String("error", s.noteError(err).Error()))
+		return 0
+	}
+	s.cursor = edge
+	if removed == 0 {
+		return 0
+	}
+	level := slog.LevelDebug
+	if s.pruned.Add(removed) == removed {
+		level = slog.LevelWarn
+	}
+	slog.Log(ctx, level, "the monitor state database reached its cap: records were dropped, those files will be analyzed again",
+		slog.String("file", s.path), slog.Int64("records", removed))
+	return removed
+}

@@ -51,6 +51,9 @@ type Handler struct {
 	remindDone   chan struct{}
 	lastRejected string
 
+	// pause is shared with every monitor built, never replaced.
+	pause pauseGate
+
 	// validatePlugins replaces scanner.ValidatePlugins when set (tests).
 	validatePlugins func([]scanner.PluginConfig, *scanner.ValidationContext) error
 	// loadPlugins replaces the loading of the plugins into the connector when set

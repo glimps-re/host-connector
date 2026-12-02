@@ -438,6 +438,7 @@ func (h *Handler) install(ctx context.Context, conf *config.Config, p *prepared,
 		ModDelay:       conf.Monitoring.ModificationDelay,
 		FollowSymlinks: conf.FollowSymlinks,
 		moveProcessed:  conf.Actions.Move,
+		pause:          &h.pause,
 
 		MaxTrackedBytes: p.maxTracked,
 		QuotaPercent:    conf.Monitoring.MaxTrackedDirPercent,

@@ -71,6 +71,9 @@ type Config struct {
 	// only chooses the advice of the table-full event. Unexported on purpose:
 	// set by apply.
 	moveProcessed bool
+	// pause holds the hand-over of files to analysis; nil takes an open gate.
+	// Unexported on purpose: set by apply from the Handler.
+	pause *pauseGate
 }
 
 const (
@@ -139,6 +142,7 @@ type Monitor struct {
 	rootChecks  atomic.Uint64   // completed checks of the lost roots, read by tests
 	lostWake    chan struct{}
 	rootCheck   time.Duration
+	pause       *pauseGate
 }
 
 func NewMonitor(onNewFile OnNewFileFunc, cfg Config) (*Monitor, error) {
@@ -178,6 +182,10 @@ func NewMonitor(onNewFile OnNewFileFunc, cfg Config) (*Monitor, error) {
 	warnShortModDelay(time.Duration(cfg.ModDelay))
 	ctx := context.WithoutCancel(base)
 	stallCtx, stallCancel := context.WithCancel(ctx)
+	gate := cfg.pause
+	if gate == nil {
+		gate = &pauseGate{}
+	}
 	return &Monitor{
 		ctx:         ctx,
 		stallCtx:    stallCtx,
@@ -188,6 +196,7 @@ func NewMonitor(onNewFile OnNewFileFunc, cfg Config) (*Monitor, error) {
 		cb:          onNewFile,
 		skip:        cfg.Skip,
 		move:        cfg.moveProcessed,
+		pause:       gate,
 		stat:        statFor(cfg.FollowSymlinks),
 		now:         time.Now,
 		preScan:     cfg.PreScan,
@@ -725,16 +734,26 @@ func (m *Monitor) scanFiles() {
 			default:
 			}
 		}
-		if next, ok := m.table.NextDeadline(); ok {
-			timer.Reset(max(time.Until(next), 0))
-		} else {
-			timer.Reset(time.Hour)
+		// Paused: no timer on deadlines that pass meanwhile, they stay due.
+		resumed := m.pause.waitCh()
+		var due <-chan time.Time
+		if resumed == nil {
+			if next, ok := m.table.NextDeadline(); ok {
+				timer.Reset(max(time.Until(next), 0))
+			} else {
+				timer.Reset(time.Hour)
+			}
+			due = timer.C
 		}
 		select {
 		case <-m.done:
 			return
+		case <-resumed:
 		case <-m.wake:
-		case <-timer.C:
+			if resumed != nil && m.period == 0 {
+				m.reportPressureIfDue(m.now())
+			}
+		case <-due:
 			m.processDue()
 		}
 	}
@@ -754,6 +773,9 @@ func (m *Monitor) watchStall() {
 		case <-m.done:
 			return
 		case now := <-ticker.C:
+			if due, since := m.pause.remindDue(now); due {
+				logger.Error(pausedMsg, slog.Duration("paused_for", now.Sub(since).Round(time.Second)))
+			}
 			m.checkStall(now)
 		}
 	}
@@ -762,8 +784,16 @@ func (m *Monitor) watchStall() {
 // checkStall tells the operator when files wait for analysis while none was
 // handed to it for stallWindow although files are refused or evicted, and when
 // that ends. It pushes on transitions only and is called by watchStall alone.
+// A pause is wanted, not a stall: the state is kept while paused and the window
+// starts again at the resume.
 func (m *Monitor) checkStall(now time.Time) {
+	if m.pause.waitCh() != nil {
+		return
+	}
 	info := m.table.Stall()
+	if resumed := m.pause.lastResume(); !info.StarvedSince.IsZero() && resumed.After(info.StarvedSince) {
+		info.StarvedSince = resumed
+	}
 	stalled := info.Waiting > 0 && !info.StarvedSince.IsZero() && now.Sub(info.StarvedSince) >= m.stallWindow()
 	if stalled == m.stalled {
 		return
@@ -815,6 +845,9 @@ func (m *Monitor) processDue() {
 		case <-m.done:
 			return
 		default:
+		}
+		if m.pause.waitCh() != nil {
+			return
 		}
 		path, stamp, ok := m.table.PopDue(m.now())
 		if !ok {

@@ -43,6 +43,12 @@ type Console struct {
 
 	// polls counts the requests for tasks being answered.
 	polls atomic.Int32
+	// served counts the requests for tasks answered with their tasks.
+	served atomic.Int64
+	// failure is the status every route answers in place of serving, 0 when the
+	// console serves; refused counts the requests answered so.
+	failure atomic.Int64
+	refused atomic.Int64
 
 	mu     sync.Mutex
 	config map[string]any
@@ -84,6 +90,14 @@ func (c *Console) serve(w http.ResponseWriter, r *http.Request) {
 		c.protocolError(w, "%s with the authorization %q", route, r.Header.Get("Authorization"))
 		return
 	}
+	if status := int(c.failure.Load()); status != 0 {
+		c.refused.Add(1)
+		c.Drain(r, maxFakeEvent)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		c.Text(w, r, failureBody(status))
+		return
+	}
 	switch route {
 	case "register":
 		c.JSON(w, r, map[string]any{"stopped": false, "config": c.currentConfig(), "unresolved_errors": map[string]string{}})
@@ -111,6 +125,7 @@ func (c *Console) serve(w http.ResponseWriter, r *http.Request) {
 		if !c.JSON(w, r, map[string]any{"tasks": pending}) {
 			return
 		}
+		c.served.Add(1)
 		c.mu.Lock()
 		c.tasks = slices.DeleteFunc(c.tasks, func(t map[string]any) bool {
 			return slices.ContainsFunc(pending, func(p map[string]any) bool { return p["id"] == t["id"] })
@@ -166,6 +181,37 @@ func (c *Console) Push(t *testing.T, action string, content any) string {
 	c.tasks = append(c.tasks, task)
 	return id
 }
+
+// revokedBody is what the connector manager answers to a revoked API key
+// (code 2 is the revoked key of the SDK).
+const revokedBody = `{"errors":[{"API Key":"revoked api key"}],"code":2}`
+
+func failureBody(status int) string {
+	if status == http.StatusUnauthorized {
+		return revokedBody
+	}
+	return `{"errors":[{"server":"injected failure"}],"code":0}`
+}
+
+// Revoke makes every route answer 401 with the revoked-key error of the
+// connector manager while revoked is true; false serves again.
+func (c *Console) Revoke(revoked bool) {
+	status := 0
+	if revoked {
+		status = http.StatusUnauthorized
+	}
+	c.FailWith(status)
+}
+
+// FailWith makes every route answer status in place of serving; 0 serves
+// again. A request already waiting for tasks is answered normally.
+func (c *Console) FailWith(status int) { c.failure.Store(int64(status)) }
+
+// TasksServed counts the requests for tasks answered with the tasks.
+func (c *Console) TasksServed() int64 { return c.served.Load() }
+
+// Refused counts the requests answered with the status of FailWith.
+func (c *Console) Refused() int64 { return c.refused.Load() }
 
 // PollsInFlight counts the requests for tasks the console is still answering.
 func (c *Console) PollsInFlight() int { return int(c.polls.Load()) }

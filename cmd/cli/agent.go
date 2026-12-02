@@ -58,7 +58,15 @@ var agentCmd = &cobra.Command{
 		}()
 		go func() {
 			defer close(consoleDone)
-			console.Start(cmd.Context(), hostHandler)
+			superviseConsole(cmd.Context(), func(ctx context.Context) {
+				console.Start(ctx, hostHandler)
+			}, defaultConsoleBackoff(), func(refused bool) {
+				if refused {
+					hostHandler.Pause()
+				} else {
+					hostHandler.Resume()
+				}
+			})
 		}()
 		<-cmd.Context().Done()
 		return

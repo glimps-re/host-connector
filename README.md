@@ -315,6 +315,8 @@ On Linux, `/proc` must be available: the connector refuses to start without it.
 
 A member is bounded only by what is left of `recursive_extract_max_size`; `max_file_size` does not limit extraction. Members left out by these limits, or non-archive members larger than `max_file_size` (not submitted), follow `unanalyzable_policy.too_big`.
 
+With the extract plugin, the size a compressed stream (gzip, xz, lzma, lzma86, compressed SWF, SZDD, bzip2, zstd, Z, PPMd), alone or in a split volume (`.001`), announces in its header is not believed for the extraction limits: the stream is decompressed and its real size is measured against what is left of `recursive_extract_max_size`. A stream really over it is stopped at that budget and left out as `extract-limit`, which follows `unanalyzable_policy.too_big`: with `too_big: pass` it is delivered unanalyzed. A stream whose announced size is false and whose real size fits the budget is damaged (`extract_error`). The announced size, up to the budget, still counts for the zip bomb rule: a stream announcing more than the budget with a ratio over 100 is refused as a bomb (damaged) without being decompressed when the budget left exceeds 3 GB.
+
 #### Unanalyzable Policy
 
 `unanalyzable_policy` decides what happens to a file that cannot be fully analyzed. `error` leaves the file in place (in INPUT) and reports it. `pass` delivers it, marked with the reason in the reports. `mitigate` treats it as malware (quarantined or deleted).

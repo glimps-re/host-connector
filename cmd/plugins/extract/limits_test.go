@@ -709,3 +709,86 @@ func TestRealSevenZip_budgetLeftIsTheKernelLimitAndLeavesTheMemberOut(t *testing
 		t.Errorf("up to %d MiB were written for a budget of 4 MiB", p/mib)
 	}
 }
+
+func TestListSink_theListedSizeOfAStreamIsNotBelieved(t *testing.T) {
+	forged := listingLine("stream", 0xF0000000)
+	blank := fmt.Sprintf("%-19s %-5s %12s %12s  %s", "2024-01-01 00:00:00", "....A", "", "", "stream")
+	forgedComment := []string{"Path = a", "Type = zip", "Comment = ", "{", "--", "Type = gzip", "}"}
+	tests := []struct {
+		name         string
+		header       []string
+		lines        []string
+		wantSelected int
+		wantDeclared int64
+		wantAnomaly  bool
+	}{
+		{name: "gzip", header: []string{"Type = gzip"}, lines: []string{forged}, wantSelected: 1, wantDeclared: 4 * mib},
+		{name: "xz", header: []string{"Type = xz"}, lines: []string{forged}, wantSelected: 1, wantDeclared: 4 * mib},
+		{name: "lzma", header: []string{"Type = lzma"}, lines: []string{forged}, wantSelected: 1, wantDeclared: 4 * mib},
+		{name: "lzma86", header: []string{"Type = lzma86"}, lines: []string{forged}, wantSelected: 1, wantDeclared: 4 * mib},
+		{name: "SWFc", header: []string{"Type = SWFc"}, lines: []string{forged}, wantSelected: 1, wantDeclared: 4 * mib},
+		{name: "MsLZ", header: []string{"Type = MsLZ"}, lines: []string{forged}, wantSelected: 1, wantDeclared: 4 * mib},
+		{name: "bzip2", header: []string{"Type = bzip2"}, lines: []string{blank}, wantSelected: 1},
+		{name: "zstd", header: []string{"Type = zstd"}, lines: []string{blank}, wantSelected: 1},
+		{name: "Z", header: []string{"Type = Z"}, lines: []string{blank}, wantSelected: 1},
+		{name: "Ppmd", header: []string{"Type = Ppmd"}, lines: []string{blank}, wantSelected: 1},
+		{name: "a gzip in a split volume", header: []string{"--", "Path = f.gz.001", "Type = Split", "----", "Path = f.gz", "--", "Path = f.gz", "Type = gzip"}, lines: []string{forged}, wantSelected: 1, wantDeclared: 4 * mib},
+		{name: "zip", header: []string{"Type = zip"}, lines: []string{forged}},
+		{name: "7z", header: []string{"Type = 7z"}, lines: []string{forged}},
+		{name: "a zip whose comment forges a gzip, one member", header: forgedComment, lines: []string{forged}, wantSelected: 1, wantDeclared: 4 * mib},
+		{name: "a zip whose comment forges a gzip, two members", header: forgedComment, lines: []string{listingLine("a.txt", 1), listingLine("b.txt", 1)}, wantSelected: 1, wantDeclared: 1, wantAnomaly: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newListSink(4*mib, 100, 4*mib)
+			if err := s.scan(strings.NewReader(listing(tt.header, tt.lines...))); err != nil {
+				t.Fatal(err)
+			}
+			if s.table.selectedCount != tt.wantSelected {
+				t.Fatalf("selected %d members, want %d (skipped %+v)", s.table.selectedCount, tt.wantSelected, s.table.skipped.entries)
+			}
+			if tt.wantSelected == 1 && !tt.wantAnomaly && s.table.selectedSize != 4*mib {
+				t.Errorf("selected size = %d, want the remaining budget: a stream weighs the largest a member may be", s.table.selectedSize)
+			}
+			if s.table.declared != tt.wantDeclared {
+				t.Errorf("declared = %d, want %d", s.table.declared, tt.wantDeclared)
+			}
+			if got := len(s.anomalies) == 1 && s.table.unexamined == 1; got != tt.wantAnomaly {
+				t.Errorf("anomalies %v, unexamined %d, want an anomaly %t", s.anomalies, s.table.unexamined, tt.wantAnomaly)
+			}
+		})
+	}
+}
+
+func TestListSink_aStreamWeighsAtMostTheTotalBudget(t *testing.T) {
+	s := newListSink(4*mib, 100, mib)
+	if err := s.scan(strings.NewReader(listing([]string{"Type = gzip"}, listingLine("stream", 0xF0000000)))); err != nil {
+		t.Fatal(err)
+	}
+	if s.table.selectedCount != 1 || s.table.selectedSize != mib {
+		t.Errorf("selected %d members of %d bytes, want the stream weighed at the total budget left", s.table.selectedCount, s.table.selectedSize)
+	}
+}
+
+func TestListSink_theAnnouncedSizeOfAStreamCountsForTheBombUpToTheLimit(t *testing.T) {
+	const declared = 100_000_000_000
+	tests := []struct {
+		packed   int
+		wantBomb bool
+	}{
+		{1_000_000, true},
+		{50_000_000, false},
+	}
+	for _, tt := range tests {
+		t.Run(strconv.Itoa(tt.packed), func(t *testing.T) {
+			s := newListSink(4<<30, 100, 4<<30)
+			line := fmt.Sprintf("%-19s %-5s %12d %12d  %s", "2024-01-01 00:00:00", "....A", declared, tt.packed, "stream")
+			if err := s.scan(strings.NewReader(listing([]string{"Type = gzip"}, line))); err != nil {
+				t.Fatal(err)
+			}
+			if got := s.table.isBomb(int64(tt.packed)); got != tt.wantBomb {
+				t.Errorf("isBomb() = %t with declared %d, want %t: the announced size counts up to the limit", got, s.table.declared, tt.wantBomb)
+			}
+		})
+	}
+}

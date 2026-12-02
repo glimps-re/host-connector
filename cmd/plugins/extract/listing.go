@@ -80,6 +80,12 @@ type listSink struct {
 	// typeSeen says archiveType was read: an empty one is a Type line with no name,
 	// not a line not seen yet.
 	typeSeen bool
+	// streamSeen is set when any "Type =" line before the first table names a
+	// stream: the listed level is the last one (Split, then gzip for a .gz.001),
+	// and an archive comment can forge Type lines after the real one, so no single
+	// line can be trusted. A forged one is caught by the rule that a stream holds
+	// one member (addLine).
+	streamSeen bool
 	// dataFailure is set when 7z reported a failure on the data of the archive
 	// (as opposed to a structural anomaly): errors, a wrong password, a hint of
 	// encryption, a failed check.
@@ -137,6 +143,8 @@ type tableState struct {
 	folders int
 	// imageType is set for a file system or a disk image (see imageFormats).
 	imageType bool
+	// streamType is set for a compressed stream (see streamFormats).
+	streamType bool
 
 	entries   int
 	files     int
@@ -268,7 +276,7 @@ func (s *listSink) startTable() {
 		s.anomalies = noteAnomaly(s.anomalies, "the listing holds several member tables")
 	}
 	s.flushWarnings()
-	s.table = tableState{imageType: imageFormat(s.archiveType)}
+	s.table = tableState{imageType: imageFormat(s.archiveType), streamType: s.streamSeen}
 	s.hasSum = false
 }
 
@@ -279,6 +287,9 @@ func (s *listSink) startTable() {
 func (s *listSink) noteMeta(line string) {
 	if s.tables == 0 && s.noteHeader(line) {
 		return
+	}
+	if s.tables == 0 && strings.HasPrefix(line, szTypePrefix) && streamFormat(strings.TrimPrefix(line, szTypePrefix)) {
+		s.streamSeen = true
 	}
 	switch {
 	case strings.HasPrefix(line, szTypePrefix) && !s.typeSeen && s.tables == 0:
@@ -407,6 +418,17 @@ func imageFormat(archiveType string) bool {
 	return slices.Contains(imageFormats, archiveType)
 }
 
+// streamFormats are the types 7-Zip 25.01 opens as one compressed stream, whose
+// listed Size, when given, is a claim of a header the decoder does not hold the
+// output to (gzip ISIZE, the xz index, the lzma header, SWFc, SZDD): 7z writes the
+// real bytes, then reports a CRC or data error. The 7-Zip version is pinned by the
+// self-test, so the list is exact for it.
+var streamFormats = []string{"gzip", "xz", "lzma", "lzma86", "SWFc", "MsLZ", "bzip2", "zstd", "Z", "Ppmd"}
+
+func streamFormat(archiveType string) bool {
+	return slices.Contains(streamFormats, archiveType)
+}
+
 func (s *listSink) addLine(line string) error {
 	t := &s.table
 	t.entries++
@@ -440,22 +462,38 @@ func (s *listSink) addLine(line string) error {
 		return nil
 	}
 	t.files++
-	// A size the listing does not give (flux formats: gzip, bzip2) is unknown,
-	// never small: it weighs the largest a member may be.
+	if t.streamType && t.files > 1 {
+		// 7-Zip lists one member for a stream: a second one means a Type line was
+		// forged (an archive comment can print one), so neither the stream rule
+		// nor the listed sizes can be trusted.
+		s.anomalies = noteAnomaly(s.anomalies, "a stream lists several members")
+		t.unexamined++
+		return nil
+	}
+	// A size the listing does not give, or one a stream header claims, is unknown,
+	// never small: it weighs the largest a member may be, so the member is
+	// extracted and its real bytes are measured against the limit (fileLimitFor,
+	// guard). A forged ISIZE cannot get a gzip skipped unread as too big.
 	size := int64(fp.Size)
-	if fp.Size < 0 {
-		size = s.maxFileSize
+	if fp.Size < 0 || t.streamType {
+		size = min(s.maxFileSize, s.maxTotal)
 	}
 	// A blank column is unknown, not 0. The packed size of every member counts,
 	// the ones over the size limit included: a solid block is listed on its first
 	// member, which may be over the limit. A size counts as declared only within the
 	// limit (the remaining budget, which the core gives as MaxFileSize), so that what
-	// the bomb rule weighs is what would be extracted.
+	// the bomb rule weighs is what would be extracted. A stream is the exception: its
+	// size is weighed up to the limit, as the bytes it would write before the limit
+	// stops it, so that an honest gzip bomb announcing more than the budget is
+	// refused at the listing instead of being decompressed up to the budget (D-143).
 	if fp.CompressedSize >= 0 {
 		t.packed = addClamped(t.packed, int64(fp.CompressedSize))
 		t.packedGiven = true
 	}
-	if fp.Size >= 0 && int64(fp.Size) <= s.maxFileSize {
+	switch {
+	case fp.Size >= 0 && t.streamType:
+		t.declared = addClamped(t.declared, min(int64(fp.Size), s.maxFileSize))
+	case fp.Size >= 0 && int64(fp.Size) <= s.maxFileSize:
 		t.declared = addClamped(t.declared, int64(fp.Size))
 	}
 	if size <= s.maxFileSize {

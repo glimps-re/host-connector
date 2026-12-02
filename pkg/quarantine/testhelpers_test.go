@@ -38,3 +38,34 @@ func writeSample(t *testing.T, name string, content []byte) string {
 	}
 	return p
 }
+
+// openTestRoot opens dir, closed at the end of the test.
+func openTestRoot(t testing.TB, dir string) *os.Root {
+	t.Helper()
+	r, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+	return r
+}
+
+// testTarget is the Target of dst: its folder, and as transit directory staging
+// (a StagingDir opened by OpenStaging from its parent), or none when staging is
+// empty. Everything is closed at the end of the test.
+func testTarget(t testing.TB, dst, staging string) Target {
+	t.Helper()
+	to := Target{Dir: openTestRoot(t, filepath.Dir(dst)), Name: filepath.Base(dst), Path: dst}
+	if staging != "" {
+		if filepath.Base(staging) != StagingDir {
+			t.Fatalf("transit directory %q is not a %s", staging, StagingDir)
+		}
+		s, err := OpenStaging(openTestRoot(t, filepath.Dir(staging)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = s.Close() })
+		to.Staging = s
+	}
+	return to
+}

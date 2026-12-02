@@ -23,6 +23,7 @@ import (
 
 	"github.com/glimps-re/connector-integration/sdk/events"
 	"github.com/glimps-re/host-connector/internal/displaytext"
+	"github.com/glimps-re/host-connector/internal/safepath"
 	"github.com/glimps-re/host-connector/pkg/datamodel"
 	"github.com/glimps-re/host-connector/pkg/quarantine"
 )
@@ -39,11 +40,12 @@ type Actions struct {
 
 // for test purposes
 var (
-	now      = time.Now
-	moveFile = quarantine.MoveResolvingConflicts
-	mkdirAll = os.MkdirAll
-	create   = createExclusive
-	lstat    = os.Lstat
+	now       = time.Now
+	moveFile  = quarantine.MoveResolvingConflicts
+	openBase  = safepath.Base.Open
+	openDirAt = safepath.OpenDirAt
+	create    = createExclusive
+	lstat     = os.Lstat
 )
 
 // maxMoveConflicts is how many conflict names are tried after the plain one.
@@ -573,6 +575,9 @@ type MoveAction struct {
 	// given up; DefaultMoveMinThroughput when not positive.
 	MinThroughput int64
 
+	// dest is Dest resolved once: every move opens it from there, creating
+	// what is missing, without following any link.
+	dest         safepath.Base
 	resourceDown atomic.Bool
 }
 
@@ -600,11 +605,19 @@ func NewMoveActionWithMode(dest, src string, mode MoveMode, minThroughput int64)
 	if err != nil {
 		return
 	}
+	// Resolved once: every move then opens the destination from there without
+	// following any link, so a link planted in the destination tree is refused
+	// instead of redirecting the writes of the connector.
+	base, err := safepath.ResolveBase(absDst)
+	if err != nil {
+		return nil, fmt.Errorf("destination %q: %w", absDst, err)
+	}
 	a = &MoveAction{
 		Src:           absSrc,
 		Dest:          absDst,
 		Mode:          mode,
 		MinThroughput: minThroughput,
+		dest:          base,
 	}
 	return
 }
@@ -667,13 +680,17 @@ func (a *MoveAction) Handle(ctx context.Context, src Source, result datamodel.Re
 		}
 	}
 	dest := filepath.Join(a.Dest, relPath)
-	if err = mkdirAll(filepath.Dir(dest), 0o755); err != nil {
-		err = classifyDestinationError(err)
+	top, dir, err := a.openDestination(filepath.Dir(relPath))
+	if err != nil {
+		err = destinationRefused(err, path, result.Malware, report)
 		return
 	}
+	defer closeDir(top)
+	defer closeDir(dir)
+	to := quarantine.Target{Dir: dir, Name: filepath.Base(dest), Path: dest}
 
 	if result.Malware {
-		return writeLockReport(dest, report)
+		return writeLockReport(to, report)
 	}
 
 	if result.AnalysisError != "" {
@@ -688,7 +705,7 @@ func (a *MoveAction) Handle(ctx context.Context, src Source, result datamodel.Re
 	if err = src.ready(); err != nil {
 		return
 	}
-	target, err := a.place(ctx, src, dest)
+	target, err := a.place(ctx, src, top, to)
 	if err != nil {
 		return
 	}
@@ -736,15 +753,56 @@ func classOf(src Source) moveClass {
 	}
 }
 
-// place puts the file in dest according to the mode, and returns the path it
-// has there.
-func (a *MoveAction) place(ctx context.Context, src Source, dest string) (string, error) {
-	class := classOf(src)
-	if !a.Mode.copies() || class == classByPath {
-		return a.moveWithoutReplace(ctx, src, dest)
+// openDestination opens the destination (top) and its folder relDir, creating
+// the missing folders, without following any link.
+func (a *MoveAction) openDestination(relDir string) (top, dir *os.Root, err error) {
+	if top, err = openBase(a.dest, ".", true, 0o755); err != nil {
+		return nil, nil, err
 	}
-	if fi, statErr := lstat(dest); statErr == nil && fi.IsDir() {
-		return "", fmt.Errorf("%w: %s is a directory", errPermanentAction, dest)
+	if dir, err = openDirAt(top, relDir, true, 0o755); err != nil {
+		closeDir(top)
+		return nil, nil, err
+	}
+	return top, dir, nil
+}
+
+// destinationRefused sorts a failure to open the folder of the destination. A
+// link, or an entry that is not a folder, in the destination tree is refused
+// for good (D-181): the file stays where it is, nothing is written elsewhere.
+func destinationRefused(err error, path string, malware bool, report *datamodel.Report) error {
+	switch {
+	case errors.Is(err, safepath.ErrSymlink), errors.Is(err, safepath.ErrRootLink):
+		msg := "the destination folder is a link: not moved"
+		logger.Warn(msg, slog.String("file", path), slog.String(logErrorKey, err.Error()))
+		ConsoleLogger.Warn(fmt.Sprintf("file %s: %s (%s)", path, msg, err.Error()))
+		if !malware {
+			setErrorIfNone(report, msg)
+		}
+		return fmt.Errorf("%w: %w", errPermanentAction, err)
+	case errors.Is(err, safepath.ErrNotDir), errors.Is(err, safepath.ErrBadPath):
+		return fmt.Errorf("%w: %w", errPermanentAction, err)
+	default:
+		return classifyDestinationError(err)
+	}
+}
+
+func closeDir(r *os.Root) {
+	if e := r.Close(); e != nil {
+		logger.Warn("MoveAction cannot close a destination folder", slog.String(logErrorKey, e.Error()))
+	}
+}
+
+// place puts the file in to according to the mode, and returns the path it has
+// there. top is the destination, which holds the transit directory.
+func (a *MoveAction) place(ctx context.Context, src Source, top *os.Root, to quarantine.Target) (string, error) {
+	if fi, statErr := to.Dir.Lstat(to.Name); statErr == nil && fi.IsDir() {
+		return "", fmt.Errorf("%w: %s is a directory", errPermanentAction, to.Path)
+	}
+	class := classOf(src)
+	// The transit directory is opened from there only when a copy is made.
+	to.Root = top
+	if !a.Mode.copies() || class == classByPath {
+		return a.moveWithoutReplace(ctx, src, to)
 	}
 	var (
 		target string
@@ -752,20 +810,18 @@ func (a *MoveAction) place(ctx context.Context, src Source, dest string) (string
 	)
 	switch class {
 	case classEmpty:
-		target, err = a.moveEmpty(src, dest)
+		target, err = a.moveEmpty(src, to)
 	default:
-		target, err = a.moveCopy(ctx, src, dest)
+		target, err = a.moveCopy(ctx, src, to)
 	}
 	if err != nil {
-		return "", a.classifyCopyError(ctx, err, dest)
+		return "", a.classifyCopyError(ctx, err, to.Path)
 	}
 	a.resourceRecovered(ctx)
 	return target, nil
 }
 
-func (a *MoveAction) stagingDir() string { return filepath.Join(a.Dest, quarantine.StagingDir) }
-
-func (a *MoveAction) moveCopy(ctx context.Context, src Source, dest string) (string, error) {
+func (a *MoveAction) moveCopy(ctx context.Context, src Source, to quarantine.Target) (string, error) {
 	f, release, err := src.Open()
 	if err != nil {
 		return "", err
@@ -773,10 +829,10 @@ func (a *MoveAction) moveCopy(ctx context.Context, src Source, dest string) (str
 	defer release()
 	ctx, cancel := context.WithTimeout(ctx, moveTimeout(src.Identity.Size, a.MinThroughput))
 	defer cancel()
-	return quarantine.MoveVerifiedCopy(ctx, f, src.Remove, dest, a.stagingDir(), src.SHA256, now, maxMoveConflicts)
+	return quarantine.MoveVerifiedCopy(ctx, f, src.Remove, to, src.SHA256, now, maxMoveConflicts)
 }
 
-func (a *MoveAction) moveEmpty(src Source, dest string) (string, error) {
+func (a *MoveAction) moveEmpty(src Source, to quarantine.Target) (string, error) {
 	f, release, err := src.Open()
 	if err != nil {
 		return "", err
@@ -789,7 +845,7 @@ func (a *MoveAction) moveEmpty(src Source, dest string) (string, error) {
 	if info.Size() != 0 {
 		return "", fmt.Errorf("%w: %s", quarantine.ErrSourceChanged, src.Path)
 	}
-	return quarantine.MoveEmpty(src.Remove, src.Path, info.Mode(), dest, now, maxMoveConflicts)
+	return quarantine.MoveEmpty(src.Remove, src.Path, info.Mode(), to, now, maxMoveConflicts)
 }
 
 // classifyCopyError sorts the failure of a copy: no space or throughput is a
@@ -839,30 +895,27 @@ func (a *MoveAction) resourceRecovered(ctx context.Context) {
 	}
 }
 
-func (a *MoveAction) moveWithoutReplace(ctx context.Context, src Source, dest string) (target string, err error) {
-	if fi, statErr := lstat(dest); statErr == nil && fi.IsDir() {
-		return "", fmt.Errorf("%w: %s is a directory", errPermanentAction, dest)
-	}
-	target, err = moveFile(ctx, src.moveSource(), dest, a.stagingDir(), now, maxMoveConflicts)
+func (a *MoveAction) moveWithoutReplace(ctx context.Context, src Source, to quarantine.Target) (target string, err error) {
+	target, err = moveFile(ctx, src.moveSource(), to, now, maxMoveConflicts)
 	switch {
 	case err == nil:
 		return target, nil
 	case errors.Is(err, quarantine.ErrDestinationExists):
-		return "", fmt.Errorf("%w: %d names taken for %s", errPermanentAction, maxMoveConflicts+1, dest)
+		return "", fmt.Errorf("%w: %d names taken for %s", errPermanentAction, maxMoveConflicts+1, to.Path)
 	default:
 		return "", classifyDestinationError(err)
 	}
 }
 
 // writeLockReport writes the detection report next to where the file would
-// have been moved, never over an existing file.
-func writeLockReport(dest string, report *datamodel.Report) (err error) {
+// have been moved, in the folder opened for it, never over an existing file.
+func writeLockReport(to quarantine.Target, report *datamodel.Report) (err error) {
 	stamp := now().Format("020106_1504")
-	first := quarantine.FitName(filepath.Dir(dest)+string(filepath.Separator), filepath.Base(dest), "-lockreport"+stamp+".json")
+	first := quarantine.FitName("", to.Name, "-lockreport"+stamp+".json")
 	name := first
 	var f *os.File
 	for attempt := 0; ; attempt++ {
-		f, err = create(name)
+		f, err = create(to.Dir, name)
 		if err == nil {
 			break
 		}
@@ -870,7 +923,7 @@ func writeLockReport(dest string, report *datamodel.Report) (err error) {
 			return classifyDestinationError(err)
 		}
 		if attempt >= maxMoveConflicts {
-			return fmt.Errorf("%w: %d names taken for %s", errPermanentAction, maxMoveConflicts+1, name)
+			return fmt.Errorf("%w: %d names taken for %s", errPermanentAction, maxMoveConflicts+1, filepath.Join(filepath.Dir(to.Path), name))
 		}
 		name = quarantine.ConflictName(first, now(), attempt)
 	}
@@ -892,13 +945,14 @@ func hasReservedName(name string) bool {
 
 // classifyDestinationError marks the destination errors no retry can fix.
 func classifyDestinationError(err error) error {
-	if errors.Is(err, syscall.ENAMETOOLONG) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.EISDIR) || errors.Is(err, syscall.EXDEV) || errors.Is(err, quarantine.ErrStagingUnsafe) || errors.Is(err, quarantine.ErrSourceNotRemovable) {
+	if errors.Is(err, syscall.ENAMETOOLONG) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.EISDIR) || errors.Is(err, syscall.EXDEV) || errors.Is(err, quarantine.ErrStagingUnsafe) || errors.Is(err, quarantine.ErrNoStaging) || errors.Is(err, quarantine.ErrSourceNotRemovable) {
 		return fmt.Errorf("%w: %w", errPermanentAction, err)
 	}
 	return err
 }
 
-// createExclusive creates name and fails when it exists.
-func createExclusive(name string) (*os.File, error) {
-	return os.OpenFile(filepath.Clean(name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+// createExclusive creates name in dir and fails when it exists, a link
+// included: the name is never followed.
+func createExclusive(dir *os.Root, name string) (*os.File, error) {
+	return dir.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 }

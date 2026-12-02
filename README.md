@@ -388,7 +388,7 @@ What happens after a file is analyzed:
 #### Move
 
 - **`source`** (flag `--move-source`): Only clean files under this directory are moved.
-- **`destination`** (flag `--move-destination`): Target directory. The subdirectory structure is preserved.
+- **`destination`** (flag `--move-destination`): Target directory. The subdirectory structure is preserved. Its consumers may write in it, but it must not itself be a symbolic link or junction, and every folder above it must be reached without any link but a system one (owned by root, in a folder only root can write) and, on Linux and macOS, belong to root or to the connector account and not be writable by its group or others (a root folder with the sticky bit, such as `/tmp`, is accepted). Otherwise the configuration is refused. On Windows only links and junctions are checked (ACLs are not read): the folders above the destination must be writable by administrators only. Below it, the connector never follows a link: a file whose destination folder is (or contains) a link stays in place with the error `the destination folder is a link: not moved`.
 - **`mode`** (`copy` | `rename`, default `copy`): `copy` copies the analyzed content, checks its SHA256, then removes the source, so exactly what was analyzed is delivered. `rename` moves the file itself: it is cheaper, but a writer holding the file open can still change it. A console warning `host-move-rename` is raised while `rename` is set.
 - **`min_throughput`** (default `10MiB`): Minimum copy speed per second in `copy` mode. A copy that takes longer than `size / min_throughput + 1 minute` is abandoned and retried.
 
@@ -603,7 +603,7 @@ Groups files into sessions by folder, and writes one consolidated report per ses
 | `root_folder` | — (required) | Absolute base path the sessions are computed from |
 | `depth` | `1` | Number of folder levels under `root_folder` that identify a session |
 | `delay` | `15m` | Inactivity delay before a session is closed |
-| `exports` | `[]` | Directories where session reports are written |
+| `exports` | `[]` | Directories where session reports are written. Each must follow the rules of `move.destination` (not a link, no folder above it that another account can write; on Windows, folders above writable by administrators only), or the configuration is refused. A session folder below an export that is (or contains) a link gets no report there: the error is logged |
 | `report_timeout` | `6m` | Time given to each attempt to write a report (must be positive) |
 | `report_retries` | `3` | Failed attempts retried before writing a JSON report instead |
 | `inflight_timeout` | `24h` | Longest a session is held open by files still waiting or processing |

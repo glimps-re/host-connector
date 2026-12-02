@@ -139,6 +139,9 @@ func (h *Handler) prepare(conf *config.Config) (p *prepared, err error) {
 	if err = checkWorkDir(conf); err != nil {
 		return nil, err
 	}
+	if err = checkMoveDestination(conf); err != nil {
+		return nil, err
+	}
 	if err = checkReportLocation(conf.Print.Location); err != nil {
 		return nil, err
 	}

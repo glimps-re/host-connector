@@ -51,7 +51,7 @@ func TestMoveVerifiedCopy_aFileRedepositedBeforeTheSourceRemovalIsKeptAndTheVeri
 				return h.Remove()
 			}
 			dst := filepath.Join(out, "f.bin")
-			got, err := MoveVerifiedCopy(t.Context(), h.OS(), redeposit, dst, filepath.Join(out, StagingDir), shaHex(tt.verified), fixedNow(), 3)
+			got, err := MoveVerifiedCopy(t.Context(), h.OS(), redeposit, testTarget(t, dst, filepath.Join(out, StagingDir)), shaHex(tt.verified), fixedNow(), 3)
 			if err != nil {
 				t.Fatalf("MoveVerifiedCopy() error = %v: the redeposit is not a failure of the move", err)
 			}

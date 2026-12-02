@@ -29,17 +29,27 @@ func OpenDir(root, rel string, create bool, mode os.FileMode) (*os.Root, error) 
 	if err != nil {
 		return nil, err
 	}
+	dir, err := OpenDirAt(cur, rel, create, mode)
+	closeRoot(cur)
+	return dir, err
+}
+
+// OpenDirAt is OpenDir below a directory already opened: parent stays open and
+// owned by the caller; rel "." opens parent again.
+func OpenDirAt(parent *os.Root, rel string, create bool, mode os.FileMode) (*os.Root, error) {
 	rel = filepath.Clean(rel)
 	if rel == "." {
-		return cur, nil
+		return parent.OpenRoot(".")
 	}
 	if filepath.IsAbs(rel) || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		closeRoot(cur)
 		return nil, fmt.Errorf("%w: %q", ErrBadPath, rel)
 	}
+	cur := parent
 	for part := range strings.SplitSeq(rel, string(filepath.Separator)) {
 		next, err := openChild(cur, part, create, mode)
-		closeRoot(cur)
+		if cur != parent {
+			closeRoot(cur)
+		}
 		if err != nil {
 			return nil, err
 		}

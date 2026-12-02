@@ -8,7 +8,8 @@ import (
 	"os"
 	"os/user"
 	"strconv"
-	"syscall"
+
+	"github.com/glimps-re/host-connector/internal/pathutil"
 )
 
 // ErrUnsafeLocation is returned when the quarantine directory could be
@@ -31,17 +32,17 @@ func CheckLocation(dir string) error {
 	if !info.IsDir() {
 		return fmt.Errorf("%w: %q is not a directory", ErrUnsafeLocation, dir)
 	}
-	st, ok := info.Sys().(*syscall.Stat_t)
-	if !ok {
+	foreign, writable, known := pathutil.DirAccess(info, false)
+	if !known {
 		return nil
 	}
 	account := currentAccount()
 	fix := fmt.Sprintf("chown %s %s ; chmod 700 %s", account, dir, dir)
-	if owner := int(st.Uid); owner != os.Geteuid() && owner != 0 {
-		return fmt.Errorf("%w: %q belongs to uid %d, not to the connector account %s nor root; fix it with: %s", ErrUnsafeLocation, dir, owner, account, fix)
+	if foreign >= 0 {
+		return fmt.Errorf("%w: %q belongs to uid %d, not to the connector account %s nor root; fix it with: %s", ErrUnsafeLocation, dir, foreign, account, fix)
 	}
-	if perm := info.Mode().Perm(); perm&0o022 != 0 {
-		return fmt.Errorf("%w: %q is writable by its group or by others (mode %04o); fix it with: %s", ErrUnsafeLocation, dir, perm, fix)
+	if writable {
+		return fmt.Errorf("%w: %q is writable by its group or by others (mode %04o); fix it with: %s", ErrUnsafeLocation, dir, info.Mode().Perm(), fix)
 	}
 	return nil
 }

@@ -543,7 +543,7 @@ func TestSaveReport_neverTouchesAnExistingFinalName(t *testing.T) {
 			if err := os.WriteFile(final, []byte("the existing report"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if res := f.p.saveReport(produce, final); len(res) != 1 || !errors.Is(res[0].err, boom) {
+			if res := f.p.saveReport(produce, targetAt(final)); len(res) != 1 || !errors.Is(res[0].err, boom) {
 				t.Fatalf("results = %+v, want %v", res, boom)
 			}
 			if b, _ := os.ReadFile(filepath.Clean(final)); string(b) != "the existing report" {
@@ -567,7 +567,7 @@ func TestSaveReport_aNameAlreadyTakenIsAnAnomalyWrittenUnderAConflictName(t *tes
 	if err := os.WriteFile(final, []byte("created outside the connector"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	written := f.p.saveReport(writeString("the report"), final)
+	written := f.p.saveReport(writeString("the report"), targetAt(final))
 	if len(written) != 1 || written[0].err != nil {
 		t.Fatalf("saveReport() = %+v", written)
 	}
@@ -583,13 +583,18 @@ func TestSaveReport_aNameAlreadyTakenIsAnAnomalyWrittenUnderAConflictName(t *tes
 }
 
 func TestCreateReportTemp_hasTheModeOfAReportAndTheNameOfATemporaryFile(t *testing.T) {
-	f, err := createReportTemp(filepath.Join(t.TempDir(), "new", "folder"))
+	dir, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = dir.Close() }()
+	f, name, err := createReportTemp(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = f.Close() }()
-	if !quarantine.IsTempFile(f.Name()) {
-		t.Errorf("%s must carry the temporary prefix: it is never scanned nor moved", f.Name())
+	if !quarantine.IsTempFile(name) {
+		t.Errorf("%s must carry the temporary prefix: it is never scanned nor moved", name)
 	}
 	info, err := f.Stat()
 	if err != nil {

@@ -10,11 +10,13 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// renameNoReplaceAtomicOS renames with RENAME_NOREPLACE: the kernel refuses an
-// existing destination. handled is false when the system or the file system
-// does not support it.
-func renameNoReplaceAtomicOS(src, dst string) (handled bool, err error) {
-	err = unix.Renameat2(unix.AT_FDCWD, src, unix.AT_FDCWD, dst, unix.RENAME_NOREPLACE)
+// renameAtNoReplaceOS renames oldname of from to newname of to with
+// RENAME_NOREPLACE: the kernel refuses an existing destination. handled is false
+// when the system or the file system does not support it.
+func renameAtNoReplaceOS(from *os.Root, oldname string, to *os.Root, newname string) (handled bool, err error) {
+	err = withDirFDs(from, to, func(ffd, tfd int) error {
+		return unix.Renameat2(ffd, oldname, tfd, newname, unix.RENAME_NOREPLACE)
+	})
 	switch {
 	case err == nil:
 		return true, nil
@@ -23,7 +25,7 @@ func renameNoReplaceAtomicOS(src, dst string) (handled bool, err error) {
 	case errors.Is(err, syscall.EEXIST):
 		return true, os.ErrExist
 	default:
-		return true, &os.LinkError{Op: "rename", Old: src, New: dst, Err: err}
+		return true, &os.LinkError{Op: "rename", Old: oldname, New: newname, Err: err}
 	}
 }
 

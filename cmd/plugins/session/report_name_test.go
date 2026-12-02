@@ -31,7 +31,8 @@ func TestSessionPlugin_reportsAreWrittenUnderTheReservedPrefix(t *testing.T) {
 	session := testSession(t, "team/sub", start, []string{filepath.Join(exports[0], "team"), filepath.Join(exports[1], "team")}, datamodel.Report{Filename: "a"})
 	_ = plugin.writeSessionReport(t.Context(), newClosing(session), viaGenerator)
 
-	for _, dir := range session.Paths {
+	for _, d := range session.Dirs {
+		dir := d.path()
 		entries, err := os.ReadDir(dir)
 		if err != nil || len(entries) != 1 {
 			t.Fatalf("%s: entries = %v, %v; want the session report", dir, entries, err)

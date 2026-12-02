@@ -143,7 +143,7 @@ func TestSession_aFailingCloseLeavesNoReport(t *testing.T) {
 	t.Cleanup(func() { closeReportFile = prev })
 	closeReportFile = func(f *os.File) error { return errors.Join(f.Close(), errors.New("disk full at close")) }
 	plugin, _, dir := sessionWithGenerator(t, nil)
-	if res := plugin.saveReport(writeString("content"), filepath.Join(dir, "r.json")); len(res) != 1 || res[0].err == nil {
+	if res := plugin.saveReport(writeString("content"), targetAt(filepath.Join(dir, "r.json"))); len(res) != 1 || res[0].err == nil {
 		t.Fatal("saveReport() must report the failed close")
 	}
 	if names := entriesOf(t, dir); len(names) != 0 {
@@ -158,7 +158,7 @@ func TestSession_savingWithoutAnyFileIsAnError(t *testing.T) {
 	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if res := plugin.saveReport(writeString("content"), filepath.Join(blocker, "sub", "r.json")); len(res) != 1 || res[0].err == nil {
+	if res := plugin.saveReport(writeString("content"), targetAt(filepath.Join(blocker, "sub", "r.json"))); len(res) != 1 || res[0].err == nil {
 		t.Error("saveReport() with no file created must be an error, not a success")
 	}
 }

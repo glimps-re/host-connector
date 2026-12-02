@@ -1,12 +1,9 @@
 package quarantine
 
 import (
-	"context"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -43,19 +40,21 @@ var (
 	ErrSourceChanged = errors.New("source changed while it was moved")
 )
 
-// Replaced in tests: a refused link, another device, an error during a copy,
-// a system without atomic rename, a collision of transit names.
+// Replaced in tests: a refused link, a system without atomic rename, a
+// directory that cannot be synced, a collision of transit names.
 var (
-	osLink           = os.Link
+	moveLink         = rootLinkOS
+	moveRename       = rootRenameOS
 	osRemove         = os.Remove
-	copyData         = io.Copy
-	atomicRename     = renameNoReplaceAtomicOS
+	atomicRename     = renameAtNoReplaceOS
+	syncDir          = syncRoot
 	stagedNameSuffix = randomHex
 )
 
 // linkMu lets links run in parallel while the rename fallback, which has to
-// check then rename, excludes them and itself: only this process writes the
-// destination.
+// check then rename, excludes them and itself within this process. Consumers of
+// the destination can still create the name in between: the window stays inside
+// the opened folder and nothing is followed, at worst their file is replaced.
 var linkMu sync.RWMutex
 
 // stagingPurged remembers the transit directories already purged.
@@ -75,218 +74,11 @@ func MarkRemovalRefused(err error) error {
 	return err
 }
 
-// MoveFileNoReplace moves src to dst and never overwrites dst. stagingDir must
-// be on the same file system as dst: it receives the copy when src and dst are
-// on different file systems. It returns ErrDestinationExists when dst exists.
-func MoveFileNoReplace(src, dst, stagingDir string) error {
-	_, err := moveFile(src, dst, stagingDir, func(int) (string, bool) { return "", false })
-	return err
-}
-
-// MoveFileResolvingConflicts moves src to dst, or when dst exists to a
-// ConflictName next to it, up to maxConflicts names; the last
-// ErrDestinationExists is returned past that. The copy made for a move across
-// file systems is made once and published under each candidate name. It
-// returns the path the file now has.
-func MoveFileResolvingConflicts(src, dst, stagingDir string, now func() time.Time, maxConflicts int) (string, error) {
-	return moveFile(src, dst, stagingDir, conflictNames(dst, now, maxConflicts))
-}
-
-// moveFile publishes src under dst, then under next(attempt) while the name is
-// taken. When src is on another device it is first copied into stagingDir.
-func moveFile(src, dst, stagingDir string, next func(attempt int) (string, bool)) (string, error) {
-	return runPublication(&pathMove{src: src, cur: src, stagingDir: stagingDir}, dst, next)
-}
-
-// pathMove moves a file known by its name. When verified is set, the copy made
-// across devices is read under ctx and must hash to sha256.
-type pathMove struct {
-	ctx                  context.Context
-	sha256               string
-	verified             bool
-	src, cur, stagingDir string
-	staged               string
-	srcInfo              fs.FileInfo
-	renamed              bool
-}
-
-func (m *pathMove) publish(target string) error {
-	for {
-		renamed, err := publishNoReplace(m.cur, target)
-		switch {
-		case err == nil:
-			m.renamed = renamed
-			return nil
-		case errors.Is(err, syscall.EXDEV) && m.staged == "":
-			if m.staged, m.srcInfo, err = m.stage(); err != nil {
-				return err
-			}
-			m.cur = m.staged
-		default:
-			return err
-		}
-	}
-}
-
-// stage copies the source into the transit directory.
-func (m *pathMove) stage() (string, fs.FileInfo, error) {
-	if !m.verified {
-		return stageCopy(m.src, m.stagingDir)
-	}
-	want, err := parseSHA256(m.sha256)
-	if err != nil {
-		return "", nil, err
-	}
-	in, err := os.Open(filepath.Clean(m.src))
-	if err != nil {
-		return "", nil, err
-	}
-	defer func() {
-		if e := in.Close(); e != nil {
-			logger.Error("move cannot close the source file", slog.String("file", m.src), slog.String("error", e.Error()))
-		}
-	}()
-	return stageVerified(m.ctx, in, m.stagingDir, want)
-}
-
-func (m *pathMove) finish(target string) error {
-	if m.cur != m.src {
-		if err := syncDir(filepath.Dir(target)); err != nil {
-			return rollback(target, fmt.Errorf("could not make %s durable: %w", target, err))
-		}
-	}
-	return finishMove(m.src, target, m.cur == m.src, m.renamed, m.srcInfo)
-}
-
-func (m *pathMove) cleanup() { removeStaged(m.staged) }
-
-// finishMove removes what is left of the source once the destination exists.
-func finishMove(src, dst string, linkedSource, renamed bool, copied fs.FileInfo) error {
-	switch {
-	case renamed && linkedSource:
-		return nil // the rename moved the source itself
-	case linkedSource:
-		return removeSource(src, dst, true)
-	default:
-		return removeCopiedSource(src, dst, copied)
-	}
-}
-
-// publishNoReplace makes dst name the file src without replacing anything. On
-// Linux and Windows the rename itself refuses an existing destination; the
-// hard link (EEXIST is atomic) is tried first elsewhere, and when the file
-// system refuses links, a check followed by a rename under an exclusive lock
-// (a small window remains against writers outside this process). renamed
-// reports that src is gone rather than still there under its old name.
-func publishNoReplace(src, dst string) (renamed bool, err error) {
-	linkMu.RLock()
-	err = osLink(src, dst)
-	linkMu.RUnlock()
-	switch {
-	case err == nil:
-		return false, nil
-	case errors.Is(err, fs.ErrExist):
-		return false, fmt.Errorf("%w: %s", ErrDestinationExists, dst)
-	case errors.Is(err, syscall.EPERM), errors.Is(err, syscall.ENOTSUP), errors.Is(err, syscall.EMLINK):
-		return true, renameNoReplace(src, dst)
-	default:
-		return false, err
-	}
-}
-
-// renameNoReplace renames src to dst without ever replacing dst: atomically
-// when the system offers it, else under an exclusive lock.
-func renameNoReplace(src, dst string) error {
-	handled, err := atomicRename(src, dst)
-	if handled {
-		if errors.Is(err, fs.ErrExist) {
-			return fmt.Errorf("%w: %s", ErrDestinationExists, dst)
-		}
-		return err
-	}
-	linkMu.Lock()
-	defer linkMu.Unlock()
-	if _, err := os.Lstat(dst); err == nil {
-		return fmt.Errorf("%w: %s", ErrDestinationExists, dst)
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	return os.Rename(src, dst)
-}
-
-// removeSource ends a link-based move: only the old name is left to remove,
-// provided it still is the file that was linked. When the removal fails dst is
-// removed too, so the file is never in two places.
-func removeSource(src, dst string, linked bool) error {
-	srcInfo, err := os.Lstat(src)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return rollback(dst, fmt.Errorf("could not examine %s after moving it: %w", src, err))
-	}
-	if linked {
-		dstInfo, err := os.Lstat(dst)
-		if err != nil || !os.SameFile(srcInfo, dstInfo) {
-			// The name now holds another file than the one that was linked: the
-			// destination is not what was verified either, it is taken back.
-			return rollback(dst, fmt.Errorf("%w: %s is no longer the file that was moved", ErrSourceChanged, src))
-		}
-	}
-	if err := osRemove(src); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return rollback(dst, fmt.Errorf("could not remove %s after moving it: %w", src, MarkRemovalRefused(err)))
-	}
-	return nil
-}
-
-// removeCopiedSource removes src after a copy, unless it changed since it was
-// read: then the copy is removed and the source is kept.
-func removeCopiedSource(src, dst string, copied fs.FileInfo) error {
-	now, err := os.Lstat(src)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil || !unchanged(copied, now) {
-		return rollback(dst, fmt.Errorf("%w: %s", ErrSourceChanged, src))
-	}
-	return removeSource(src, dst, false)
-}
-
-func rollback(dst string, cause error) error {
-	if e := os.Remove(dst); e != nil && !errors.Is(e, fs.ErrNotExist) {
-		logger.Error("move cannot roll back the destination", slog.String("file", dst), slog.String("error", e.Error()))
-	}
-	return cause
-}
-
-// stageCopy copies src, read through a single descriptor, into a new file of
-// the transit directory, and returns its path with the source info taken from
-// that descriptor. The copy is verified: size, and a source unchanged since.
-func stageCopy(src, stagingDir string) (staged string, srcInfo fs.FileInfo, err error) {
-	in, err := os.Open(filepath.Clean(src))
-	if err != nil {
-		return "", nil, err
-	}
-	defer func() {
-		if e := in.Close(); e != nil {
-			logger.Error("move cannot close the source file", slog.String("file", src), slog.String("error", e.Error()))
-		}
-	}()
-	return stageFrom(in, src, stagingDir, func(before fs.FileInfo) error { return checkUnchanged(in, before, src) })
-}
-
-// stageFrom copies in into a new file of the transit directory, without a
-// known hash: only the size read and verify, called once the copy is made with
-// the file as it was when it began, tell a source that changed. Only moves by
-// name, which have no hash, use it.
-func stageFrom(in *os.File, label, stagingDir string, verify func(before fs.FileInfo) error) (staged string, srcInfo fs.FileInfo, err error) {
-	return stagePrivate(in, label, stagingDir, func(out *os.File, info fs.FileInfo) error {
-		n, err := copyData(out, in)
-		if err == nil && n != info.Size() {
-			err = fmt.Errorf("%w: copied %d bytes of %d", ErrSourceChanged, n, info.Size())
-		}
-		return err
-	}, verify)
+// stagedFile is a private copy in the transit directory: its name there and
+// what it is (the identity a rollback checks).
+type stagedFile struct {
+	name string
+	info fs.FileInfo
 }
 
 // copiedMode is what a copy keeps of the mode of the source: the permission
@@ -297,25 +89,25 @@ const copiedMode = 0o775
 // stagePrivate creates a new private file in the transit directory, has fill
 // write the content of in into it, then verify check the source, and makes the
 // file durable. Nothing is left behind on failure.
-func stagePrivate(in *os.File, label, stagingDir string, fill func(out *os.File, info fs.FileInfo) error, verify func(info fs.FileInfo) error) (staged string, info fs.FileInfo, err error) {
-	if err = prepareStaging(stagingDir); err != nil {
-		return "", nil, err
+func stagePrivate(in *os.File, label string, staging *os.Root, fill func(out *os.File, info fs.FileInfo) error, verify func(info fs.FileInfo) error) (staged stagedFile, info fs.FileInfo, err error) {
+	if staging == nil {
+		return stagedFile{}, nil, ErrNoStaging
 	}
 	info, err = in.Stat()
 	if err != nil {
-		return "", nil, err
+		return stagedFile{}, nil, err
 	}
 	if !info.Mode().IsRegular() {
-		return "", nil, fmt.Errorf("%s is not a regular file", label)
+		return stagedFile{}, nil, fmt.Errorf("%s is not a regular file", label)
 	}
-	staged, out, err := createStaged(stagingDir)
+	name, out, err := createStaged(staging)
 	if err != nil {
-		return "", nil, err
+		return stagedFile{}, nil, err
 	}
 	defer func() {
 		if err != nil {
-			removeStaged(staged)
-			staged = ""
+			removeStaged(staging, name)
+			staged = stagedFile{}
 		}
 	}()
 	err = fill(out, info)
@@ -328,24 +120,14 @@ func stagePrivate(in *os.File, label, stagingDir string, fill func(out *os.File,
 	if err == nil {
 		err = out.Sync()
 	}
+	var copied fs.FileInfo
+	if err == nil {
+		copied, err = out.Stat()
+	}
 	if closeErr := out.Close(); err == nil {
 		err = closeErr
 	}
-	return staged, info, err
-}
-
-// checkUnchanged compares what the descriptor now says, and what the path now
-// designates, with the file as it was when the copy began.
-func checkUnchanged(in *os.File, before fs.FileInfo, path string) error {
-	after, err := in.Stat()
-	if err != nil {
-		return err
-	}
-	byPath, err := os.Lstat(path)
-	if err != nil || !unchanged(before, after) || !unchanged(before, byPath) {
-		return fmt.Errorf("%w: %s", ErrSourceChanged, path)
-	}
-	return nil
+	return stagedFile{name: name, info: copied}, info, err
 }
 
 // unchanged reports whether now is the very file that before described: same
@@ -361,51 +143,14 @@ func unchanged(before, now fs.FileInfo) bool {
 	return !bok || !nok || b.Equal(n)
 }
 
-// prepareStaging creates the transit directory, checks it is a private
-// directory of this process owner, and on first use purges the leftovers of
-// crashed moves.
-func prepareStaging(dir string) error {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	fi, err := os.Lstat(dir)
-	if err != nil {
-		return err
-	}
-	if !fi.IsDir() || fi.Mode()&fs.ModeSymlink != 0 || !ownedByCurrentUser(fi) || fi.Mode().Perm()&0o077 != 0 {
-		return fmt.Errorf("%w: %s", ErrStagingUnsafe, dir)
-	}
-	if _, done := stagingPurged.LoadOrStore(dir, struct{}{}); !done {
-		purgeStaging(dir)
-	}
-	return nil
-}
-
-func purgeStaging(dir string) {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return
-	}
-	for _, e := range entries {
-		info, err := e.Info()
-		if err != nil || !info.Mode().IsRegular() || time.Since(info.ModTime()) < stagingTTL {
-			continue
-		}
-		if err := os.Remove(filepath.Join(dir, e.Name())); err != nil {
-			logger.Warn("cannot purge an old transit file", slog.String("file", e.Name()), slog.String("error", err.Error()))
-		}
-	}
-}
-
-func createStaged(stagingDir string) (string, *os.File, error) {
+func createStaged(staging *os.Root) (string, *os.File, error) {
 	var lastErr error
 	for range 5 {
-		suffix, err := stagedNameSuffix(8)
+		name, err := stagedNameSuffix(8)
 		if err != nil {
 			return "", nil, err
 		}
-		name := filepath.Join(stagingDir, suffix)
-		f, err := os.OpenFile(filepath.Clean(name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		f, err := staging.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 		if err == nil {
 			return name, f, nil
 		}

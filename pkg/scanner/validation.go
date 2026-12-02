@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"github.com/glimps-re/connector-integration/sdk/events"
+	"github.com/glimps-re/host-connector/internal/pathutil"
 	"github.com/glimps-re/host-connector/pkg/plugins"
 )
 
@@ -73,6 +74,9 @@ func declareExecutable(d *declarations, path string, log *slog.Logger) error {
 func declareOutputDir(d *declarations, path string) error {
 	if !filepath.IsAbs(path) {
 		return fmt.Errorf("output directory %q is not absolute", path)
+	}
+	if err := pathutil.CheckTrustedAncestors(path); err != nil {
+		return fmt.Errorf("output directory %q: %w", path, err)
 	}
 	d.addOutputDir(filepath.Clean(path))
 	return nil

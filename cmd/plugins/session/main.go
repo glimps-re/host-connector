@@ -27,6 +27,7 @@ import (
 	"github.com/alecthomas/units"
 	"github.com/glimps-re/go-gdetect/pkg/gdetect"
 	"github.com/glimps-re/host-connector/internal/pathutil"
+	"github.com/glimps-re/host-connector/internal/safepath"
 	"github.com/glimps-re/host-connector/pkg/datamodel"
 	"github.com/glimps-re/host-connector/pkg/plugins"
 	"github.com/glimps-re/host-connector/pkg/quarantine"
@@ -210,8 +211,10 @@ func newClosing(s *Session) *closingSession {
 // longer changes: its reports are written as they are, and what comes next opens
 // another session.
 type Session struct {
-	ID           string
-	Paths        []string
+	ID string
+	// Dirs are the folders that receive the report of the session, one per
+	// export.
+	Dirs         []reportDir
 	StartTime    time.Time
 	LastActivity time.Time
 	// InFlight holds the files started and not yet scanned: it is bounded by the
@@ -736,13 +739,16 @@ func (p *SessionPlugin) getSession(filePath string, ensure bool) (session *Sessi
 			return nil, false
 		}
 		created = true
+		dirs := make([]reportDir, 0, len(p.config.Exports))
 		sessionPaths := make([]string, 0, len(p.config.Exports))
 		for _, v := range p.config.Exports {
-			sessionPaths = append(sessionPaths, filepath.Join(v, sessionID))
+			d := reportDir{export: v, rel: filepath.FromSlash(sessionID)}
+			dirs = append(dirs, d)
+			sessionPaths = append(sessionPaths, d.path())
 		}
 		session = &Session{
 			ID:           sessionID,
-			Paths:        sessionPaths,
+			Dirs:         dirs,
 			StartTime:    p.nowTime(),
 			LastActivity: p.nowTime(),
 			InFlight:     make(map[string]*inflightEntry),
@@ -1592,7 +1598,7 @@ func reportName(id string, start time.Time) string {
 // export has nothing to write.
 func (p *SessionPlugin) writeSessionReport(ctx context.Context, cs *closingSession, src reportSource) error {
 	session := cs.session
-	if p.hcc == nil || len(session.Paths) == 0 {
+	if p.hcc == nil || len(session.Dirs) == 0 {
 		return nil
 	}
 	session.mutex.RLock()
@@ -1653,9 +1659,9 @@ func (p *SessionPlugin) writeSessionReport(ctx context.Context, cs *closingSessi
 		}
 	}
 	name := reportName(session.ID, session.StartTime) + ext
-	var targets []string
-	for _, path := range session.Paths {
-		if target := filepath.Join(path, name); !cs.has(target) {
+	var targets []reportTarget
+	for _, dir := range session.Dirs {
+		if target := (reportTarget{dir: dir, name: name}); !cs.has(target.path()) {
 			targets = append(targets, target)
 		}
 	}
@@ -1729,11 +1735,47 @@ type reportResult struct {
 	err                  error
 }
 
-// targetWriter writes to one temporary file and keeps its first error without
-// failing the others: a failing export must not fail the rest.
+// reportDir is a folder that receives session reports: export, a folder the
+// operator configured (checked at startup), and rel, the folder of the session
+// below it. rel is made of folder names chosen by depositors, who can also
+// change it while it is written: it is opened without following any link, so
+// that a folder swapped for a link cannot make the connector write elsewhere.
+type reportDir struct {
+	export, rel string
+}
+
+func (d reportDir) path() string { return filepath.Join(d.export, d.rel) }
+
+// open opens the folder, creating what is missing. The existing part of the
+// export is resolved first (system links only, as checked at startup), then
+// everything below is opened one folder at a time, refusing links.
+func (d reportDir) open() (*os.Root, error) {
+	base, err := safepath.ResolveBase(d.export)
+	if err != nil {
+		return nil, err
+	}
+	return base.Open(d.rel, true, 0o750)
+}
+
+// reportTarget is a report to write: its folder and its name.
+type reportTarget struct {
+	dir  reportDir
+	name string
+}
+
+func (t reportTarget) path() string { return filepath.Join(t.dir.path(), t.name) }
+
+// targetWriter writes to one temporary file of the folder of a target and keeps
+// its first error without failing the others: a failing export must not fail
+// the rest.
 type targetWriter struct {
+	dir *os.Root
+	tmp string
 	f   *os.File
-	err error
+	// created is the temporary file as it was created: only that file may be
+	// published, not one swapped under its name by a writer of the folder.
+	created os.FileInfo
+	err     error
 }
 
 func (w *targetWriter) Write(b []byte) (int, error) {
@@ -1750,18 +1792,30 @@ func (w *targetWriter) Write(b []byte) (int, error) {
 // removed, whatever fails; only the temporary file is. A report that finds its
 // name taken (nobody else may create it) is an anomaly: it is written under a
 // conflict name and said loudly. Every target gets a result of its own.
-func (p *SessionPlugin) saveReport(produce func(io.Writer) error, targets ...string) []reportResult {
+func (p *SessionPlugin) saveReport(produce func(io.Writer) error, targets ...reportTarget) []reportResult {
 	results := make([]reportResult, len(targets))
 	writers := make([]*targetWriter, len(targets))
 	var sinks []io.Writer
 	for i, target := range targets {
-		results[i].target = filepath.Clean(target)
-		f, err := createReportTemp(filepath.Dir(results[i].target))
+		results[i].target = target.path()
+		dir, err := target.dir.open()
 		if err != nil {
 			results[i].err = err
 			continue
 		}
-		writers[i] = &targetWriter{f: f}
+		f, tmp, err := createReportTemp(dir)
+		if err != nil {
+			p.closeDir(dir)
+			results[i].err = err
+			continue
+		}
+		created, err := f.Stat()
+		if err != nil {
+			results[i].err = errors.Join(err, f.Close(), dir.Remove(tmp))
+			p.closeDir(dir)
+			continue
+		}
+		writers[i] = &targetWriter{dir: dir, tmp: tmp, f: f, created: created}
 		sinks = append(sinks, writers[i])
 	}
 	if len(sinks) == 0 {
@@ -1770,18 +1824,44 @@ func (p *SessionPlugin) saveReport(produce func(io.Writer) error, targets ...str
 	sum := sha256.New()
 	copyErr := produce(io.MultiWriter(append(sinks, sum)...))
 	digest := hex.EncodeToString(sum.Sum(nil))
-	for i, w := range writers {
+	for i, target := range targets {
+		w := writers[i]
 		if w == nil {
 			continue
 		}
-		results[i].err = p.publishReport(w, results[i].target, digest, copyErr, &results[i])
+		results[i].err = p.publishReport(w, target, digest, copyErr, &results[i])
+		p.closeDir(w.dir)
 	}
 	return results
 }
 
+// removeTemp removes the temporary file of a failed report, only while its name
+// still holds the file the plugin created.
+func (p *SessionPlugin) removeTemp(w *targetWriter) {
+	cur, err := w.dir.Lstat(w.tmp)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return
+	case err == nil && !os.SameFile(cur, w.created):
+		p.logger.Warn("a temporary report was replaced by another file, it is left alone", slog.String(filepathLogKey, w.tmp))
+		return
+	case err == nil:
+		err = w.dir.Remove(w.tmp)
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		p.logger.Warn("failed to remove a temporary report", slog.String(filepathLogKey, w.tmp), slog.String("error", err.Error()))
+	}
+}
+
+func (p *SessionPlugin) closeDir(dir *os.Root) {
+	if e := dir.Close(); e != nil {
+		p.logger.Warn("failed to close a report folder", slog.String("error", e.Error()))
+	}
+}
+
 // publishReport makes the temporary file of a target durable and gives it its
 // name; the temporary file is removed on failure.
-func (p *SessionPlugin) publishReport(w *targetWriter, target, digest string, copyErr error, r *reportResult) error {
+func (p *SessionPlugin) publishReport(w *targetWriter, target reportTarget, digest string, copyErr error, r *reportResult) error {
 	err := errors.Join(copyErr, w.err)
 	if err == nil {
 		err = w.f.Sync()
@@ -1789,53 +1869,49 @@ func (p *SessionPlugin) publishReport(w *targetWriter, target, digest string, co
 	// A close that fails after a good copy leaves a truncated report: it is an
 	// error like the others and nothing is published.
 	if ce := closeReportFile(w.f); ce != nil {
-		p.logger.Warn("failed to close report file", slog.String(filepathLogKey, w.f.Name()), slog.String("error", ce.Error()))
+		p.logger.Warn("failed to close report file", slog.String(filepathLogKey, w.tmp), slog.String("error", ce.Error()))
 		err = errors.Join(err, ce)
 	}
 	if err == nil {
 		var final string
-		final, err = quarantine.MoveFileResolvingConflicts(w.f.Name(), target, filepath.Join(filepath.Dir(target), quarantine.StagingDir), time.Now, maxReportConflicts)
+		final, err = quarantine.PublishResolvingConflicts(w.dir, w.tmp, w.created, target.name, time.Now, maxReportConflicts)
 		if err == nil {
-			if final != target {
-				msg := fmt.Sprintf("the session report %q already existed: written as %q", target, final)
+			path := filepath.Join(target.dir.path(), final)
+			if final != target.name {
+				msg := fmt.Sprintf("the session report %q already existed: written as %q", target.path(), path)
 				p.logger.Error(msg)
 				p.consoleLogger.Error(msg)
 			}
-			r.path, r.sha256 = final, digest
+			r.path, r.sha256 = path, digest
 			return nil
 		}
 	}
-	if e := os.Remove(w.f.Name()); e != nil && !errors.Is(e, os.ErrNotExist) {
-		p.logger.Warn("failed to remove a temporary report", slog.String(filepathLogKey, w.f.Name()), slog.String("error", e.Error()))
-	}
+	p.removeTemp(w)
 	return err
 }
 
 // createReportTemp creates the temporary file of a report in dir, exclusively,
-// with the mode the report will have.
-func createReportTemp(dir string) (*os.File, error) {
-	if err := os.MkdirAll(dir, 0o750); err != nil {
-		return nil, err
-	}
+// with the mode the report will have, and returns it with its name.
+func createReportTemp(dir *os.Root) (*os.File, string, error) {
 	for range 5 {
 		var b [8]byte
 		if _, err := rand.Read(b[:]); err != nil {
-			return nil, err
+			return nil, "", err
 		}
-		name := filepath.Join(dir, quarantine.TempPrefix+"report-"+hex.EncodeToString(b[:]))
-		f, err := os.OpenFile(filepath.Clean(name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		name := quarantine.TempPrefix + "report-" + hex.EncodeToString(b[:])
+		f, err := dir.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 		if err == nil {
 			if err = f.Chmod(reportMode); err != nil {
-				err = errors.Join(err, f.Close(), os.Remove(name))
-				return nil, err
+				err = errors.Join(err, f.Close(), dir.Remove(name))
+				return nil, "", err
 			}
-			return f, nil
+			return f, name, nil
 		}
 		if !errors.Is(err, os.ErrExist) {
-			return nil, err
+			return nil, "", err
 		}
 	}
-	return nil, errors.New("no free temporary name")
+	return nil, "", errors.New("no free temporary name")
 }
 
 func main() {}

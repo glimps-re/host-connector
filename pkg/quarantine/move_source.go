@@ -31,13 +31,14 @@ type MoveSource struct {
 	Remove func() error
 }
 
-// MoveResolvingConflicts moves the source to dst, or when dst exists to a
-// ConflictName next to it, up to maxConflicts names (see
-// MoveFileResolvingConflicts). On Linux the verified descriptor is published
-// (hard link made from it, or a verified copy read from it when the file system
-// refuses links) and the source is then removed through the verified handle; a
-// source without descriptor is refused. Elsewhere the move goes by name. A
-// copy is interrupted by ctx.
-func MoveResolvingConflicts(ctx context.Context, src MoveSource, dst, stagingDir string, now func() time.Time, maxConflicts int) (string, error) {
-	return moveSource(ctx, src, dst, stagingDir, conflictNames(dst, now, maxConflicts))
+// MoveResolvingConflicts moves the source to to.Name of to.Dir, or when it
+// exists to a ConflictName next to it, up to maxConflicts names; the last
+// ErrDestinationExists is returned past that. On Linux the verified descriptor
+// is published (hard link made from it, or a verified copy read from it, made
+// once in to.Staging, when the file system refuses links) and the source is
+// then removed through the verified handle; a source without descriptor is
+// refused. Elsewhere the move goes by name. A copy is interrupted by ctx. It
+// returns the path the file now has.
+func MoveResolvingConflicts(ctx context.Context, src MoveSource, to Target, now func() time.Time, maxConflicts int) (string, error) {
+	return moveSource(ctx, src, to, conflictNames(to.Name, now, maxConflicts))
 }

@@ -16,7 +16,7 @@ func TestMoveResolvingConflicts_aCopyMadeWhenLinksAreRefusedIsVerifiedAgainstThe
 		t.Helper()
 		prev := linkFD
 		t.Cleanup(func() { linkFD = prev })
-		linkFD = func(*os.File, string) error { return syscall.EXDEV }
+		linkFD = func(*os.File, *os.Root, string) error { return syscall.EXDEV }
 	}
 	t.Run("same content: published", func(t *testing.T) {
 		src, dst, staging := newMoveDirs(t)
@@ -24,7 +24,7 @@ func TestMoveResolvingConflicts_aCopyMadeWhenLinksAreRefusedIsVerifiedAgainstThe
 		ms := verifiedSource(t, src)
 		ms.SHA256 = shaHex("analyzed")
 		refuse(t)
-		got, err := MoveResolvingConflicts(t.Context(), ms, dst, staging, testNow, 3)
+		got, err := MoveResolvingConflicts(t.Context(), ms, testTarget(t, dst, staging), testNow, 3)
 		if err != nil || readFile(t, got) != "analyzed" {
 			t.Fatalf("MoveResolvingConflicts() = %q, %v", got, err)
 		}
@@ -35,7 +35,7 @@ func TestMoveResolvingConflicts_aCopyMadeWhenLinksAreRefusedIsVerifiedAgainstThe
 		ms := verifiedSource(t, src)
 		ms.SHA256 = shaHex("something else")
 		refuse(t)
-		_, err := MoveResolvingConflicts(t.Context(), ms, dst, staging, testNow, 3)
+		_, err := MoveResolvingConflicts(t.Context(), ms, testTarget(t, dst, staging), testNow, 3)
 		if !errors.Is(err, ErrContentChanged) {
 			t.Fatalf("error = %v, want ErrContentChanged", err)
 		}
@@ -56,7 +56,7 @@ func TestRunPublication_byDescriptorTakesTheDestinationBackWhenTheSourceStays(t 
 	writeFile(t, src, "verified", 0o640)
 	ms := verifiedSource(t, src)
 	ms.Remove = func() error { return syscall.EACCES }
-	_, err := MoveResolvingConflicts(t.Context(), ms, dst, staging, testNow, 3)
+	_, err := MoveResolvingConflicts(t.Context(), ms, testTarget(t, dst, staging), testNow, 3)
 	if !errors.Is(err, ErrSourceNotRemovable) {
 		t.Fatalf("error = %v", err)
 	}
@@ -72,8 +72,8 @@ func TestMoveResolvingConflicts_aCopyWithoutAHashIsRefused(t *testing.T) {
 	ms.SHA256 = ""
 	prev := linkFD
 	t.Cleanup(func() { linkFD = prev })
-	linkFD = func(*os.File, string) error { return syscall.EXDEV }
-	if _, err := MoveResolvingConflicts(t.Context(), ms, dst, staging, testNow, 3); !errors.Is(err, ErrNoExpectedHash) {
+	linkFD = func(*os.File, *os.Root, string) error { return syscall.EXDEV }
+	if _, err := MoveResolvingConflicts(t.Context(), ms, testTarget(t, dst, staging), testNow, 3); !errors.Is(err, ErrNoExpectedHash) {
 		t.Fatalf("error = %v, want ErrNoExpectedHash", err)
 	}
 	if _, err := os.Lstat(dst); !errors.Is(err, fs.ErrNotExist) {
@@ -87,10 +87,10 @@ func TestMoveResolvingConflicts_aCopyMadeWhenLinksAreRefusedStopsWithTheContext(
 	ms := verifiedSource(t, src)
 	prev := linkFD
 	t.Cleanup(func() { linkFD = prev })
-	linkFD = func(*os.File, string) error { return syscall.EXDEV }
+	linkFD = func(*os.File, *os.Root, string) error { return syscall.EXDEV }
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := MoveResolvingConflicts(ctx, ms, dst, staging, testNow, 3); !errors.Is(err, context.Canceled) {
+	if _, err := MoveResolvingConflicts(ctx, ms, testTarget(t, dst, staging), testNow, 3); !errors.Is(err, context.Canceled) {
 		t.Fatalf("error = %v, want context.Canceled", err)
 	}
 	assertEmptyDir(t, staging)

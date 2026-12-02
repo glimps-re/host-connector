@@ -11,6 +11,7 @@ import (
 
 	"github.com/glimps-re/go-gdetect/pkg/gdetect"
 	gdetectMock "github.com/glimps-re/go-gdetect/pkg/gdetect/mock"
+	"github.com/glimps-re/host-connector/internal/safepath"
 	"github.com/glimps-re/host-connector/pkg/datamodel"
 	"github.com/glimps-re/host-connector/pkg/quarantine"
 	quarantineMock "github.com/glimps-re/host-connector/pkg/quarantine/mock"
@@ -144,9 +145,11 @@ func TestMoveAction_aFailureIsInTheReport(t *testing.T) {
 			t.Fatal(err)
 		}
 		src := testSource(t, path)
-		prev := mkdirAll
-		mkdirAll = func(string, os.FileMode) error { return errors.New("mkdir /secret/dest: permission denied") }
-		t.Cleanup(func() { mkdirAll = prev })
+		prev := openBase
+		openBase = func(safepath.Base, string, bool, os.FileMode) (*os.Root, error) {
+			return nil, errors.New("mkdir /secret/dest: permission denied")
+		}
+		t.Cleanup(func() { openBase = prev })
 		report := &datamodel.Report{}
 		if err := a.Handle(t.Context(), src, datamodel.Result{}, report); err == nil {
 			t.Fatal("Handle() succeeded")
@@ -160,7 +163,7 @@ func TestMoveAction_aFailureIsInTheReport(t *testing.T) {
 			t.Fatal(err)
 		}
 		prev := create
-		create = func(string) (*os.File, error) { return nil, errors.New("disk full") }
+		create = func(*os.Root, string) (*os.File, error) { return nil, errors.New("disk full") }
 		t.Cleanup(func() { create = prev })
 		report := &datamodel.Report{}
 		if err := a.Handle(t.Context(), testSource(t, path), datamodel.Result{Malware: true}, report); err == nil {

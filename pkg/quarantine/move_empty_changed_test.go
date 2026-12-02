@@ -13,7 +13,7 @@ import (
 func TestMoveEmpty_aSourceThatChangedTakesTheEmptyCopyBack(t *testing.T) {
 	dst := filepath.Join(t.TempDir(), "e.bin")
 	remove := func() error { return ErrSourceChanged }
-	_, err := MoveEmpty(remove, "/in/e.bin", 0o600, dst, time.Now, 3)
+	_, err := MoveEmpty(remove, "/in/e.bin", 0o600, testTarget(t, dst, ""), time.Now, 3)
 	if !errors.Is(err, ErrSourceChanged) {
 		t.Fatalf("MoveEmpty() = %v, want ErrSourceChanged", err)
 	}
@@ -24,7 +24,7 @@ func TestMoveEmpty_aSourceThatChangedTakesTheEmptyCopyBack(t *testing.T) {
 
 func TestMoveEmpty_aSourceRemovedLeavesTheEmptyCopy(t *testing.T) {
 	dst := filepath.Join(t.TempDir(), "e.bin")
-	if _, err := MoveEmpty(func() error { return nil }, "/in/e.bin", 0o600, dst, time.Now, 3); err != nil {
+	if _, err := MoveEmpty(func() error { return nil }, "/in/e.bin", 0o600, testTarget(t, dst, ""), time.Now, 3); err != nil {
 		t.Fatal(err)
 	}
 	if info, err := os.Stat(dst); err != nil || info.Size() != 0 {

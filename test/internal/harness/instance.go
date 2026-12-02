@@ -96,12 +96,20 @@ func writeJSON(t *testing.T, path string, v any) {
 	Write(t, path, raw)
 }
 
+// privateDir is the mode of the root of an instance.
+const privateDir os.FileMode = 0o700
+
 const testToken = "00000000-00000000-00000000-00000000-00000000"
 
 func Start(t *testing.T, g *gmalware.GMalware, opt Options) *Instance {
 	t.Helper()
 	bin := buildAll(t)
 	root := t.TempDir()
+	// The connector refuses a move destination or an export below a folder
+	// others can write, and t.TempDir follows the umask.
+	if err := os.Chmod(root, privateDir); err != nil {
+		t.Fatal(err)
+	}
 	in := &Instance{
 		Root: root, Input: filepath.Join(root, "input"), Work: filepath.Join(root, "work"), Output: filepath.Join(root, "output"),
 		Export: filepath.Join(root, "reports"), Quarantine: filepath.Join(root, "quarantine"), Stderr: &syncBuffer{}, gm: g,

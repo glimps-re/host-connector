@@ -50,7 +50,7 @@ func TestMoveResolvingConflicts_aNameSwappedBeforeTheMoveLeavesTheFileInPlace(t 
 		t.Fatal(err)
 	}
 	writeFile(t, src, "UNVERIFIED content", 0o640)
-	_, err := MoveResolvingConflicts(t.Context(), ms, dst, staging, fixedNow(), 3)
+	_, err := MoveResolvingConflicts(t.Context(), ms, testTarget(t, dst, staging), fixedNow(), 3)
 	if !errors.Is(err, ErrSourceChanged) {
 		t.Fatalf("error = %v, want ErrSourceChanged: the verified inode keeps a name in the source folder", err)
 	}
@@ -65,7 +65,7 @@ func TestMoveResolvingConflicts_aNameSwappedBeforeTheMoveLeavesTheFileInPlace(t 
 func TestMoveResolvingConflicts_sourceWithoutDescriptorIsRefused(t *testing.T) {
 	src, dst, staging := newMoveDirs(t)
 	writeFile(t, src, "x", 0o640)
-	_, err := MoveResolvingConflicts(t.Context(), MoveSource{Path: src}, dst, staging, fixedNow(), 3)
+	_, err := MoveResolvingConflicts(t.Context(), MoveSource{Path: src}, testTarget(t, dst, staging), fixedNow(), 3)
 	if !errors.Is(err, ErrNoVerifiedSource) {
 		t.Errorf("error = %v, want ErrNoVerifiedSource: no move by name on Linux", err)
 	}
@@ -78,7 +78,7 @@ func TestMoveResolvingConflicts_takenNamesGetConflictNames(t *testing.T) {
 	src, dst, staging := newMoveDirs(t)
 	writeFile(t, dst, "already there", 0o640)
 	writeFile(t, src, "verified", 0o640)
-	got, err := MoveResolvingConflicts(t.Context(), verifiedSource(t, src), dst, staging, fixedNow(), 3)
+	got, err := MoveResolvingConflicts(t.Context(), verifiedSource(t, src), testTarget(t, dst, staging), fixedNow(), 3)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,13 +95,13 @@ func TestMoveResolvingConflicts_linkRefusedFallsBackToACopyReadFromTheDescriptor
 			ms := verifiedSource(t, src)
 			prev := linkFD
 			t.Cleanup(func() { linkFD = prev })
-			linkFD = func(*os.File, string) error { return errno }
+			linkFD = func(*os.File, *os.Root, string) error { return errno }
 			// The name is swapped: only the descriptor holds the verified content.
 			if err := os.Rename(src, src+".verified"); err != nil {
 				t.Fatal(err)
 			}
 			writeFile(t, src, "UNVERIFIED", 0o640)
-			got, err := MoveResolvingConflicts(t.Context(), ms, dst, staging, fixedNow(), 3)
+			got, err := MoveResolvingConflicts(t.Context(), ms, testTarget(t, dst, staging), fixedNow(), 3)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -129,7 +129,7 @@ func TestMoveResolvingConflicts_failedRemovalTakesTheDestinationBack(t *testing.
 			writeFile(t, src, "verified", 0o640)
 			ms := verifiedSource(t, src)
 			ms.Remove = func() error { return &os.PathError{Op: "remove", Path: src, Err: tc.cause} }
-			_, err := MoveResolvingConflicts(t.Context(), ms, dst, staging, fixedNow(), 3)
+			_, err := MoveResolvingConflicts(t.Context(), ms, testTarget(t, dst, staging), fixedNow(), 3)
 			if err == nil || errors.Is(err, ErrSourceNotRemovable) != tc.permanent {
 				t.Fatalf("error = %v, want ErrSourceNotRemovable = %t", err, tc.permanent)
 			}
@@ -149,14 +149,14 @@ func TestMoveResolvingConflicts_aFileWrittenAfterTheCopyIsNotMoved(t *testing.T)
 	ms := verifiedSource(t, src)
 	prevLink := linkFD
 	t.Cleanup(func() { linkFD = prevLink })
-	linkFD = func(*os.File, string) error { return syscall.EXDEV }
+	linkFD = func(*os.File, *os.Root, string) error { return syscall.EXDEV }
 	// The depositor keeps writing while the copy is made.
 	withHooks(t, func(int64) {
 		if e := os.WriteFile(src, []byte("verified content, then more"), 0o600); e != nil {
 			t.Error(e)
 		}
 	}, nil)
-	if _, err := MoveResolvingConflicts(t.Context(), ms, dst, staging, fixedNow(), 3); !errors.Is(err, ErrSourceChanged) {
+	if _, err := MoveResolvingConflicts(t.Context(), ms, testTarget(t, dst, staging), fixedNow(), 3); !errors.Is(err, ErrSourceChanged) {
 		t.Errorf("error = %v, want ErrSourceChanged", err)
 	}
 	if _, err := os.Stat(dst); !errors.Is(err, fs.ErrNotExist) {
@@ -171,7 +171,7 @@ func TestMoveResolvingConflicts_aSiblingHardLinkGetsACopy(t *testing.T) {
 	if err := os.Link(src, sibling); err != nil {
 		t.Fatal(err)
 	}
-	got, err := MoveResolvingConflicts(t.Context(), verifiedSource(t, src), dst, staging, fixedNow(), 3)
+	got, err := MoveResolvingConflicts(t.Context(), verifiedSource(t, src), testTarget(t, dst, staging), fixedNow(), 3)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -196,7 +196,7 @@ func TestMoveResolvingConflicts_aLinkMadeAfterThePublicationTakesTheDestinationB
 		}
 		return remove()
 	}
-	_, err := MoveResolvingConflicts(t.Context(), ms, dst, staging, fixedNow(), 3)
+	_, err := MoveResolvingConflicts(t.Context(), ms, testTarget(t, dst, staging), fixedNow(), 3)
 	if !errors.Is(err, ErrSourceChanged) {
 		t.Fatalf("error = %v, want ErrSourceChanged", err)
 	}
@@ -216,7 +216,7 @@ func TestMoveResolvingConflicts_aRenameDuringTheMoveTakesTheDestinationBack(t *t
 		}
 		return remove()
 	}
-	_, err := MoveResolvingConflicts(t.Context(), ms, dst, staging, fixedNow(), 3)
+	_, err := MoveResolvingConflicts(t.Context(), ms, testTarget(t, dst, staging), fixedNow(), 3)
 	if !errors.Is(err, ErrSourceChanged) {
 		t.Fatalf("error = %v, want ErrSourceChanged", err)
 	}
@@ -233,8 +233,8 @@ func TestMoveResolvingConflicts_copyFallbackWithoutExchangeMovesTheFile(t *testi
 			ms := verifiedSource(t, src)
 			prev := linkFD
 			t.Cleanup(func() { linkFD = prev })
-			linkFD = func(*os.File, string) error { return errno }
-			got, err := MoveResolvingConflicts(t.Context(), ms, dst, staging, fixedNow(), 3)
+			linkFD = func(*os.File, *os.Root, string) error { return errno }
+			got, err := MoveResolvingConflicts(t.Context(), ms, testTarget(t, dst, staging), fixedNow(), 3)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -254,12 +254,12 @@ func TestMoveResolvingConflicts_copyFallbackKeepsTheCopyWhenTheSourceHasAnotherN
 	ms := verifiedSource(t, src)
 	prev := linkFD
 	t.Cleanup(func() { linkFD = prev })
-	linkFD = func(*os.File, string) error { return syscall.EXDEV }
+	linkFD = func(*os.File, *os.Root, string) error { return syscall.EXDEV }
 	sibling := src + ".sibling"
 	if err := os.Link(src, sibling); err != nil {
 		t.Fatal(err)
 	}
-	got, err := MoveResolvingConflicts(t.Context(), ms, dst, staging, fixedNow(), 3)
+	got, err := MoveResolvingConflicts(t.Context(), ms, testTarget(t, dst, staging), fixedNow(), 3)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -285,7 +285,7 @@ func TestMoveResolvingConflicts_unreadableLinkCountTakesTheDestinationBack(t *te
 		}
 		return err
 	}
-	_, err = MoveResolvingConflicts(t.Context(), ms, dst, staging, fixedNow(), 3)
+	_, err = MoveResolvingConflicts(t.Context(), ms, testTarget(t, dst, staging), fixedNow(), 3)
 	if !errors.Is(err, ErrSourceChanged) {
 		t.Fatalf("error = %v, want ErrSourceChanged", err)
 	}

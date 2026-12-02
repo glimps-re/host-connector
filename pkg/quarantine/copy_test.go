@@ -87,7 +87,7 @@ func withHooks(t *testing.T, after func(int64), wrap func(io.Writer) io.Writer) 
 func TestCopyVerified_copiesTheAnalyzedContent(t *testing.T) {
 	content := strings.Repeat("analyzed content ", 20_000) // several blocks
 	f := newCopyFixture(t, content, 0o640)
-	if err := CopyVerified(t.Context(), f.src, f.dst("a.bin"), f.staging, shaHex(content)); err != nil {
+	if err := copyVerifiedTo(t.Context(), t, f.src, f.dst("a.bin"), f.staging, shaHex(content)); err != nil {
 		t.Fatalf("CopyVerified() error = %v", err)
 	}
 	if got := readFile(t, f.dst("a.bin")); got != content {
@@ -104,7 +104,7 @@ func TestCopyVerified_copiesTheAnalyzedContent(t *testing.T) {
 	if got := readFile(t, f.srcPath); got != content {
 		t.Error("the source must be left untouched: it is not removed here")
 	}
-	if upper := strings.ToUpper(shaHex(content)); CopyVerified(t.Context(), f.src, f.dst("b.bin"), f.staging, upper) != nil {
+	if upper := strings.ToUpper(shaHex(content)); copyVerifiedTo(t.Context(), t, f.src, f.dst("b.bin"), f.staging, upper) != nil {
 		t.Error("an upper-case SHA256 must be accepted")
 	}
 }
@@ -113,11 +113,11 @@ func TestCopyVerified_refusesWhenTheHashIsMissingOrMalformed(t *testing.T) {
 	f := newCopyFixture(t, "content", 0o600)
 	for name, sha := range map[string]string{"empty": "", "short": "abc", "not hex": strings.Repeat("z", 64), "too long": shaHex("content") + "0"} {
 		t.Run(name, func(t *testing.T) {
-			err := CopyVerified(t.Context(), f.src, f.dst("x.bin"), f.staging, sha)
+			err := copyVerifiedTo(t.Context(), t, f.src, f.dst("x.bin"), f.staging, sha)
 			if !errors.Is(err, ErrNoExpectedHash) {
 				t.Errorf("CopyVerified(%q) error = %v, want ErrNoExpectedHash", sha, err)
 			}
-			if entries := treeOf(t, f.out); len(entries) != 0 {
+			if entries := treeOf(t, f.out); len(entries) > 1 || len(entries) == 1 && entries[0] != StagingDir {
 				t.Errorf("nothing may be created without a hash to verify: %v", entries)
 			}
 		})
@@ -127,7 +127,7 @@ func TestCopyVerified_refusesWhenTheHashIsMissingOrMalformed(t *testing.T) {
 // What was analyzed is not what the source holds now: nothing is published.
 func TestCopyVerified_aDifferentContentIsNeverPublished(t *testing.T) {
 	f := newCopyFixture(t, "what the source holds now", 0o600)
-	err := CopyVerified(t.Context(), f.src, f.dst("x.bin"), f.staging, shaHex("what was analyzed"))
+	err := copyVerifiedTo(t.Context(), t, f.src, f.dst("x.bin"), f.staging, shaHex("what was analyzed"))
 	if !errors.Is(err, ErrContentChanged) {
 		t.Fatalf("CopyVerified() error = %v, want ErrContentChanged", err)
 	}
@@ -144,7 +144,7 @@ func TestCopyVerified_aDifferentContentIsNeverPublished(t *testing.T) {
 func TestCopyVerified_aLateWriterCannotChangeTheDestination(t *testing.T) {
 	content := "content verified at copy time"
 	f := newCopyFixture(t, content, 0o600)
-	if err := CopyVerified(t.Context(), f.src, f.dst("x.bin"), f.staging, shaHex(content)); err != nil {
+	if err := copyVerifiedTo(t.Context(), t, f.src, f.dst("x.bin"), f.staging, shaHex(content)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.src.WriteAt([]byte("REWRITTEN AFTER THE MOVE!!!!!"), 0); err != nil {
@@ -168,7 +168,7 @@ func TestCopyVerified_aSourceRewrittenDuringTheCopyIsNeverPublished(t *testing.T
 			}
 		}
 	}, nil)
-	err := CopyVerified(t.Context(), f.src, f.dst("x.bin"), f.staging, shaHex(content))
+	err := copyVerifiedTo(t.Context(), t, f.src, f.dst("x.bin"), f.staging, shaHex(content))
 	if !errors.Is(err, ErrContentChanged) {
 		t.Fatalf("CopyVerified() error = %v, want ErrContentChanged", err)
 	}
@@ -195,7 +195,7 @@ func TestCopyVerified_aFileThatGrewOrShrankIsNeverPublished(t *testing.T) {
 			// the analyzed hash is the original's; the size read at the start of the
 			// copy is the current one, so the hash tells
 			mutate(t, f)
-			err := CopyVerified(t.Context(), f.src, f.dst("x.bin"), f.staging, shaHex("original content"))
+			err := copyVerifiedTo(t.Context(), t, f.src, f.dst("x.bin"), f.staging, shaHex("original content"))
 			if !errors.Is(err, ErrContentChanged) {
 				t.Errorf("CopyVerified() error = %v, want ErrContentChanged", err)
 			}
@@ -213,7 +213,7 @@ func TestCopyVerified_noPartialFileIsVisibleOutsideTheTransitFolder(t *testing.T
 	f := newCopyFixture(t, content, 0o600)
 	var seen [][]string
 	withHooks(t, func(int64) { seen = append(seen, treeOf(t, f.out)) }, nil)
-	if err := CopyVerified(t.Context(), f.src, f.dst("x.bin"), f.staging, shaHex(content)); err != nil {
+	if err := copyVerifiedTo(t.Context(), t, f.src, f.dst("x.bin"), f.staging, shaHex(content)); err != nil {
 		t.Fatal(err)
 	}
 	if len(seen) == 0 {
@@ -233,7 +233,7 @@ func TestCopyVerified_neverReplacesAFileAtTheDestination(t *testing.T) {
 	if err := os.WriteFile(f.dst("x.bin"), []byte("already there"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := CopyVerified(t.Context(), f.src, f.dst("x.bin"), f.staging, shaHex("new")); !errors.Is(err, ErrDestinationExists) {
+	if err := copyVerifiedTo(t.Context(), t, f.src, f.dst("x.bin"), f.staging, shaHex("new")); !errors.Is(err, ErrDestinationExists) {
 		t.Fatalf("CopyVerified() error = %v, want ErrDestinationExists", err)
 	}
 	if got := readFile(t, f.dst("x.bin")); got != "already there" {
@@ -250,14 +250,14 @@ func TestMoveVerifiedCopy_publishesUnderAConflictName(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := func() time.Time { return time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC) }
-	got, err := MoveVerifiedCopy(t.Context(), f.src, nil, f.dst("x.bin"), f.staging, shaHex("new"), now, 3)
+	got, err := MoveVerifiedCopy(t.Context(), f.src, nil, testTarget(t, f.dst("x.bin"), f.staging), shaHex("new"), now, 3)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got == f.dst("x.bin") || readFile(t, got) != "new" || readFile(t, f.dst("x.bin")) != "already there" {
 		t.Errorf("published as %q, want a conflict name holding the new content, the original untouched", got)
 	}
-	if _, err = MoveVerifiedCopy(t.Context(), f.src, nil, f.dst("x.bin"), f.staging, shaHex("new"), now, 0); !errors.Is(err, ErrDestinationExists) {
+	if _, err = MoveVerifiedCopy(t.Context(), f.src, nil, testTarget(t, f.dst("x.bin"), f.staging), shaHex("new"), now, 0); !errors.Is(err, ErrDestinationExists) {
 		t.Errorf("without conflict names allowed, error = %v, want ErrDestinationExists", err)
 	}
 }
@@ -271,7 +271,7 @@ func TestCopyVerified_aCancelledCopyLeavesNothing(t *testing.T) {
 			cancel()
 		}
 	}, nil)
-	err := CopyVerified(ctx, f.src, f.dst("x.bin"), f.staging, shaHex(content))
+	err := copyVerifiedTo(ctx, t, f.src, f.dst("x.bin"), f.staging, shaHex(content))
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("CopyVerified() error = %v, want context.Canceled", err)
 	}
@@ -286,7 +286,7 @@ func TestCopyVerified_aDeadlineIsReportedAsSuch(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Nanosecond)
 	defer cancel()
 	time.Sleep(5 * time.Millisecond)
-	if err := CopyVerified(ctx, f.src, f.dst("x.bin"), f.staging, shaHex(content)); !errors.Is(err, context.DeadlineExceeded) {
+	if err := copyVerifiedTo(ctx, t, f.src, f.dst("x.bin"), f.staging, shaHex(content)); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("CopyVerified() error = %v, want context.DeadlineExceeded", err)
 	}
 	if entries := treeOf(t, f.staging); len(entries) != 0 {
@@ -315,7 +315,7 @@ func TestCopyVerified_aFullDiskEndsTheCopyAndEmptiesTheTransitFolder(t *testing.
 	content := strings.Repeat("x", 4*copyBlockSize)
 	f := newCopyFixture(t, content, 0o600)
 	withHooks(t, nil, func(w io.Writer) io.Writer { return &failingWriter{w: w, left: 2 * copyBlockSize} })
-	err := CopyVerified(t.Context(), f.src, f.dst("x.bin"), f.staging, shaHex(content))
+	err := copyVerifiedTo(t.Context(), t, f.src, f.dst("x.bin"), f.staging, shaHex(content))
 	if !errors.Is(err, syscall.ENOSPC) {
 		t.Fatalf("CopyVerified() error = %v, want ENOSPC", err)
 	}
@@ -332,7 +332,7 @@ func TestCopyVerified_setuidAndSetgidDoNotFollowTheCopy(t *testing.T) {
 	if err := os.Chmod(f.srcPath, 0o755|os.ModeSetuid|os.ModeSetgid); err != nil {
 		t.Fatal(err)
 	}
-	if err := CopyVerified(t.Context(), f.src, f.dst("x.bin"), f.staging, shaHex("program")); err != nil {
+	if err := copyVerifiedTo(t.Context(), t, f.src, f.dst("x.bin"), f.staging, shaHex("program")); err != nil {
 		t.Fatal(err)
 	}
 	info, err := os.Stat(f.dst("x.bin"))
@@ -351,7 +351,7 @@ func TestCopyVerified_refusesAnythingButARegularFile(t *testing.T) {
 	}
 	defer func() { _ = dir.Close() }()
 	out := t.TempDir()
-	if err = CopyVerified(t.Context(), dir, filepath.Join(out, "x"), filepath.Join(out, StagingDir), shaHex("")); err == nil {
+	if err = copyVerifiedTo(t.Context(), t, dir, filepath.Join(out, "x"), filepath.Join(out, StagingDir), shaHex("")); err == nil {
 		t.Error("CopyVerified() accepted a directory")
 	}
 }
@@ -362,7 +362,7 @@ func TestCopyVerified_readsFromTheStartWhateverTheOffsetOfTheDescriptor(t *testi
 	if _, err := f.src.Seek(6, io.SeekStart); err != nil {
 		t.Fatal(err)
 	}
-	if err := CopyVerified(t.Context(), f.src, f.dst("x.bin"), f.staging, shaHex("0123456789")); err != nil {
+	if err := copyVerifiedTo(t.Context(), t, f.src, f.dst("x.bin"), f.staging, shaHex("0123456789")); err != nil {
 		t.Fatal(err)
 	}
 	if got := readFile(t, f.dst("x.bin")); got != "0123456789" {
@@ -399,8 +399,9 @@ func BenchmarkCopyVerified(b *testing.B) {
 			b.SetBytes(size)
 			b.ReportAllocs()
 			dst := filepath.Join(out, "copy.bin")
+			to := testTarget(b, dst, filepath.Join(out, StagingDir))
 			for b.Loop() {
-				if err = CopyVerified(b.Context(), f, dst, filepath.Join(out, StagingDir), want); err != nil {
+				if _, err = MoveVerifiedCopy(b.Context(), f, nil, to, want, time.Now, 0); err != nil {
 					b.Fatal(err)
 				}
 				if err = os.Remove(dst); err != nil {
@@ -409,4 +410,12 @@ func BenchmarkCopyVerified(b *testing.B) {
 			}
 		})
 	}
+}
+
+// copyVerifiedTo is MoveVerifiedCopy without removal nor conflict name, to dst
+// through the transit directory staging.
+func copyVerifiedTo(ctx context.Context, tb testing.TB, src *os.File, dst, staging, wantSHA256 string) error {
+	tb.Helper()
+	_, err := MoveVerifiedCopy(ctx, src, nil, testTarget(tb, dst, staging), wantSHA256, time.Now, 0)
+	return err
 }

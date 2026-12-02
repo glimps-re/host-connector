@@ -31,8 +31,8 @@ func TestH1_aRenameBetweenThePublicationAndTheRemovalNeverLeavesTheDeliveredFile
 
 			prev := linkFD
 			t.Cleanup(func() { linkFD = prev })
-			linkFD = func(f *os.File, target string) error {
-				if err := prev(f, target); err != nil {
+			linkFD = func(f *os.File, dir *os.Root, name string) error {
+				if err := prev(f, dir, name); err != nil {
 					return err
 				}
 				// The depositor acts right after the publication.
@@ -41,7 +41,7 @@ func TestH1_aRenameBetweenThePublicationAndTheRemovalNeverLeavesTheDeliveredFile
 				}
 				return nil
 			}
-			final, err := MoveResolvingConflicts(t.Context(), ms, dst, staging, fixedNow(), 3)
+			final, err := MoveResolvingConflicts(t.Context(), ms, testTarget(t, dst, staging), fixedNow(), 3)
 
 			published, statErr := os.Lstat(dst)
 			if err != nil || final == "" {
@@ -101,10 +101,10 @@ func TestH1_theCopyFallbackPublishesTheContentAndRemovesTheSource(t *testing.T) 
 				ms := verifiedSource(t, src)
 				prev := linkFD
 				t.Cleanup(func() { linkFD = prev })
-				linkFD = func(*os.File, string) error {
+				linkFD = func(*os.File, *os.Root, string) error {
 					return &os.LinkError{Op: "linkat", Old: src, New: dst, Err: refusal}
 				}
-				final, err := MoveResolvingConflicts(t.Context(), ms, dst, staging, fixedNow(), 3)
+				final, err := MoveResolvingConflicts(t.Context(), ms, testTarget(t, dst, staging), fixedNow(), 3)
 				if err != nil {
 					t.Fatalf("MoveResolvingConflicts() error = %v, want the move to succeed", err)
 				}

@@ -9,7 +9,6 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"syscall"
 
 	"golang.org/x/sys/unix"
@@ -17,13 +16,17 @@ import (
 	"github.com/glimps-re/host-connector/internal/safepath"
 )
 
-// linkFD makes dst a name of the file behind f: linkat on the descriptor, which
-// links the inode that was verified whatever the name it was found under holds
-// now. Replaced in tests.
-var linkFD = func(f *os.File, dst string) error {
+// linkFD makes name of dir a name of the file behind f: linkat on the
+// descriptor, which links the inode that was verified whatever the name it was
+// found under holds now. AT_SYMLINK_FOLLOW only applies to the /proc path of
+// the descriptor; name, relative to the descriptor of dir, is never followed.
+// Replaced in tests.
+var linkFD = func(f *os.File, dir *os.Root, name string) error {
 	linkMu.RLock()
 	defer linkMu.RUnlock()
-	return unix.Linkat(unix.AT_FDCWD, safepath.FDPath(f, 0), unix.AT_FDCWD, dst, unix.AT_SYMLINK_FOLLOW)
+	return withDirFDs(dir, dir, func(dfd, _ int) error {
+		return unix.Linkat(unix.AT_FDCWD, safepath.FDPath(f, 0), dfd, name, unix.AT_SYMLINK_FOLLOW)
+	})
 }
 
 // errSharedInode stands for a file with more than one name: it is copied, not linked.
@@ -58,27 +61,31 @@ func linkRefused(err error) bool {
 		errors.Is(err, syscall.EOPNOTSUPP) || errors.Is(err, syscall.EMLINK)
 }
 
-func moveSource(ctx context.Context, src MoveSource, dst, stagingDir string, next func(attempt int) (string, bool)) (string, error) {
+func moveSource(ctx context.Context, src MoveSource, to Target, next func(attempt int) (string, bool)) (string, error) {
 	if src.File == nil || src.Remove == nil {
 		return "", fmt.Errorf("%w: %s", ErrNoVerifiedSource, src.Path)
 	}
-	return runPublication(&fdMove{ctx: ctx, src: src, stagingDir: stagingDir}, dst, next)
+	return runPublication(&fdMove{ctx: ctx, src: src, to: to}, to, next)
 }
 
 // fdMove publishes the verified descriptor: a hard link made from it, or, when
 // the file system refuses links, a private copy.
 type fdMove struct {
-	ctx        context.Context
-	src        MoveSource
-	stagingDir string
-	staged     string
-	copied     fs.FileInfo
-	linked     bool
+	ctx    context.Context
+	src    MoveSource
+	to     Target
+	staged stagedFile
+	copied fs.FileInfo
+	linked fs.FileInfo
 }
 
-func (m *fdMove) publish(target string) error {
-	if m.staged != "" {
-		_, err := publishNoReplace(m.staged, target)
+func (m *fdMove) publish(name string) error {
+	if m.staged.name != "" {
+		_, err := publishNoReplace(m.to.Staging, m.staged.name, m.to.Dir, name)
+		return err
+	}
+	info, err := m.src.File.Stat()
+	if err != nil {
 		return err
 	}
 	var linkErr error
@@ -90,85 +97,92 @@ func (m *fdMove) publish(target string) error {
 		// private copy is published instead.
 		linkErr = errSharedInode
 	} else {
-		linkErr = linkFD(m.src.File, target)
+		linkErr = linkFD(m.src.File, m.to.Dir, name)
 	}
 	switch {
 	case linkErr == nil:
-		m.linked = true
+		m.linked = info
 		return nil
 	case errors.Is(linkErr, fs.ErrExist):
-		return fmt.Errorf("%w: %s", ErrDestinationExists, target)
+		return fmt.Errorf("%w: %s", ErrDestinationExists, name)
 	case linkRefused(linkErr):
-		var err error
-		if m.staged, m.copied, err = stageFromFD(m.ctx, m.src, m.stagingDir); err != nil {
+		staging, err := m.to.transit()
+		if err != nil {
 			return err
 		}
-		_, err = publishNoReplace(m.staged, target)
+		if m.staged, m.copied, err = stageFromFD(m.ctx, m.src, staging); err != nil {
+			return err
+		}
+		_, err = publishNoReplace(m.to.Staging, m.staged.name, m.to.Dir, name)
 		return err
 	default:
 		return linkErr
 	}
 }
 
-func (m *fdMove) finish(target string) error {
-	if m.linked {
-		return removeThroughHandle(m.src, target)
+func (m *fdMove) finish(name string) error {
+	if m.linked != nil {
+		return removeThroughHandle(m.src, m.to.Dir, name, m.linked)
 	}
-	if err := syncDir(filepath.Dir(target)); err != nil {
-		return rollback(target, fmt.Errorf("could not make %s durable: %w", target, err))
+	if err := syncDir(m.to.Dir); err != nil {
+		return rollback(m.to.Dir, name, m.staged.info, fmt.Errorf("could not make %s durable: %w", name, err))
 	}
-	return finishStaged(m.src, target, m.copied)
+	return finishStaged(m.src, m.to.Dir, name, m.staged.info, m.copied)
 }
 
-func (m *fdMove) cleanup() { removeStaged(m.staged) }
+func (m *fdMove) cleanup() {
+	removeStaged(m.to.Staging, m.staged.name)
+	m.to.releaseTransit()
+}
 
 // stageFromFD copies the verified file, read through a new descriptor on the
 // same inode, into the transit directory. The copy must hash to the SHA256 the
 // file was analyzed with: without one it is refused, as is a file rewritten
 // since the analysis.
-func stageFromFD(ctx context.Context, src MoveSource, stagingDir string) (string, fs.FileInfo, error) {
+func stageFromFD(ctx context.Context, src MoveSource, staging *os.Root) (stagedFile, fs.FileInfo, error) {
 	want, err := parseSHA256(src.SHA256)
 	if err != nil {
-		return "", nil, err
+		return stagedFile{}, nil, err
 	}
 	in, err := safepath.Reopen(src.File)
 	if err != nil {
-		return "", nil, err
+		return stagedFile{}, nil, err
 	}
 	defer func() {
 		if e := in.Close(); e != nil {
 			logger.Error("move cannot close the source file", slog.String("file", src.Path), slog.String("error", e.Error()))
 		}
 	}()
-	return stageVerified(ctx, in, stagingDir, want)
+	return stageVerified(ctx, in, staging, want)
 }
 
-// finishStaged removes the source once its copy is published, unless the file
-// changed since the copy was made: then the copy is taken back.
-func finishStaged(src MoveSource, dst string, copied fs.FileInfo) error {
+// finishStaged removes the source once its copy (published) is name of dir,
+// unless the file changed since the copy was made: then the copy is taken back.
+func finishStaged(src MoveSource, dir *os.Root, name string, published, copied fs.FileInfo) error {
 	now, err := src.File.Stat()
 	if err != nil || !unchanged(copied, now) {
-		return rollback(dst, fmt.Errorf("%w: %s", ErrSourceChanged, src.Path))
+		return rollback(dir, name, published, fmt.Errorf("%w: %s", ErrSourceChanged, src.Path))
 	}
-	return removeAfterCopy(src, dst)
+	return removeAfterCopy(src, dir, name, published)
 }
 
 // removeThroughHandle removes the old name of a file published as a hard link
-// through the verified handle. A name that no longer holds the verified file
-// (it was renamed, replaced or removed) has nothing of ours to remove. Whatever
-// the way the old name went, the destination must end as the only name of the
-// inode: any other name, or a count that cannot be read, would let someone else
-// rewrite the published file, so the destination is taken back.
-func removeThroughHandle(src MoveSource, dst string) error {
+// (name of dir) through the verified handle. A name that no longer holds the
+// verified file (it was renamed, replaced or removed) has nothing of ours to
+// remove. Whatever the way the old name went, the destination must end as the
+// only name of the inode: any other name, or a count that cannot be read, would
+// let someone else rewrite the published file, so the destination is taken
+// back.
+func removeThroughHandle(src MoveSource, dir *os.Root, name string, published fs.FileInfo) error {
 	err := src.Remove()
 	switch {
 	case errors.Is(err, safepath.ErrChanged), errors.Is(err, fs.ErrNotExist):
 		logger.Warn("the source name no longer holds the file that was moved, it is left alone", slog.String("file", src.Path))
 	case err != nil:
-		return rollback(dst, fmt.Errorf("could not remove %s after moving it: %w", src.Path, MarkRemovalRefused(err)))
+		return rollback(dir, name, published, fmt.Errorf("could not remove %s after moving it: %w", src.Path, MarkRemovalRefused(err)))
 	}
 	if n, countErr := linkCount(src.File); countErr != nil || n != 1 {
-		return rollback(dst, fmt.Errorf("%w: %s has another name since it was moved", ErrSourceChanged, src.Path))
+		return rollback(dir, name, published, fmt.Errorf("%w: %s has another name since it was moved", ErrSourceChanged, src.Path))
 	}
 	return nil
 }
@@ -177,8 +191,8 @@ func removeThroughHandle(src MoveSource, dst string) error {
 // published. The copy is another inode: whatever happens to the source, the
 // copy must stay (taking it back could destroy the only one left), so a name
 // that remains is only reported.
-func removeAfterCopy(src MoveSource, dst string) error {
-	removed, err := removeNamed(dst, src.Path, src.Remove)
+func removeAfterCopy(src MoveSource, dir *os.Root, name string, published fs.FileInfo) error {
+	removed, err := removeNamed(dir, name, published, src.Path, src.Remove)
 	if err != nil || !removed {
 		return err
 	}

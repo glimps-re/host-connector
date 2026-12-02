@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/glimps-re/host-connector/internal/safepath"
 	"github.com/glimps-re/host-connector/pkg/datamodel"
 	"github.com/glimps-re/host-connector/pkg/quarantine"
 	"github.com/glimps-re/host-connector/pkg/quarantine/mock"
@@ -519,7 +520,8 @@ func TestMoveAction_Handle(t *testing.T) {
 				}
 			}()
 			origRename := moveFile
-			moveFile = func(_ context.Context, oldsrc quarantine.MoveSource, newpath, _ string, _ func() time.Time, _ int) (string, error) {
+			moveFile = func(_ context.Context, oldsrc quarantine.MoveSource, to quarantine.Target, _ func() time.Time, _ int) (string, error) {
+				newpath := to.Path
 				if oldpath := oldsrc.Path; oldpath != tt.samplePath {
 					return "", fmt.Errorf("invalid oldpath: %s != %s", oldpath, tt.samplePath)
 				}
@@ -528,15 +530,12 @@ func TestMoveAction_Handle(t *testing.T) {
 				}
 				return newpath, nil
 			}
-			mkdirAll = func(path string, perm os.FileMode) error {
-				return nil
-			}
-			create = func(name string) (*os.File, error) {
+			stubDestination(t)
+			create = func(*os.Root, string) (*os.File, error) {
 				return tempReport, nil
 			}
 			defer func() {
 				moveFile = origRename
-				mkdirAll = os.MkdirAll
 				create = createExclusive
 			}()
 			dst := "/path/to/move"
@@ -618,18 +617,18 @@ func TestQuarantineAction_Handle(t *testing.T) {
 
 func TestMoveAction_Handle_ErrorKeepsTheDetectionReport(t *testing.T) {
 	var created []string
-	mkdirAll = func(string, os.FileMode) error { return nil }
-	create = func(name string) (*os.File, error) {
+	stubDestination(t)
+	create = func(_ *os.Root, name string) (*os.File, error) {
 		created = append(created, name)
 		return os.CreateTemp(t.TempDir(), "report*")
 	}
 	renamed := false
-	moveFile = func(context.Context, quarantine.MoveSource, string, string, func() time.Time, int) (string, error) {
+	moveFile = func(context.Context, quarantine.MoveSource, quarantine.Target, func() time.Time, int) (string, error) {
 		renamed = true
 		return "", nil
 	}
 	t.Cleanup(func() {
-		mkdirAll, create, moveFile = os.MkdirAll, createExclusive, quarantine.MoveResolvingConflicts
+		create, moveFile = createExclusive, quarantine.MoveResolvingConflicts
 	})
 
 	a, err := NewMoveAction("/dest", "/src")
@@ -736,4 +735,15 @@ func TestPrintAction_Handle_hiddenRunes(t *testing.T) {
 			}
 		})
 	}
+}
+
+// stubDestination makes every destination folder a fresh temporary directory:
+// for tests whose destination path does not exist.
+func stubDestination(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	prevBase, prevAt := openBase, openDirAt
+	openBase = func(safepath.Base, string, bool, os.FileMode) (*os.Root, error) { return os.OpenRoot(dir) }
+	openDirAt = func(parent *os.Root, _ string, _ bool, _ os.FileMode) (*os.Root, error) { return parent.OpenRoot(".") }
+	t.Cleanup(func() { openBase, openDirAt = prevBase, prevAt })
 }

@@ -133,6 +133,8 @@ type Outcome struct {
 type Scenario struct {
 	Agent   bool
 	Timeout string
+	// Wait bounds the wait for the final state; zero means one minute.
+	Wait    time.Duration
 	Config  map[string]any
 	Plugins map[string]map[string]any
 
@@ -436,7 +438,11 @@ func (r *run) inputPath(key string) string {
 // for NotDeliveredWindow.
 func (r *run) wait(t *testing.T, what string, want map[string]Outcome, global bool) {
 	t.Helper()
-	if err := r.in.poll(time.Minute, r.in.exited, func() bool { return r.reached(want, global) }); err != nil {
+	limit := time.Minute
+	if r.s.Wait > 0 {
+		limit = r.s.Wait
+	}
+	if err := r.in.poll(limit, r.in.exited, func() bool { return r.reached(want, global) }); err != nil {
 		t.Fatalf("%s was not reached: %v:\n%s", what, err, r.table(want, global))
 	}
 	if !slices.ContainsFunc(slices.Collect(maps.Values(want)), func(o Outcome) bool { return o.In == Input }) {

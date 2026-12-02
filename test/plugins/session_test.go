@@ -35,6 +35,8 @@ func TestE2E_emptyFoldersRemoved(t *testing.T) {
 					"deep/er/a.txt": {In: harness.Output},
 				},
 				WantGone: []string{"deep"},
+				// The cleanup keeps an empty folder until it is minEmptyDirAge (1 min) old.
+				Wait: 2 * time.Minute,
 			},
 		},
 	}

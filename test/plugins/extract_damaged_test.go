@@ -22,6 +22,10 @@ import (
 // errDamagedText is the error a file held as a damaged archive is reported with.
 const errDamagedText = "damaged or inconsistent"
 
+// belowTheFixtures is a max_file_size smaller than every damaged archive of this
+// file: an archive the extractor cannot open is analyzed whole only up to it.
+const belowTheFixtures = "10B"
+
 // storedZip is a zip of members stored without compression.
 func storedZip(t *testing.T, members map[string]string) []byte {
 	t.Helper()
@@ -300,7 +304,7 @@ func TestE2E_twinNamesWithPlainMembersAreExtractedBothAndAreNoAnomaly(t *testing
 	}
 }
 
-// From TestTruncatedZipIsNeverAPlainFile: a zip cut before its central directory is never a plain file.
+// From TestTruncatedZipIsNeverAPlainFile: over max_file_size, a zip cut before its central directory is never a plain file.
 func TestE2E_aTruncatedZipIsNeverAPlainFile(t *testing.T) {
 	t.Parallel()
 	damaged := harness.Outcome{In: harness.Input, Error: errDamagedText}
@@ -330,9 +334,9 @@ func TestE2E_aTruncatedZipIsNeverAPlainFile(t *testing.T) {
 	}
 	for _, policy := range []string{"default", "pass and as_file"} {
 		t.Run(policy, func(t *testing.T) {
-			s := harness.Scenario{Plugins: map[string]map[string]any{"extract": nil}, Want: map[string]harness.Outcome{}}
+			s := harness.Scenario{Plugins: map[string]map[string]any{"extract": nil}, Config: map[string]any{"max_file_size": belowTheFixtures}, Want: map[string]harness.Outcome{}}
 			if policy != "default" {
-				s.Config = map[string]any{"unanalyzable_policy": map[string]any{"encrypted": "pass", "extract_error": "as_file"}}
+				s.Config["unanalyzable_policy"] = map[string]any{"encrypted": "pass", "extract_error": "as_file"}
 			}
 			for _, tt := range tests {
 				path := fmt.Sprintf("cut%d-%s", tt.percent, tt.fixture)
@@ -347,7 +351,7 @@ func TestE2E_aTruncatedZipIsNeverAPlainFile(t *testing.T) {
 	}
 }
 
-// From TestSevenZipWithAFlippedStartHeaderByteIsNeverAPlainFile: a 7z with a byte of its start header flipped is still a 7z.
+// From TestSevenZipWithAFlippedStartHeaderByteIsNeverAPlainFile: over max_file_size, a 7z with a byte of its start header flipped is still a 7z.
 func TestE2E_aSevenZipWithAFlippedStartHeaderByteIsNeverAPlainFile(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -359,7 +363,7 @@ func TestE2E_aSevenZipWithAFlippedStartHeaderByteIsNeverAPlainFile(t *testing.T)
 	}
 	for _, tt := range tests {
 		t.Run(tt.fixture, func(t *testing.T) {
-			s := harness.Scenario{Plugins: map[string]map[string]any{"extract": nil}, Want: map[string]harness.Outcome{}}
+			s := harness.Scenario{Plugins: map[string]map[string]any{"extract": nil}, Config: map[string]any{"max_file_size": belowTheFixtures}, Want: map[string]harness.Outcome{}}
 			for off := 8; off <= 31; off++ {
 				b := fixtureOf(t, tt.fixture)
 				b[off] ^= 0x5a
@@ -424,13 +428,13 @@ func TestE2E_otherTruncatedArchivesAreNeverPlainFiles(t *testing.T) {
 		content []byte
 		want    harness.Outcome
 	}{
-		{path: "cut.gz", content: truncatedGzip(t), want: harness.Outcome{In: harness.Input, Error: "left out by the limits of the extraction"}},
 		{path: "cut.tar", content: truncatedTar(t), want: harness.Outcome{In: harness.Input, Error: errDamagedText}},
 		{path: "cut.7z", content: cut(fixtureOf(t, "enc_content.7z"), 50), want: harness.Outcome{In: harness.Input, Error: errDamagedText}},
 		// TODO(review): likely a bug pinned here. 7-Zip says "Unexpected end of data"
-		// for a cut xz or bzip2, which recoverableLabels (cmd/plugins/extract/errors.go)
+		// for a cut gzip, xz or bzip2, which recoverableLabels (cmd/plugins/extract/errors.go)
 		// does not list: the failure stays unclassified, so it is retried at every
-		// rescan with no report instead of being reported damaged.
+		// rescan with no report instead of being reported damaged (E-3, T129).
+		{path: "cut.gz", content: truncatedGzip(t), want: harness.Outcome{In: harness.Input, NoReport: true}},
 		{path: "cut.xz", content: compressedAndCut(t, "xz"), want: harness.Outcome{In: harness.Input, NoReport: true}},
 		{path: "cut.bz2", content: compressedAndCut(t, "bzip2"), want: harness.Outcome{In: harness.Input, NoReport: true}},
 	}
@@ -496,7 +500,7 @@ func TestE2E_whatIsNotTypedAsAnArchiveStaysAPlainFile(t *testing.T) {
 	})
 }
 
-// From TestATextThatStartsLikeAnArchiveStaysInInput: a text typed as an archive by its first bytes stays in INPUT.
+// From TestATextThatStartsLikeAnArchiveStaysInInput: over max_file_size, a text typed as an archive by its first bytes stays in INPUT.
 func TestE2E_aTextThatStartsLikeAnArchiveStaysInInput(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -507,7 +511,7 @@ func TestE2E_aTextThatStartsLikeAnArchiveStaysInInput(t *testing.T) {
 		{path: "pk.txt", content: "PK\x03\x04 and then only text that is no archive", want: harness.Outcome{In: harness.Input, Error: errDamagedText}},
 		{path: "cpio.txt", content: "070707 and then only text that is no archive at all", want: harness.Outcome{In: harness.Input, Error: errDamagedText}},
 	}
-	s := harness.Scenario{Plugins: map[string]map[string]any{"extract": nil}, Want: map[string]harness.Outcome{}}
+	s := harness.Scenario{Plugins: map[string]map[string]any{"extract": nil}, Config: map[string]any{"max_file_size": belowTheFixtures}, Want: map[string]harness.Outcome{}}
 	for _, tt := range tests {
 		s.Files = append(s.Files, harness.File{Path: tt.path, Content: []byte(tt.content)})
 		s.Want[tt.path] = tt.want
@@ -515,4 +519,45 @@ func TestE2E_aTextThatStartsLikeAnArchiveStaysInInput(t *testing.T) {
 	t.Run("three texts", func(t *testing.T) {
 		harness.Run(t, s)
 	})
+}
+
+// Up to max_file_size, an archive the extractor cannot open is analyzed whole
+// by GMalware and delivered or quarantined on its verdict (user decision T90-Q2,
+// known risk in the CHANGELOG): its recoverable entries are not checked.
+func TestE2E_anArchiveTheExtractorCannotOpenIsAnalyzedWholeUnderTheLimit(t *testing.T) {
+	t.Parallel()
+	flipped := func(fixture string, off int) []byte {
+		b := fixtureOf(t, fixture)
+		b[off] ^= 0x5a
+		return b
+	}
+	tests := []struct {
+		path    string
+		content []byte
+		verdict harness.Verdict
+		want    harness.Outcome
+	}{
+		{path: "cut10-enc_aes.zip", content: cut(fixtureOf(t, "enc_aes.zip"), 10), want: harness.Outcome{In: harness.Output, Submissions: 1}},
+		{path: "cut20-known_password.zip", content: cut(fixtureOf(t, "known_password.zip"), 20), want: harness.Outcome{In: harness.Output, Submissions: 1}},
+		{path: "flip8-enc_headers.7z", content: flipped("enc_headers.7z", 8), want: harness.Outcome{In: harness.Output, Submissions: 1}},
+		{path: "flip20-enc_content.7z", content: flipped("enc_content.7z", 20), verdict: harness.Malicious, want: harness.Outcome{In: harness.Quarantine, Malware: datamodel.MalwareDetected, Submissions: 1}},
+		{path: "pk.txt", content: []byte("PK\x03\x04 and then only text that is no archive"), want: harness.Outcome{In: harness.Output, Submissions: 1}},
+		{path: "bzh.txt", content: []byte("BZh9 is how this text starts, and nothing else"), verdict: harness.Malicious, want: harness.Outcome{In: harness.Quarantine, Malware: datamodel.MalwareDetected, Submissions: 1}},
+	}
+	for _, policy := range []string{"default", "pass and as_file"} {
+		t.Run(policy, func(t *testing.T) {
+			s := harness.Scenario{Plugins: map[string]map[string]any{"extract": nil}, Want: map[string]harness.Outcome{}}
+			if policy != "default" {
+				s.Config = map[string]any{"unanalyzable_policy": map[string]any{"encrypted": "pass", "extract_error": "as_file"}}
+			}
+			for _, tt := range tests {
+				s.Files = append(s.Files, harness.File{Path: tt.path, Content: tt.content, Verdict: tt.verdict})
+				s.Want[tt.path] = tt.want
+			}
+			in := harness.Run(t, s)
+			if n := strings.Count(in.Stderr.String(), "archive the extractor cannot open analyzed whole"); n < len(tests) {
+				t.Errorf("%d logs of an archive analyzed whole, want at least %d: a file did not take the path of an unopened archive", n, len(tests))
+			}
+		})
+	}
 }

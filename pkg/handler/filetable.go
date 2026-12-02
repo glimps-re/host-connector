@@ -48,6 +48,15 @@ type trackedFile struct {
 	heapIdx    int   // position in the deadline heap, -1 if absent
 }
 
+// immediateReopens is how many reopenings in a row Finish gives without delay
+// to a file changed during its processing.
+const immediateReopens = 2
+
+// inReopenBackoff tells whether the entry waits out the delay Finish gave it
+// after it found the file changed during too many processings in a row;
+// reopens resets only when Finish gets a trusted outcome.
+func (f *trackedFile) inReopenBackoff() bool { return f.reopens > immediateReopens }
+
 func fileCost(path string) int64 { return int64(len(path)) + fileOverhead }
 
 func ownerCost(name string) int64 { return int64(len(name)) + ownerOverhead }
@@ -607,9 +616,11 @@ func (t *fileTable) Get(path string) (trackedFile, bool) {
 // Track admits path, waiting for deadline. It returns false when the table has
 // no room for it, after evicting what the decision table allows, and true when
 // path is tracked after the call. A path that is already tracked is marked as
-// seen; when its stamp changed and it still
-// waits, its deadline is pushed back to the given one, which also moves it to
-// the end of its owner's waiting list: the list stays in deadline order.
+// seen; when its stamp changed and it still waits, its deadline becomes the
+// given one, which also moves it to the end of its owner's waiting list (kept
+// in insertion order, the tail being evicted first). An entry under the reopen
+// backoff of Finish whose deadline is later keeps it and its place: the
+// backoff is a minimum.
 func (t *fileTable) Track(path string, stamp scanner.FileIdentity, seen, deadline time.Time) (admitted bool) {
 	return t.track(path, stamp, seen, deadline, false)
 }
@@ -633,6 +644,14 @@ func (t *fileTable) track(path string, stamp scanner.FileIdentity, seen, deadlin
 		t.markSeen(f)
 		switch {
 		case f.phase == phaseWaiting && !f.stamp.Equal(stamp):
+			if f.inReopenBackoff() && f.deadline.After(deadline) {
+				// D-162: the backoff is a minimum, or a file changed during
+				// every wait would be analyzed at every rescan forever. Moved
+				// to the tail, it would be the first evicted and come back
+				// without its backoff.
+				f.stamp, f.seen = stamp, seen
+				break
+			}
 			f.stamp, f.seen, f.deadline = stamp, seen, deadline
 			f.list.remove(f)
 			f.owner.waiting.pushBack(f)
@@ -804,9 +823,9 @@ func (t *fileTable) Finish(path string, a finishArgs) (gaveUp, reopened bool) {
 			f.reopens++
 		}
 		deadline := a.Deadline
-		if f.reopens > 2 {
+		if f.inReopenBackoff() {
 			base := min(a.Base, retryCeiling)
-			later := a.Now.Add(min(base<<min(int(f.reopens)-2, 20), retryCeiling))
+			later := a.Now.Add(min(base<<min(int(f.reopens)-immediateReopens, 20), retryCeiling))
 			if later.After(deadline) {
 				deadline = later
 			}
@@ -1005,6 +1024,23 @@ func (t *fileTable) Forget(path string) {
 	if f, ok := t.files[path]; ok {
 		t.remove(f)
 	}
+}
+
+// Requeue makes a submitted entry whose file changed before it was handed to
+// the analysis wait again for deadline with the new identity, its failures
+// forgotten. Its reopen backoff state is kept: forgetting it would give a file
+// changed during each wait two immediate reopenings again. It does nothing when
+// path is not submitted.
+func (t *fileTable) Requeue(path string, stamp scanner.FileIdentity, seen, deadline time.Time) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	f, ok := t.files[path]
+	if !ok || f.phase != phaseSubmitted {
+		return
+	}
+	// Always the given deadline: at pop time the backoff deadline has passed.
+	f.modified = false
+	t.reopen(f, stamp, seen, deadline, true)
 }
 
 // NextDeadline returns the earliest deadline of the waiting entries.

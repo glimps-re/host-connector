@@ -106,6 +106,7 @@ type Monitor struct {
 	watcher     *rfsnotify.RWatcher
 	skip        func(path string) bool
 	stat        func(path string) (fs.FileInfo, error)
+	now         func() time.Time // clock of processDue, replaced by tests
 	wg          sync.WaitGroup
 	cb          OnNewFileFunc // callbacks
 	preScan     bool
@@ -183,6 +184,7 @@ func NewMonitor(onNewFile OnNewFileFunc, cfg Config) (*Monitor, error) {
 		skip:        cfg.Skip,
 		move:        cfg.moveProcessed,
 		stat:        statFor(cfg.FollowSymlinks),
+		now:         time.Now,
 		preScan:     cfg.PreScan,
 		period:      cfg.Period,
 		modDelay:    cfg.ModDelay,
@@ -627,7 +629,7 @@ func stallMessage(info stallInfo, now time.Time) string {
 // is held while stat or the callback run.
 func (m *Monitor) processDue() {
 	if m.period == 0 {
-		m.reportPressureIfDue(time.Now())
+		m.reportPressureIfDue(m.now())
 	}
 	for {
 		select {
@@ -635,7 +637,7 @@ func (m *Monitor) processDue() {
 			return
 		default:
 		}
-		path, stamp, ok := m.table.PopDue(time.Now())
+		path, stamp, ok := m.table.PopDue(m.now())
 		if !ok {
 			return
 		}
@@ -645,9 +647,8 @@ func (m *Monitor) processDue() {
 			continue
 		}
 		if cur := scanner.IdentityOf(info); !cur.Equal(stamp) {
-			m.table.Forget(path)
-			now := time.Now()
-			m.table.Track(path, cur, now, stabilityDeadline(cur, now, time.Duration(m.modDelay)))
+			now := m.now()
+			m.table.Requeue(path, cur, now, stabilityDeadline(cur, now, time.Duration(m.modDelay)))
 			continue
 		}
 		accepted, err := m.cb(path, stamp)
@@ -656,7 +657,7 @@ func (m *Monitor) processDue() {
 			// Refused without failure (empty file, link): asking again at every
 			// rescan would be refused again, until the file changes.
 			logger.Debug("file refused", slog.String("path", path), slog.String("reason", err.Error()))
-			m.table.Finish(path, finishArgs{Now: time.Now(), Submitted: stamp, Current: stamp})
+			m.table.Finish(path, finishArgs{Now: m.now(), Submitted: stamp, Current: stamp})
 		case err != nil:
 			logger.Error("could not scan file", slog.String("path", path), slog.String("err", err.Error()), slog.String(datamodel.LogSourceKey, "monitor"))
 			m.table.Forget(path)

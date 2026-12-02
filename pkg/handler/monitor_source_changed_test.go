@@ -245,3 +245,186 @@ func TestFileTable_changedDuringEveryProcessingIsBoundedOverADay(t *testing.T) {
 		t.Errorf("last gap is %v, want the ceiling %v", gap, retryCeiling)
 	}
 }
+
+// versionInfo is a file whose size tells its version.
+type versionInfo struct {
+	fakeInfo
+	size int64
+}
+
+func (v versionInfo) Size() int64 { return v.size }
+
+// A file changed during every processing and also every minute while it waits
+// (a chmod) is still submitted at most once an hour once its backoff reached
+// the ceiling, whether the change is seen by a rescan or only by the stat
+// taken when its deadline comes: a change seen during the wait never shortens
+// nor resets the backoff (D-162).
+func TestMonitor_changedEveryMinuteDuringItsBackoffIsBoundedOverADay(t *testing.T) {
+	for _, rescan := range []bool{false, true} {
+		t.Run(fmt.Sprintf("rescan=%v", rescan), func(t *testing.T) {
+			var stamps []scanner.FileIdentity
+			m, err := NewMonitor(func(_ string, stamp scanner.FileIdentity) (bool, error) {
+				stamps = append(stamps, stamp)
+				return true, nil
+			}, Config{ModDelay: sdk.Duration(30 * time.Second)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if e := m.Close(); e != nil {
+					t.Errorf("Close() error = %v", e)
+				}
+			})
+			const path = "/in/u/f.bin"
+			const stability = 30 * time.Second
+			start := time.Unix(1_000_000, 0)
+			now, version := start, int64(1)
+			m.now = func() time.Time { return now }
+			m.stat = func(string) (os.FileInfo, error) { return versionInfo{size: version}, nil }
+			id := func() scanner.FileIdentity { return scanner.IdentityOf(versionInfo{size: version}) }
+			m.table.Track(path, id(), now, now)
+			var times []time.Time
+			nextChange := start.Add(time.Minute)
+			for now.Before(start.Add(24 * time.Hour)) {
+				next, waiting := m.table.NextDeadline()
+				if !waiting {
+					t.Fatalf("file no longer waiting after %d submissions", len(times))
+				}
+				if next.After(nextChange) {
+					now, nextChange = nextChange, nextChange.Add(time.Minute)
+					version++
+					if rescan {
+						m.table.Track(path, id(), now, now.Add(stability))
+					}
+					continue
+				}
+				now = next
+				m.processDue()
+				for _, stamp := range stamps {
+					times = append(times, now)
+					version++
+					gaveUp, reopened := m.table.Finish(path, finishArgs{
+						Retry: true, Now: now, Base: m.retryBase(), Submitted: stamp, Current: id(), Deadline: now.Add(stability),
+					})
+					if gaveUp || !reopened {
+						t.Fatalf("Finish() = gaveUp %v, reopened %v at submission %d, want a reopening", gaveUp, reopened, len(times))
+					}
+				}
+				stamps = stamps[:0]
+			}
+			if len(times) < 2 {
+				t.Fatalf("%d submissions in a day, want the file to be retried", len(times))
+			}
+			// 3 close together, then 2, 4, 8, 16, 32 minutes, then one an hour.
+			if want := 3 + 5 + 24; len(times) > want {
+				t.Errorf("%d submissions in a day, want at most %d", len(times), want)
+			}
+			if gap := times[len(times)-1].Sub(times[len(times)-2]); gap < retryCeiling {
+				t.Errorf("last gap is %v, want at least the ceiling %v", gap, retryCeiling)
+			}
+		})
+	}
+}
+
+// Outside the reopen backoff, a change seen while the file waits sets its
+// deadline to the new stability deadline, earlier or later.
+func TestFileTable_changeWhileWaitingFollowsStabilityOutsideBackoff(t *testing.T) {
+	tab := newTestTable(1<<20, 25)
+	const path = "/in/u/f.bin"
+	now := time.Unix(1_000_000, 0)
+	tab.Track(path, scanner.FileIdentity{Size: 1}, now, now.Add(10*time.Minute))
+	tab.Track(path, scanner.FileIdentity{Size: 2}, now, now.Add(time.Minute))
+	if next, ok := tab.NextDeadline(); !ok || !next.Equal(now.Add(time.Minute)) {
+		t.Errorf("NextDeadline() = %v, %v, want %v: an earlier stability deadline applies", next, ok, now.Add(time.Minute))
+	}
+	tab.Track(path, scanner.FileIdentity{Size: 3}, now, now.Add(5*time.Minute))
+	if next, ok := tab.NextDeadline(); !ok || !next.Equal(now.Add(5*time.Minute)) {
+		t.Errorf("NextDeadline() = %v, %v, want %v: a later stability deadline applies", next, ok, now.Add(5*time.Minute))
+	}
+}
+
+// backedOffEntry tracks path and makes it change during three processings in a
+// row: it waits under the reopen backoff, its deadline returned.
+func backedOffEntry(t *testing.T, tab *fileTable, path string, now time.Time) time.Time {
+	t.Helper()
+	tab.Track(path, scanner.FileIdentity{Size: 1}, now, now)
+	for n := 2; n <= 4; n++ {
+		p, stamp, ok := tab.PopDue(now.Add(time.Hour))
+		if !ok || p != path {
+			t.Fatalf("PopDue() = %q, %v, want %q due", p, ok, path)
+		}
+		tab.Finish(p, finishArgs{Now: now, Base: time.Minute, Submitted: stamp, Current: scanner.FileIdentity{Size: int64(n)}, Deadline: now})
+	}
+	f, ok := tab.Get(path)
+	if !ok || f.phase != phaseWaiting || !f.inReopenBackoff() || !f.deadline.After(now) {
+		t.Fatalf("setup: %s is not waiting under backoff: %+v", path, f)
+	}
+	return f.deadline
+}
+
+// A change seen while an entry waits under backoff leaves it in its place: it
+// does not become the first waiting entry evicted when the table is full,
+// which would bring it back without its backoff.
+func TestFileTable_changeDuringBackoffDoesNotMakeTheEntryTheFirstEvicted(t *testing.T) {
+	const backedOff, other, incoming = "/in/u/a", "/in/u/b", "/in/v/c"
+	now := time.Unix(1_000_000, 0)
+	tab := newTestTable(ownerCost("/in/u")+2*fileCost(backedOff)+ownerCost("/in/v"), 25)
+	backedOffEntry(t, tab, backedOff, now)
+	tab.Track(other, scanner.FileIdentity{Size: 1}, now, now.Add(time.Minute))
+	tab.Track(backedOff, scanner.FileIdentity{Size: 9}, now, now.Add(time.Minute))
+	if !tab.Track(incoming, scanner.FileIdentity{Size: 1}, now, now) {
+		t.Fatal("setup: the incoming file was refused, want an eviction")
+	}
+	if _, ok := tab.Get(other); ok {
+		t.Errorf("%s still tracked, want it evicted as the last waiting entry", other)
+	}
+	if f, ok := tab.Get(backedOff); !ok || !f.inReopenBackoff() {
+		t.Errorf("%s evicted or out of backoff (%+v), want it kept under backoff", backedOff, f)
+	}
+}
+
+// A stability deadline later than the backoff one applies: the backoff is a
+// minimum, not a fixed date.
+func TestFileTable_laterStabilityDeadlineWinsOverTheBackoff(t *testing.T) {
+	const path = "/in/u/a"
+	now := time.Unix(1_000_000, 0)
+	tab := newTestTable(1<<20, 25)
+	backoff := backedOffEntry(t, tab, path, now)
+	later := backoff.Add(10 * time.Minute)
+	tab.Track(path, scanner.FileIdentity{Size: 9}, now, later)
+	if next, ok := tab.NextDeadline(); !ok || !next.Equal(later) {
+		t.Errorf("NextDeadline() = %v, %v, want the stability deadline %v", next, ok, later)
+	}
+}
+
+// A file found changed when its deadline came, before it was handed to the
+// analysis, waits for stability again with the new identity and keeps its
+// reopen backoff state.
+func TestFileTable_requeueAtPopTimeKeepsTheBackoff(t *testing.T) {
+	const path = "/in/u/a"
+	now := time.Unix(1_000_000, 0)
+	tab := newTestTable(1<<20, 25)
+	backoff := backedOffEntry(t, tab, path, now)
+	before, _ := tab.Get(path)
+	if p, _, ok := tab.PopDue(backoff); !ok || p != path {
+		t.Fatalf("PopDue() = %q, %v, want %q due at the end of its backoff", p, ok, path)
+	}
+	tab.Track(path, scanner.FileIdentity{Size: 8}, backoff, backoff)
+	if f, _ := tab.Get(path); !f.modified {
+		t.Fatal("setup: a change seen while submitted must mark the entry modified")
+	}
+	stability := backoff.Add(30 * time.Second)
+	cur := scanner.FileIdentity{Size: 9}
+	tab.Requeue(path, cur, backoff, stability)
+	f, ok := tab.Get(path)
+	if !ok || f.phase != phaseWaiting || !f.stamp.Equal(cur) || !f.deadline.Equal(stability) {
+		t.Fatalf("after Requeue: %+v, want waiting with the new identity until %v", f, stability)
+	}
+	if f.reopens != before.reopens || f.modified {
+		t.Errorf("after Requeue: reopens = %d, modified = %v, want %d kept and not modified", f.reopens, f.modified, before.reopens)
+	}
+	tab.Requeue(path, scanner.FileIdentity{Size: 10}, backoff, stability)
+	if f, _ = tab.Get(path); !f.stamp.Equal(cur) {
+		t.Errorf("Requeue changed a waiting entry: stamp %+v, want %+v", f.stamp, cur)
+	}
+}

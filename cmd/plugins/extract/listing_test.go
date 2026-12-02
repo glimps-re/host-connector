@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"github.com/glimps-re/host-connector/internal/extractrule"
+	"github.com/glimps-re/host-connector/pkg/datamodel"
+	"github.com/glimps-re/host-connector/pkg/plugins"
 )
 
 func TestScan_memberNameEndingWithCarriageReturnIsKept(t *testing.T) {
@@ -638,16 +640,46 @@ func TestListSink_aSizeThatOverflowsItsColumnIsABadListing(t *testing.T) {
 	}
 }
 
-// A member over the size limit is not extracted: what it declares is not weighed by
-// the bomb rule, and the policy of the files too big decides of it.
-func TestListSink_aMemberOverTheLimitIsNotWeighedByTheBombRule(t *testing.T) {
-	line := fmt.Sprintf("%-19s %-5s %12d %12d  %s", "2024-01-01 00:00:00", "....A", int64(8<<30), 10, "over.bin")
+// bigLine is a listing line of a member of size bytes that packs to packed bytes.
+func bigLine(name string, size, packed int64) string {
+	return fmt.Sprintf("%-19s %-5s %12d %12d  %s", "2024-01-01 00:00:00", "....A", size, packed, name)
+}
+
+// A member over the size limit is weighed by the bomb rule up to the limit, as what
+// the archive claims it decompresses to (E-7).
+func TestListSink_aMemberOverTheLimitIsWeighedUpToTheLimit(t *testing.T) {
+	line := bigLine("over.bin", 8<<30, 10)
 	s := newListSink(5<<30, 10, 1<<50)
 	if err := s.scan(strings.NewReader(listing([]string{"Path = a", "Type = zip"}, line))); err != nil {
 		t.Fatal(err)
 	}
-	if s.table.isBomb(noArchiveCap) || s.table.declared != 0 {
-		t.Errorf("table = %+v, want a member over the limit left out of what is declared, and no bomb", s.table)
+	if !s.table.isBomb(noArchiveCap) || s.table.declared != 5<<30 {
+		t.Errorf("table = %+v, want 5 GiB declared and a bomb", s.table)
+	}
+}
+
+func TestListSink_aMemberOverTheLimitUnderTheRatioIsSkipped(t *testing.T) {
+	line := bigLine("over.bin", 8<<30, 100<<20)
+	s := newListSink(5<<30, 10, 1<<50)
+	if err := s.scan(strings.NewReader(listing([]string{"Path = a", "Type = zip"}, line))); err != nil {
+		t.Fatal(err)
+	}
+	tb := &s.table
+	if tb.isBomb(noArchiveCap) || tb.declared != 5<<30 || len(tb.selected) != 0 || tb.skipped.count != 1 || tb.skipped.entries[0].Reason != datamodel.NotAnalyzedExtractLimit {
+		t.Errorf("table = %+v, want 5 GiB declared, no bomb and over.bin skipped as extract-limit", tb)
+	}
+}
+
+func TestExtract_aMemberOverTheBudgetAtABombRatioIsRefusedAtTheListing(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "extracted")
+	list := listing(nil, bigLine("over.bin", 8<<30, 10), listingLine("small.txt", 3))
+	sze := scriptFor(t, list, "touch "+marker, filepath.Join(t.TempDir(), "args"))
+	res, err := sze.extract(t.Context(), fakeArchive(t), t.TempDir(), nil, plugins.ExtractLimits{MaxFileSize: 5 << 30, MaxFiles: 10, MaxTotalSize: 5 << 30})
+	if err != nil || !res.dataFailure || len(res.anomalies) != 1 || !strings.HasPrefix(res.anomalies[0], zipBombAnomaly) || res.skipped.count != 0 {
+		t.Fatalf("extract() = anomalies %v, data failure %t, skipped %+v, %v; want a bomb", res.anomalies, res.dataFailure, res.skipped.entries, err)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Error("7z was asked to extract a member of a bomb")
 	}
 }
 
@@ -664,8 +696,8 @@ func TestListSink_theMembersOfASolidBlockThatGiveNoPackedSizeAreDeclared(t *test
 	if err := s.scan(strings.NewReader(rows)); err != nil {
 		t.Fatal(err)
 	}
-	if s.table.declared != 4<<30 || s.table.packed != 5000 || !s.table.isBomb(noArchiveCap) {
-		t.Errorf("table = %+v, want 4 GiB declared by the members with no packed size, 5000 packed, and a bomb", s.table)
+	if s.table.declared != 9<<30 || s.table.packed != 5000 || !s.table.isBomb(noArchiveCap) {
+		t.Errorf("table = %+v, want 5 GiB declared by the first member and 4 GiB by the ones with no packed size, 5000 packed, and a bomb", s.table)
 	}
 }
 

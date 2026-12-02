@@ -733,8 +733,8 @@ func TestListSink_theListedSizeOfAStreamIsNotBelieved(t *testing.T) {
 		{name: "Z", header: []string{"Type = Z"}, lines: []string{blank}, wantSelected: 1},
 		{name: "Ppmd", header: []string{"Type = Ppmd"}, lines: []string{blank}, wantSelected: 1},
 		{name: "a gzip in a split volume", header: []string{"--", "Path = f.gz.001", "Type = Split", "----", "Path = f.gz", "--", "Path = f.gz", "Type = gzip"}, lines: []string{forged}, wantSelected: 1, wantDeclared: 4 * mib},
-		{name: "zip", header: []string{"Type = zip"}, lines: []string{forged}},
-		{name: "7z", header: []string{"Type = 7z"}, lines: []string{forged}},
+		{name: "zip", header: []string{"Type = zip"}, lines: []string{forged}, wantDeclared: 4 * mib},
+		{name: "7z", header: []string{"Type = 7z"}, lines: []string{forged}, wantDeclared: 4 * mib},
 		{name: "a zip whose comment forges a gzip, one member", header: forgedComment, lines: []string{forged}, wantSelected: 1, wantDeclared: 4 * mib},
 		{name: "a zip whose comment forges a gzip, two members", header: forgedComment, lines: []string{listingLine("a.txt", 1), listingLine("b.txt", 1)}, wantSelected: 1, wantDeclared: 1, wantAnomaly: true},
 	}

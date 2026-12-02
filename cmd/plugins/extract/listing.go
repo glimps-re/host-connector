@@ -149,8 +149,8 @@ type tableState struct {
 	entries   int
 	files     int
 	totalSize int64
-	// declared is the sizes the listing gives for the members within the size
-	// limit, and packed what every member packs to, the ones over the limit
+	// declared is the sizes the listing gives for the members, each capped at the
+	// size limit, and packed what every member packs to, the ones over the limit
 	// included (a solid block is listed on its first member). packedGiven says that
 	// at least one member has a packed size: bzip2 gives none, Cab and Compound may give none.
 	declared    int64
@@ -480,21 +480,18 @@ func (s *listSink) addLine(line string) error {
 	}
 	// A blank column is unknown, not 0. The packed size of every member counts,
 	// the ones over the size limit included: a solid block is listed on its first
-	// member, which may be over the limit. A size counts as declared only within the
-	// limit (the remaining budget, which the core gives as MaxFileSize), so that what
-	// the bomb rule weighs is what would be extracted. A stream is the exception: its
-	// size is weighed up to the limit, as the bytes it would write before the limit
-	// stops it, so that an honest gzip bomb announcing more than the budget is
-	// refused at the listing instead of being decompressed up to the budget (D-143).
+	// member, which may be over the limit. A declared size is weighed up to the limit
+	// (the remaining budget, which the core gives as MaxFileSize), as what the archive
+	// claims it decompresses to: an archive whose members announce more than the
+	// budget at a bomb's ratio is refused at the listing, with nothing written (D-143
+	// for a stream, E-7 for any member). A member over the limit that is not a stream
+	// is still skipped unread.
 	if fp.CompressedSize >= 0 {
 		t.packed = addClamped(t.packed, int64(fp.CompressedSize))
 		t.packedGiven = true
 	}
-	switch {
-	case fp.Size >= 0 && t.streamType:
+	if fp.Size >= 0 {
 		t.declared = addClamped(t.declared, min(int64(fp.Size), s.maxFileSize))
-	case fp.Size >= 0 && int64(fp.Size) <= s.maxFileSize:
-		t.declared = addClamped(t.declared, int64(fp.Size))
 	}
 	if size <= s.maxFileSize {
 		t.totalSize = addClamped(t.totalSize, max(size, 0))
@@ -593,8 +590,8 @@ func batchNames(names []string, maxCount, maxBytes int) [][]string {
 }
 
 // isBomb tells whether the members declare far more than the archive holds. What
-// is weighed is what the listing gives: the sizes declared by the members within
-// the size limit, over what every member packs to, capped at the size of the
+// is weighed is what the listing gives: the sizes declared by the members, each
+// capped at the size limit, over what every member packs to, capped at the size of the
 // archive file (see packedForRatio). A bomb needs a packed size from the listing;
 // the rule itself is extractrule.IsBomb(declared, packedForRatio). The file
 // systems and the disk images (imageType, keyed on a type the archive chooses) are

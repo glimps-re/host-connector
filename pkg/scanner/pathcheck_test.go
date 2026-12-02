@@ -202,15 +202,18 @@ func TestRootFor(t *testing.T) {
 	c.noteScanRoot(filepath.Join(scanArg, "deeper", "file"))
 	c.noteScanRoot(filepath.Join(in, "x"))
 
-	tests := []struct{ path, want string }{
-		{filepath.Join(nested, "a", "f"), in},
-		{filepath.Join(in, "a", "f"), in},
-		{filepath.Join(scanArg, "deeper", "file"), scanArg},
-		{filepath.Join(other, "unknown", "f"), filepath.Join(other, "unknown")},
+	tests := []struct {
+		path, want string
+		follow     bool
+	}{
+		{filepath.Join(nested, "a", "f"), in, false},
+		{filepath.Join(in, "a", "f"), in, false},
+		{filepath.Join(scanArg, "deeper", "file"), scanArg, true},
+		{filepath.Join(other, "unknown", "f"), filepath.Join(other, "unknown"), true},
 	}
 	for _, tt := range tests {
-		if got := c.rootFor(tt.path); got != tt.want {
-			t.Errorf("rootFor(%q) = %q, want %q", tt.path, got, tt.want)
+		if got, follow := c.rootFor(tt.path); got != tt.want || follow != tt.follow {
+			t.Errorf("rootFor(%q) = %q, %v, want %q, %v", tt.path, got, follow, tt.want, tt.follow)
 		}
 	}
 	n := 0

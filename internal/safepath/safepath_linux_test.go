@@ -4,6 +4,7 @@ package safepath
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -103,5 +104,27 @@ func TestFile_closeIsSafeFromTwoGoroutines(t *testing.T) {
 	wg.Wait()
 	if err := f.Close(); err != nil {
 		t.Errorf("Close() after the others error = %v", err)
+	}
+}
+
+func TestOpen_aRootThatIsALinkIsRefusedInBothModes(t *testing.T) {
+	for _, mode := range []bool{true, false} {
+		t.Run(fmt.Sprintf("openat2=%v", mode), func(t *testing.T) {
+			prev := useOpenat2
+			useOpenat2 = mode
+			t.Cleanup(func() { useOpenat2 = prev })
+			target := t.TempDir()
+			write(t, filepath.Join(target, "d", "f"), "x")
+			link := filepath.Join(t.TempDir(), "root")
+			symlink(t, target, link)
+			f, err := Open(link, filepath.Join("d", "f"))
+			if err == nil {
+				closeFile(t, f)
+				t.Fatal("Open() followed a root that is a link")
+			}
+			if !errors.Is(err, ErrRootLink) || errors.Is(err, ErrSymlink) {
+				t.Errorf("Open() error = %v, want ErrRootLink and not ErrSymlink", err)
+			}
+		})
 	}
 }

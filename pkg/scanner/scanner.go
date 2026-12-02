@@ -1092,6 +1092,12 @@ func (c *Connector) prepareFile(location string, want FileIdentity, run *ongoing
 	// what is read is what was observed, whatever happens to the name meanwhile.
 	// It never blocks on a FIFO put there after the stability check.
 	in, err := c.openInput(location)
+	if errors.Is(err, safepath.ErrRootLink) {
+		// Not final: a root swap is transient, the file is retried later.
+		refusePath(location, err)
+		skip = true
+		return
+	}
 	if err != nil {
 		inputLogger.Error("could not open file, stop processing", slog.String("error", err.Error()))
 		skip = true

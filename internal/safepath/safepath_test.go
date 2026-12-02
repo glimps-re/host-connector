@@ -27,6 +27,13 @@ func symlink(t *testing.T, target, link string) {
 	}
 }
 
+func closeFile(t *testing.T, f *File) {
+	t.Helper()
+	if err := f.Close(); err != nil {
+		t.Error(err)
+	}
+}
+
 func TestOpen_readsARegularFile(t *testing.T) {
 	root := t.TempDir()
 	write(t, filepath.Join(root, "a", "b", "f.txt"), "content")
@@ -76,17 +83,90 @@ func TestOpen_refusesEverySymbolicLinkBelowTheRoot(t *testing.T) {
 	}
 }
 
-func TestOpen_theRootItselfMayBeALink(t *testing.T) {
+func TestOpen_refusesARootThatIsALink(t *testing.T) {
 	target := t.TempDir()
 	write(t, filepath.Join(target, "f"), "x")
 	link := filepath.Join(t.TempDir(), "root")
 	symlink(t, target, link)
-	f, err := Open(link, "f")
-	if err != nil {
-		t.Fatalf("Open() through a monitored link error = %v: the root is trusted", err)
+	broken := filepath.Join(t.TempDir(), "broken")
+	symlink(t, filepath.Join(t.TempDir(), "absent"), broken)
+	for _, root := range []string{link, broken} {
+		f, err := Open(root, "f")
+		if err == nil {
+			closeFile(t, f)
+			t.Fatalf("Open(%q) followed a root that is a link", root)
+		}
+		if !errors.Is(err, ErrRootLink) || errors.Is(err, ErrSymlink) {
+			t.Errorf("Open(%q) error = %v, want ErrRootLink and not ErrSymlink", root, err)
+		}
 	}
-	if err := f.Close(); err != nil {
-		t.Error(err)
+}
+
+func TestOpenFollowRoot_followsTheRootOnly(t *testing.T) {
+	target := t.TempDir()
+	write(t, filepath.Join(target, "f"), "x")
+	outside := t.TempDir()
+	write(t, filepath.Join(outside, "g"), "y")
+	symlink(t, outside, filepath.Join(target, "sub"))
+	link := filepath.Join(t.TempDir(), "root")
+	symlink(t, target, link)
+	f, err := OpenFollowRoot(link, "f")
+	if err != nil {
+		t.Fatalf("OpenFollowRoot() error = %v, want the root named by the operator followed", err)
+	}
+	closeFile(t, f)
+	if f, err = OpenFollowRoot(link, filepath.Join("sub", "g")); err == nil {
+		closeFile(t, f)
+		t.Fatal("OpenFollowRoot() followed a link below the root")
+	}
+	if !errors.Is(err, ErrSymlink) {
+		t.Errorf("OpenFollowRoot() error = %v, want ErrSymlink", err)
+	}
+}
+
+func TestOpenDir_refusesARootThatIsALink(t *testing.T) {
+	target := t.TempDir()
+	link := filepath.Join(t.TempDir(), "root")
+	symlink(t, target, link)
+	for _, rel := range []string{".", "new"} {
+		r, err := OpenDir(link, rel, true, 0o750)
+		if err == nil {
+			closeRoot(r)
+			t.Fatalf("OpenDir(%q) followed a root that is a link", rel)
+		}
+		if !errors.Is(err, ErrRootLink) || errors.Is(err, ErrSymlink) {
+			t.Errorf("OpenDir(%q) error = %v, want ErrRootLink and not ErrSymlink", rel, err)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(target, "new")); !os.IsNotExist(err) {
+		t.Errorf("a folder was created in the target of the link: %v", err)
+	}
+}
+
+func TestOpenDir_refusesARootSwappedForALinkWhileItIsOpened(t *testing.T) {
+	parent := t.TempDir()
+	root := filepath.Join(parent, "root")
+	if err := os.Mkdir(root, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	target := t.TempDir()
+	beforeOpenRoot = func(string) {
+		if err := os.Rename(root, filepath.Join(parent, "moved")); err != nil {
+			t.Error(err)
+		}
+		symlink(t, target, root)
+	}
+	t.Cleanup(func() { beforeOpenRoot = func(string) {} })
+	r, err := OpenDir(root, "new", true, 0o750)
+	if err == nil {
+		closeRoot(r)
+		t.Fatal("OpenDir() followed a root swapped for a link")
+	}
+	if !errors.Is(err, ErrRootLink) {
+		t.Errorf("OpenDir() error = %v, want ErrRootLink", err)
+	}
+	if _, err := os.Lstat(filepath.Join(target, "new")); !os.IsNotExist(err) {
+		t.Errorf("a folder was created in the target of the link: %v", err)
 	}
 }
 

@@ -33,17 +33,15 @@ type File struct {
 // than 5.6.
 var useOpenat2 = true
 
-// Open opens root/rel read-only and fails if any component below root is a
-// symbolic link. root itself is trusted. The directory it was found in stays
-// open, so that Remove acts on that directory even if its path is redirected.
-func Open(root, rel string) (*File, error) {
+// open is Open, or OpenFollowRoot when followRoot.
+func open(root, rel string, followRoot bool) (*File, error) {
 	rel, err := cleanRel(rel)
 	if err != nil {
 		return nil, err
 	}
-	rootFd, err := unix.Open(root, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	rootFd, err := openRoot(root, followRoot)
 	if err != nil {
-		return nil, &os.PathError{Op: "open", Path: root, Err: err}
+		return nil, err
 	}
 	defer closeFd(rootFd)
 
@@ -70,6 +68,33 @@ func Open(root, rel string) (*File, error) {
 		name:   name,
 		path:   full,
 	}, nil
+}
+
+// openRoot opens root as a directory. Unless followRoot, O_NOFOLLOW makes the
+// open itself refuse a root swapped for a link: no window between a check and
+// the open, and no system call more than the open on success.
+func openRoot(root string, followRoot bool) (int, error) {
+	flags := unix.O_RDONLY | unix.O_DIRECTORY | unix.O_CLOEXEC
+	if !followRoot {
+		flags |= unix.O_NOFOLLOW
+	}
+	fd, err := unix.Open(root, flags, 0)
+	if err == nil {
+		return fd, nil
+	}
+	// O_DIRECTORY|O_NOFOLLOW reports a link as ENOTDIR or ELOOP, and ELOOP
+	// may also come from a loop in a parent folder: only a root that is a link
+	// is ErrRootLink.
+	if !followRoot && (errors.Is(err, unix.ELOOP) || errors.Is(err, unix.ENOTDIR)) && isRootLink(root) {
+		return -1, &os.PathError{Op: "open", Path: root, Err: fmt.Errorf("%w: %w", ErrRootLink, err)}
+	}
+	return -1, &os.PathError{Op: "open", Path: root, Err: err}
+}
+
+// isRootLink tells whether root is a symbolic link.
+func isRootLink(root string) bool {
+	var st unix.Stat_t
+	return unix.Lstat(root, &st) == nil && st.Mode&unix.S_IFMT == unix.S_IFLNK
 }
 
 // requireRegular refuses a descriptor that is not a regular file, and clears

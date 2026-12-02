@@ -427,3 +427,23 @@ func TestRestore_outsideWatchedFolderSwappedForALinkAfterTheCheckIsRefused(t *te
 	}
 	assertLockKept(t, quarantineDir, id)
 }
+
+func TestRestore_watchedRootSwappedForALinkIsRefused(t *testing.T) {
+	q, quarantineDir, in, _, id := newRestoreFixture(t, true)
+	outside := t.TempDir()
+	prev := beforeRestoreMkdir
+	t.Cleanup(func() { beforeRestoreMkdir = prev })
+	beforeRestoreMkdir = func() {
+		if err := os.Rename(in, in+".real"); err != nil {
+			t.Error(err)
+		}
+		if err := os.Symlink(outside, in); err != nil {
+			t.Error(err)
+		}
+	}
+	if err := q.Restore(t.Context(), id); !errors.Is(err, ErrRestoreDestinationUnsafe) {
+		t.Fatalf("Restore() error = %v, want ErrRestoreDestinationUnsafe", err)
+	}
+	assertNothingWritten(t, outside)
+	assertLockKept(t, quarantineDir, id)
+}

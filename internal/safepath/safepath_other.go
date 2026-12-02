@@ -21,13 +21,22 @@ type File struct {
 	closeErr error
 }
 
-// Open opens root/rel read-only after checking that no component below root is
-// a symbolic link. Without openat2 the check and the open are two steps, and
-// the window between them stays: a documented limit of these platforms.
-func Open(root, rel string) (*File, error) {
+// open is Open, or OpenFollowRoot when followRoot. Without openat2 the checks
+// and the open are separate steps, and the window between them stays: a
+// documented limit of these platforms.
+func open(root, rel string, followRoot bool) (*File, error) {
 	rel, err := cleanRel(rel)
 	if err != nil {
 		return nil, err
+	}
+	if !followRoot {
+		info, lstatErr := os.Lstat(root)
+		if lstatErr != nil {
+			return nil, lstatErr
+		}
+		if pathutil.IsLinkLike(info.Mode()) {
+			return nil, &os.PathError{Op: "open", Path: root, Err: ErrRootLink}
+		}
 	}
 	full := filepath.Join(root, rel)
 	if err = pathutil.CheckNoSymlink(root, full); err != nil {

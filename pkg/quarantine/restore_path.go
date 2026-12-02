@@ -46,9 +46,9 @@ func watchedRoot(watched []string, p string) string {
 // openRestoreDir returns the destination directory opened as an os.Root, after
 // making sure no link can redirect the restore.
 //
-// Below a watched path, no component may be a link; the missing directories are
-// created one level at a time from that path, itself opened as a root, and the
-// destination is opened from it. Outside the watched paths (the configuration
+// Below a watched path, neither that path nor any component below it may be a
+// link; the missing directories are created one level at a time from that
+// path, itself opened as a root, and the destination is opened from it. Outside the watched paths (the configuration
 // changed since the quarantine) nothing is created, and every component from
 // the filesystem root must be a real directory or a system link
 // (pathutil.TrustedLink).
@@ -68,10 +68,11 @@ func openRestoreDir(watched []string, restoreDir string) (dir *os.Root, closeAll
 	return dir, func() { closeQuietly(dir, "destination directory") }, nil
 }
 
-// restoreOpenError makes a refusal to follow a link, or a folder that is not a
-// plain directory, the error of an unsafe destination.
+// restoreOpenError makes a refusal to follow a link (below the root or the
+// root itself), or a folder that is not a plain directory, the error of an
+// unsafe destination.
 func restoreOpenError(err error) error {
-	if errors.Is(err, safepath.ErrSymlink) || errors.Is(err, safepath.ErrBadPath) || errors.Is(err, safepath.ErrNotDir) {
+	if errors.Is(err, safepath.ErrSymlink) || errors.Is(err, safepath.ErrRootLink) || errors.Is(err, safepath.ErrBadPath) || errors.Is(err, safepath.ErrNotDir) {
 		return fmt.Errorf("%w: %w", ErrRestoreDestinationUnsafe, err)
 	}
 	return err

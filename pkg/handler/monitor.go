@@ -337,6 +337,41 @@ func (m *Monitor) rescan() {
 	m.reportPressure(filesSeen)
 }
 
+// beforeWalk is called between the link check of a root and its walk; tests
+// use it to swap the root for a link at the worst moment.
+var beforeWalk = func(string) {}
+
+// maxUncheckedFiles bounds the files a walk discovers between two checks of
+// its root (rootGuard): what it must forget if the root was swapped.
+const maxUncheckedFiles = 256
+
+// rootGuard tells whether a walked root still is the folder it was when its
+// walk started. It is checked at every folder, every maxUncheckedFiles files
+// and at the end: one Lstat each time.
+type rootGuard struct {
+	root string
+	// pre is the root as the walk found it; nil if it could not be examined
+	// (the walk then reports the root itself).
+	pre fs.FileInfo
+	// since lists the files discovered since the last check that found the
+	// root unchanged.
+	since []string
+}
+
+// replaced tells whether the root is no longer pre (a link, another folder,
+// or gone). When it is unchanged, the files discovered so far are confirmed.
+func (g *rootGuard) replaced() bool {
+	if g.pre == nil {
+		return false
+	}
+	now, err := os.Lstat(g.root)
+	if err == nil && !pathutil.IsLinkLike(now.Mode()) && os.SameFile(g.pre, now) {
+		g.since = g.since[:0]
+		return false
+	}
+	return true
+}
+
 // maxRescanWarns caps the per-root Warn logs of one rescan: a network
 // filesystem can deny access to thousands of directories at every rescan.
 const maxRescanWarns = 10
@@ -352,7 +387,8 @@ const maxRescanWarns = 10
 // walked is true for the walk of a rescan: its files are tracked by
 // TrackWalked, which rotates each owner through its files. The folder walks of
 // events pass false (Track). A walk stopped by m.done or a root that cannot be
-// read adds the root to unreadable: EndRescan then leaves the cursors below it.
+// read, or swapped for a link, adds the root to unreadable: EndRescan then
+// leaves the cursors below it.
 // files counts the non-directory entries handed to discover, which sizes the
 // table advice of the table-full event. It is indicative: low when the walk
 // stops early or folders cannot be read, high when roots are nested.
@@ -365,32 +401,48 @@ func (m *Monitor) walkRoot(root string, room int, walked bool) (unreadable []str
 		unreadable = append(unreadable, dir)
 	}
 	root = filepath.Clean(root)
-	if !walked {
-		// The walk of an event or of a root watched again must not follow a
-		// root swapped for a link since it was queued: it would track files
-		// out of the tree. Best effort, the swap can still happen after this check.
-		if info, err := os.Lstat(root); err == nil && pathutil.IsLinkLike(info.Mode()) {
-			logger.Warn("link to a folder ignored", slog.String("path", root))
-			return nil, false, 0
-		}
+	// A root swapped for a link since it was watched or queued is not walked:
+	// the walk would track files out of the tree. A swap during the walk can
+	// still make it list the entries of the link's target, since WalkDir reads
+	// every folder by name: the guard drops what was discovered once it sees
+	// the swap, and those files are never opened anyway (safepath refuses a
+	// root that is a link).
+	pre, preErr := os.Lstat(root)
+	if preErr == nil && pathutil.IsLinkLike(pre.Mode()) {
+		logger.Warn("link to a folder ignored", slog.String("path", root))
+		add(root)
+		return unreadable, overflow, 0
 	}
-	// The trailing separator makes WalkDir follow a root that is a symlink.
-	walkPath := withSeparator(root)
+	guard := rootGuard{root: root}
+	if preErr == nil {
+		guard.pre = pre
+	}
+	swapped := false
+	beforeWalk(root)
 	warns, skipped := 0, 0
-	err := filepath.WalkDir(walkPath, func(path string, d fs.DirEntry, walkErr error) error {
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
 		select {
 		case <-m.done:
 			add(root)
 			return fs.SkipAll
 		default:
 		}
+		if walkErr == nil && path == root && !d.IsDir() {
+			if pathutil.IsLinkLike(d.Type()) {
+				swapped = true
+			} else {
+				logger.Warn("watched path is not a folder, not walked", slog.String("path", root))
+				add(root)
+			}
+			return fs.SkipAll
+		}
 		if walkErr != nil {
-			isRoot := path == root || path == walkPath
+			isRoot := path == root
 			if !isRoot && errors.Is(walkErr, fs.ErrNotExist) {
 				logger.Debug("path removed during rescan", slog.String("path", path))
 			} else {
 				dir := path
-				if d == nil || !d.IsDir() {
+				if !isRoot && (d == nil || !d.IsDir()) {
 					dir = filepath.Dir(path)
 				}
 				add(filepath.Clean(dir))
@@ -413,13 +465,33 @@ func (m *Monitor) walkRoot(root string, room int, walked bool) (unreadable []str
 			}
 			return nil
 		}
-		if d.IsDir() || quarantine.IsTempFile(path) {
+		if d.IsDir() {
+			if path != root && guard.replaced() {
+				swapped = true
+				return fs.SkipAll
+			}
+			return nil
+		}
+		if quarantine.IsTempFile(path) {
 			return nil
 		}
 		files++
 		m.discover(path, false, walked)
+		guard.since = append(guard.since, path)
+		if len(guard.since) >= maxUncheckedFiles && guard.replaced() {
+			swapped = true
+			return fs.SkipAll
+		}
 		return nil
 	})
+	if swapped || guard.replaced() {
+		logger.Warn("link to a folder ignored", slog.String("path", root), slog.String("reason", "the watched path was replaced during its walk"))
+		add(root)
+		for _, p := range guard.since {
+			m.table.Forget(p)
+		}
+		files -= len(guard.since)
+	}
 	if err != nil {
 		add(root)
 		logger.Error("cannot walk dir at rescan", slog.String("path", root), slog.String("error", err.Error()))
@@ -992,8 +1064,8 @@ func describePressure(rep pressureReport) string {
 
 // refuseLinkRoot fails when path does not exist or is itself a symbolic link or
 // a Windows junction: only the last component is checked, a link in a parent
-// folder is accepted. Best effort: a root swapped for a link after the check is
-// followed.
+// folder is accepted. A root swapped for a link after the check is not
+// followed by the walk, and its files are opened without following it.
 func refuseLinkRoot(path string) (fs.FileInfo, error) {
 	info, err := os.Lstat(path)
 	if err != nil {

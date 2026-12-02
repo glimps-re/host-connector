@@ -10,13 +10,13 @@ import (
 )
 
 // containingRoot returns the shortest known root (monitored path, or scan
-// argument) containing abs, or "". The shortest, not the longest: with nested
-// roots, a link replacing the inner one must not be taken for a trusted root.
-func (c *Connector) containingRoot(abs string) string {
-	best := ""
-	consider := func(root string) {
+// argument) containing abs, or "", and whether it is a scan argument. The
+// shortest, not the longest: with nested roots, a link replacing the inner one
+// must not be taken for a trusted root.
+func (c *Connector) containingRoot(abs string) (best string, scanArg bool) {
+	consider := func(root string, arg bool) {
 		if pathutil.Under(root, abs) && (best == "" || len(root) < len(best)) {
-			best = root
+			best, scanArg = root, arg
 		}
 	}
 	c.rootsOnce.Do(func() {
@@ -27,36 +27,41 @@ func (c *Connector) containingRoot(abs string) string {
 		}
 	})
 	for _, ra := range c.absRoots {
-		consider(ra)
+		consider(ra, false)
 	}
 	c.scanRoots.Range(func(k, _ any) bool {
 		if root, ok := k.(string); ok {
-			consider(root)
+			consider(root, true)
 		}
 		return true
 	})
-	return best
+	return best, scanArg
 }
 
 // rootFor returns the root a path is checked from: the monitored path that
 // contains it, else the argument of the scan it came from, else its own
-// directory (only the file itself is then examined).
-func (c *Connector) rootFor(path string) string {
+// directory (only the file itself is then examined). followRoot tells that the
+// root was named by the operator (scan argument, folder of the file) and may be
+// a link; a monitored root never is followed.
+func (c *Connector) rootFor(path string) (root string, followRoot bool) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
-		return filepath.Dir(path)
+		return filepath.Dir(path), true
 	}
-	if root := c.containingRoot(abs); root != "" {
-		return root
+	if root, scanArg := c.containingRoot(abs); root != "" {
+		return root, scanArg
 	}
-	return filepath.Dir(abs)
+	return filepath.Dir(abs), true
 }
 
 // noteScanRoot remembers input as the root of its scan when no known root
 // contains it: the operator named it on the command line.
 func (c *Connector) noteScanRoot(input string) {
 	abs, err := filepath.Abs(input)
-	if err != nil || c.containingRoot(abs) != "" {
+	if err != nil {
+		return
+	}
+	if root, _ := c.containingRoot(abs); root != "" {
 		return
 	}
 	c.scanRoots.LoadOrStore(abs, struct{}{})
@@ -72,7 +77,8 @@ func (c *Connector) checkPath(location string) error {
 	if err != nil {
 		return err
 	}
-	return pathutil.CheckNoSymlink(c.rootFor(abs), abs)
+	root, _ := c.rootFor(abs)
+	return pathutil.CheckNoSymlink(root, abs)
 }
 
 // refusePath reports a refused path. A link is a possible hijack attempt; a

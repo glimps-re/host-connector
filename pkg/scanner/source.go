@@ -72,6 +72,9 @@ type Source struct {
 	// analyzed is not too big.
 	TooBig bool
 
+	// followRoot is set when Root was named by the operator (scan argument,
+	// folder of the file) and may be a link; a monitored root never is.
+	followRoot bool
 	// handle is the file the pipeline opened without following any link, set
 	// where the platform allows it.
 	handle *safepath.File
@@ -119,19 +122,21 @@ func (s Source) Open() (f *os.File, release func(), err error) {
 	}, nil
 }
 
-// openPath opens Path again: as it is, for a file reached through a link the
-// configuration told to follow; below Root without following any link
-// otherwise; by name, never blocking on a pipe, when the file has no root.
+// openPath opens Path again: following its links, for a file reached through
+// a link the configuration told to follow (Root itself is still refused as a
+// link unless followRoot); below Root without following any link (nor Root
+// itself, unless followRoot) otherwise; by name, never blocking on a pipe,
+// when the file has no root.
 func (s Source) openPath() (*os.File, error) {
 	if s.viaLink {
-		return openRegular(s.Path, true)
+		return openFollowing(s.Path, s.Root, s.followRoot)
 	}
 	if s.Root != "" && pathutil.Under(s.Root, s.Path) {
 		rel, err := filepath.Rel(s.Root, s.Path)
 		if err != nil {
 			return nil, err
 		}
-		h, err := safepath.Open(s.Root, rel)
+		h, err := openBelow(s.Root, rel, s.followRoot)
 		if err != nil {
 			return nil, err
 		}

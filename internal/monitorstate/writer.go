@@ -160,7 +160,9 @@ func (s *Store) pruneFromCursor(ctx context.Context) (removed int64) {
 		edge = nil
 	case edge == nil:
 		// Only invalid rows in the window: no key bounds them, and the
-		// sweep would delete them anyway.
+		// sweep would delete them anyway. The DELETE has no upper bound and the
+		// cursor reset sends the next prune back to the start: harmless, only
+		// invalid rows go.
 		query, args = sqlBadRows, []any{maxPath}
 	}
 	err = s.inTx(ctx, func() error {

@@ -55,7 +55,7 @@ func (r Record) valid() bool {
 // (empty, longer than maxPath) is ignored and not counted. A Put racing with
 // Close may be neither written nor counted, so Dropped may undercount then.
 func (b *Binding) Put(path string, r Record) {
-	if !storable(path) || !r.valid() {
+	if !Storable(path, r) {
 		return
 	}
 	b.s.enqueue(op{b: b, p: path, r: r})
@@ -68,6 +68,9 @@ func (b *Binding) Delete(path string) {
 	}
 	b.s.enqueue(op{b: b, del: true, p: path})
 }
+
+// Storable reports whether Put accepts the record r of path.
+func Storable(path string, r Record) bool { return storable(path) && r.valid() }
 
 func storable(path string) bool { return path != "" && len(path) <= maxPath }
 

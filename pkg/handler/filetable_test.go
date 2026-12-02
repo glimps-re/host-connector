@@ -493,6 +493,40 @@ func checkConsistency(t *testing.T, tab *fileTable) {
 	if listed != len(tab.files) {
 		t.Fatalf("rescan lists hold %d entries for %d files", listed, len(tab.files))
 	}
+	listedDone, prev := 0, (*trackedFile)(nil)
+	for f := tab.doneAll.head; f != nil; f = f.dNext {
+		listedDone++
+		if f.phase != phaseDone || tab.files[f.path] != f {
+			t.Fatalf("doneAll holds %s, not a done entry of the table", f.path)
+		}
+		if f.dPrev != prev {
+			t.Fatalf("doneAll: broken back link at %s", f.path)
+		}
+		prev = f
+		if listedDone > len(tab.files) {
+			t.Fatal("doneAll loops")
+		}
+	}
+	if tab.doneAll.tail != prev {
+		t.Fatal("doneAll: wrong tail")
+	}
+	storedDone := 0
+	for _, f := range tab.files {
+		if f.phase == phaseDone && f.stored {
+			storedDone++
+		}
+	}
+	if tab.sink == nil && (listedDone != 0 || storedDone != 0) {
+		t.Fatalf("memory mode keeps %d entries in doneAll, %d stored", listedDone, storedDone)
+	}
+	if listedDone != storedDone {
+		t.Fatalf("doneAll holds %d entries, %d done entries are stored", listedDone, storedDone)
+	}
+	for f := tab.doneAll.head; f != nil; f = f.dNext {
+		if !f.stored {
+			t.Fatalf("doneAll holds %s, which is not stored", f.path)
+		}
+	}
 	done, doneFiles := int64(0), 0
 	for _, f := range tab.files {
 		if f.phase == phaseDone {

@@ -54,6 +54,9 @@ type Stats struct {
 	Failed  bool  // the database is corrupt: every lookup misses until reopened
 }
 
+// MaxPath is the longest path the store keeps: a longer one is not written.
+const MaxPath = maxPath
+
 const (
 	writeQueue    = 1024
 	batchMax      = 1024

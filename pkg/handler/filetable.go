@@ -2,11 +2,14 @@ package handler
 
 import (
 	"container/heap"
+	"hash/maphash"
+	"math"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/glimps-re/host-connector/internal/monitorstate"
 	"github.com/glimps-re/host-connector/pkg/scanner"
 )
 
@@ -30,22 +33,26 @@ const (
 type trackedFile struct {
 	path       string
 	owner      *ownerState
-	phase      filePhase
 	seen       time.Time
 	deadline   time.Time // phaseWaiting
 	retryAt    time.Time // phaseDone: zero means a final outcome
-	attempts   uint8     // failures counted against the cap
-	resource   uint8     // failures of a resource, not counted: they only lengthen the backoff
-	reopens    uint8     // consecutive outcomes that found the file changed by someone else
-	modified   bool      // an event showed a different identity while it was submitted
 	stamp      scanner.FileIdentity
-	missed     uint8 // consecutive rescans that could not read its folder
 	prev, next *trackedFile
 	list       *fileList
 	rPrev      *trackedFile // global "seen" / "not seen yet" lists
 	rNext      *trackedFile
-	rSide      uint8 // which of the two rescan lists holds the file
+	dPrev      *trackedFile // list doneAll, stored entries only
+	dNext      *trackedFile
 	heapIdx    int   // position in the deadline heap, -1 if absent
+	analyzed   int64 // Unix seconds of the last outcome, 0 before any
+	phase      filePhase
+	attempts   uint8 // failures counted against the cap
+	resource   uint8 // failures of a resource, not counted: they only lengthen the backoff
+	reopens    uint8 // consecutive outcomes that found the file changed by someone else
+	modified   bool  // an event showed a different identity while it was submitted
+	missed     uint8 // consecutive rescans that could not read its folder
+	rSide      uint8 // which of the two rescan lists holds the file
+	stored     bool  // set with a done outcome: the store holds a record of it; a reopened entry keeps it until its next outcome
 }
 
 // immediateReopens is how many reopenings in a row Finish gives without delay
@@ -135,6 +142,43 @@ func (l *rescanList) moveAll(dst *rescanList, side uint8) {
 		l.remove(f)
 		dst.pushBack(f, side)
 	}
+}
+
+// doneList links the stored done entries, whatever their owner, in the order they
+// came into the table.
+type doneList struct {
+	head, tail *trackedFile
+}
+
+func (l *doneList) pushBack(f *trackedFile) {
+	f.dPrev, f.dNext = l.tail, nil
+	if l.tail != nil {
+		l.tail.dNext = f
+	} else {
+		l.head = f
+	}
+	l.tail = f
+}
+
+func (l *doneList) remove(f *trackedFile) {
+	if f.dPrev != nil {
+		f.dPrev.dNext = f.dNext
+	} else {
+		l.head = f.dNext
+	}
+	if f.dNext != nil {
+		f.dNext.dPrev = f.dPrev
+	} else {
+		l.tail = f.dPrev
+	}
+	f.dPrev, f.dNext = nil, nil
+}
+
+// stateSink receives the records of the table: *monitorstate.Binding, or a
+// fake in tests. Both methods must not block: they are called under t.mu.
+type stateSink interface {
+	Put(path string, r monitorstate.Record)
+	Delete(path string)
 }
 
 // ownerState groups the files that share the table fairly.
@@ -385,6 +429,12 @@ type fileTable struct {
 	rescan    [2]rescanList
 	seenSide  uint8
 	pressure  pressureReport
+	doneAll   doneList
+	// sink, reanalyze and seed are set by setState before any other call, then
+	// immutable. A nil sink is the memory-only mode.
+	sink      stateSink
+	reanalyze time.Duration
+	seed      maphash.Seed
 	// starvedSince is the first refusal or waiting eviction since the last
 	// submission; zero when a file was submitted since.
 	starvedSince time.Time
@@ -566,6 +616,60 @@ func newFileTable(maxBytes int64, quotaPercent int, rules []scanner.OwnerRule, w
 	}
 }
 
+// setState switches the table to the database mode (sink != nil) and sets the
+// reanalysis period, 0 meaning never. It must be called before any other
+// method and is not synchronised.
+func (t *fileTable) setState(sink stateSink, reanalyze time.Duration, seed maphash.Seed) {
+	t.sink, t.reanalyze, t.seed = sink, reanalyze, seed
+}
+
+// reanalyzeDue reports whether a final outcome at analyzed is due for another
+// analysis at now: analyzed + period × (1 − 0.2·u(path)), u in [0, 1). The
+// spread keeps a mass ingestion from coming due in a single rescan. False when
+// period is 0.
+func reanalyzeDue(analyzed, now time.Time, period time.Duration, path string, seed maphash.Seed) bool {
+	if period <= 0 {
+		return false
+	}
+	u := float64(maphash.String(seed, path)>>11) / (1 << 53)
+	return !now.Before(analyzed.Add(time.Duration(float64(period) * (1 - 0.2*u))))
+}
+
+// nanoOK reports whether tm has a Unix nanosecond value that fits an int64.
+func nanoOK(tm time.Time) bool {
+	return !tm.Before(time.Unix(0, math.MinInt64)) && !tm.After(time.Unix(0, math.MaxInt64))
+}
+
+// recordOf returns the record of a done entry; ok is false when it must not be
+// stored (no change time, or a time out of the int64 nanosecond range).
+func recordOf(stamp scanner.FileIdentity, analyzed, retryAt time.Time, attempts, resource uint8) (r monitorstate.Record, ok bool) {
+	if stamp.ChangeTime.IsZero() || !nanoOK(stamp.ChangeTime) || !nanoOK(stamp.ModTime) {
+		return monitorstate.Record{}, false
+	}
+	r = monitorstate.Record{
+		Ino:        stamp.Ino,
+		Size:       stamp.Size,
+		ModTime:    stamp.ModTime.UnixNano(),
+		ChangeTime: stamp.ChangeTime.UnixNano(),
+		Analyzed:   analyzed.Unix(),
+		Attempts:   attempts,
+		Resource:   resource,
+	}
+	if !retryAt.IsZero() {
+		r.RetryAt = retryAt.Unix()
+	}
+	return r, r.ChangeTime != 0
+}
+
+// recordMatches reports whether r was written for the state id: same inode,
+// size, modification and change times, and a non-zero change time. The device
+// is left out: it can change when a share is mounted again.
+func recordMatches(r monitorstate.Record, id scanner.FileIdentity) bool {
+	want, ok := recordOf(id, time.Time{}, time.Time{}, 0, 0)
+	return ok && r.ChangeTime != 0 && r.Ino == want.Ino && r.Size == want.Size &&
+		r.ModTime == want.ModTime && r.ChangeTime == want.ChangeTime
+}
+
 // Used returns the counted memory.
 func (t *fileTable) Used() int64 {
 	t.mu.Lock()
@@ -610,6 +714,7 @@ func (t *fileTable) Get(path string) (trackedFile, bool) {
 	}
 	c := *f
 	c.owner, c.prev, c.next, c.list = nil, nil, nil, nil
+	c.rPrev, c.rNext, c.dPrev, c.dNext = nil, nil, nil, nil
 	return c, true
 }
 
@@ -622,7 +727,7 @@ func (t *fileTable) Get(path string) (trackedFile, bool) {
 // backoff of Finish whose deadline is later keeps it and its place: the
 // backoff is a minimum.
 func (t *fileTable) Track(path string, stamp scanner.FileIdentity, seen, deadline time.Time) (admitted bool) {
-	return t.track(path, stamp, seen, deadline, false)
+	return t.track(path, stamp, seen, deadline, false, 0, 0)
 }
 
 // TrackWalked is Track for a file met by the walk of a rescan; only the rescan
@@ -633,10 +738,16 @@ func (t *fileTable) Track(path string, stamp scanner.FileIdentity, seen, deadlin
 // concerned becomes its pending resume point, applied by EndRescan. A path
 // already tracked behaves as with Track.
 func (t *fileTable) TrackWalked(path string, stamp scanner.FileIdentity, seen, deadline time.Time) (admitted bool) {
-	return t.track(path, stamp, seen, deadline, true)
+	return t.track(path, stamp, seen, deadline, true, 0, 0)
 }
 
-func (t *fileTable) track(path string, stamp scanner.FileIdentity, seen, deadline time.Time, walk bool) (admitted bool) {
+// Resume is Track (walk: TrackWalked) for a file whose failure the store
+// remembers: the new entry keeps attempts and resource.
+func (t *fileTable) Resume(path string, stamp scanner.FileIdentity, seen, deadline time.Time, walk bool, attempts, resource uint8) (admitted bool) {
+	return t.track(path, stamp, seen, deadline, walk, attempts, resource)
+}
+
+func (t *fileTable) track(path string, stamp scanner.FileIdentity, seen, deadline time.Time, walk bool, attempts, resource uint8) (admitted bool) {
 	ownerName := scanner.OwnerOf(path, t.rules, t.watched)
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -672,11 +783,7 @@ func (t *fileTable) track(path string, stamp scanner.FileIdentity, seen, deadlin
 	behind := walk && t.behind(ownerName, path)
 	incomingCost := fileCost(path)
 	for {
-		owner := t.owners[ownerName]
-		need := incomingCost
-		if owner == nil {
-			need += ownerCost(ownerName)
-		}
+		owner, need := t.admission(ownerName, incomingCost)
 		if t.used+need <= t.maxBytes {
 			break
 		}
@@ -694,21 +801,85 @@ func (t *fileTable) track(path string, stamp scanner.FileIdentity, seen, deadlin
 			return false
 		}
 	}
-	owner := t.owners[ownerName]
+	owner := t.ownerOrNew(ownerName)
+	f := &trackedFile{path: path, owner: owner, phase: phaseWaiting, stamp: stamp, seen: seen, deadline: deadline, attempts: attempts, resource: resource, heapIdx: -1}
+	t.attach(f, &owner.waiting)
+	heap.Push(&t.deadH, f)
+	return true
+}
+
+// admission returns the owner named name, nil when it has no entry, and the
+// bytes an entry of cost cost adds to the table.
+func (t *fileTable) admission(name string, cost int64) (owner *ownerState, need int64) {
+	owner = t.owners[name]
 	if owner == nil {
-		owner = &ownerState{name: ownerName}
-		t.owners[ownerName] = owner
+		return nil, cost + ownerCost(name)
+	}
+	return owner, cost
+}
+
+// ownerOrNew returns the owner named name, made and charged when it has no
+// entry.
+func (t *fileTable) ownerOrNew(name string) *ownerState {
+	owner := t.owners[name]
+	if owner == nil {
+		owner = &ownerState{name: name}
+		t.owners[name] = owner
 		heap.Push(&t.ownerH, owner)
 		t.used += owner.cost()
 	}
-	f := &trackedFile{path: path, owner: owner, phase: phaseWaiting, stamp: stamp, seen: seen, deadline: deadline, heapIdx: -1}
-	t.files[path] = f
-	owner.waiting.pushBack(f)
-	owner.bytes += f.cost()
+	return owner
+}
+
+// attach adds the new entry f to the table, to the list l of its owner, as
+// seen by the current rescan.
+func (t *fileTable) attach(f *trackedFile, l *fileList) {
+	t.files[f.path] = f
+	l.pushBack(f)
+	f.owner.bytes += f.cost()
 	t.used += f.cost()
-	heap.Fix(&t.ownerH, owner.heapIdx)
-	heap.Push(&t.deadH, f)
+	heap.Fix(&t.ownerH, f.owner.heapIdx)
 	t.seenList().pushBack(f, t.seenSide)
+}
+
+// doneList returns the list of the done entries of o: to retry, or final.
+func (o *ownerState) doneList(retry bool) *fileList {
+	if retry {
+		return &o.doneRetry
+	}
+	return &o.doneFinal
+}
+
+// Recall tracks a processed file recognised by the store as a done entry, in
+// free room only: it evicts nothing, refuses nothing, records no pressure and
+// writes nothing to the sink. Nothing is done for a path already tracked. It
+// reports whether path is tracked after the call.
+func (t *fileTable) Recall(path string, stamp scanner.FileIdentity, r monitorstate.Record) bool {
+	if !recordMatches(r, stamp) {
+		return false
+	}
+	ownerName := scanner.OwnerOf(path, t.rules, t.watched)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if _, ok := t.files[path]; ok {
+		return true
+	}
+	if _, need := t.admission(ownerName, fileCost(path)); t.used+need > t.maxBytes {
+		return false
+	}
+	owner := t.ownerOrNew(ownerName)
+	// A date in the future (clock set back, forged row) would postpone the
+	// reanalysis until the real clock reaches it.
+	analyzed := min(r.Analyzed, time.Now().Unix())
+	f := &trackedFile{
+		path: path, owner: owner, phase: phaseDone, stamp: stamp, seen: time.Unix(analyzed, 0),
+		attempts: r.Attempts, resource: r.Resource, analyzed: analyzed, stored: t.sink != nil, heapIdx: -1,
+	}
+	if r.RetryAt != 0 {
+		f.retryAt = time.Unix(r.RetryAt, 0)
+	}
+	t.attach(f, owner.doneList(r.RetryAt != 0))
+	t.doneAdd(f)
 	return true
 }
 
@@ -728,7 +899,8 @@ const (
 )
 
 // Touch marks path as seen by the rescan. A processed file whose retry came due
-// is reopened, keeping its count of attempts.
+// is reopened, keeping its count of attempts; a final one whose reanalysis
+// came due is reopened with its counters reset.
 func (t *fileTable) Touch(path string, now time.Time) touchResult {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -742,6 +914,10 @@ func (t *fileTable) Touch(path string, now time.Time) touchResult {
 	}
 	if !f.retryAt.IsZero() && !now.Before(f.retryAt) {
 		t.reopen(f, f.stamp, now, now, false)
+		return touchReopened
+	}
+	if f.retryAt.IsZero() && reanalyzeDue(time.Unix(f.analyzed, 0), now, t.reanalyze, path, t.seed) {
+		t.reopen(f, f.stamp, now, now, true)
 		return touchReopened
 	}
 	return touchDone
@@ -842,7 +1018,7 @@ func (t *fileTable) Finish(path string, a finishArgs) (gaveUp, reopened bool) {
 		f.stamp = a.Current
 	}
 	if !a.Retry {
-		t.complete(f, time.Time{})
+		t.complete(f, time.Time{}, a.Now)
 		return false, false
 	}
 	if a.Resource {
@@ -853,19 +1029,27 @@ func (t *fileTable) Finish(path string, a finishArgs) (gaveUp, reopened bool) {
 		f.attempts++
 	}
 	if f.attempts >= maxAttempts {
-		t.complete(f, time.Time{})
+		t.complete(f, time.Time{}, a.Now)
 		return true, false
 	}
 	base := min(a.Base, retryCeiling)
 	delay := min(base<<min(int(f.attempts)+int(f.resource), maxBackoff), retryCeiling)
-	t.complete(f, a.Now.Add(time.Duration(float64(delay)*(1+a.Jitter))))
+	t.complete(f, a.Now.Add(time.Duration(float64(delay)*(1+a.Jitter))), a.Now)
 	return false, false
 }
 
 // makeRoom applies one step of the decision table; it returns false for a
-// refusal. With walk (TrackWalked), a waiting entry it evicts is recorded as a
-// lost turn of its owner; Track passes false and never touches the cursors.
+// refusal. In database mode the oldest done entry of the table goes first,
+// whatever its owner; the decision table applies when none is left. With walk
+// (TrackWalked), a waiting entry it evicts is recorded as a lost turn of its
+// owner; Track passes false and never touches the cursors.
 func (t *fileTable) makeRoom(incoming *ownerState, walk bool, now time.Time) bool {
+	if t.doneAll.head != nil {
+		// The store remembers the done entries: losing one costs a lookup, not
+		// an analysis, so it is neither counted nor a pressure on its owner.
+		t.remove(t.doneAll.head)
+		return true
+	}
 	if len(t.ownerH) == 0 {
 		return false
 	}
@@ -922,16 +1106,25 @@ func (t *fileTable) pressureOf(name string) *ownerPressure {
 func (t *fileTable) doneAdd(f *trackedFile) {
 	t.doneBytes += f.cost()
 	t.doneFiles++
+	if f.stored {
+		t.doneAll.pushBack(f)
+	}
 }
 
 func (t *fileTable) doneDrop(f *trackedFile) {
 	t.doneBytes -= f.cost()
 	t.doneFiles--
+	if f.stored {
+		t.doneAll.remove(f)
+	}
 }
 
 // sampleFullOfDone keeps the peak of done files with the flag: the report is
 // taken after the evictions, which leave few of them.
 func (t *fileTable) sampleFullOfDone() {
+	if t.sink != nil {
+		return
+	}
 	if t.doneBytes*2 > t.maxBytes {
 		t.pressure.FullOfDone = true
 		t.pressure.DoneFiles = max(t.pressure.DoneFiles, t.doneFiles)
@@ -1017,12 +1210,19 @@ func (t *fileTable) remove(f *trackedFile) {
 	heap.Fix(&t.ownerH, o.heapIdx)
 }
 
-// Forget drops path, whatever its phase.
+// Forget drops path, whatever its phase, and its record in the store when the
+// entry had an outcome.
 func (t *fileTable) Forget(path string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if f, ok := t.files[path]; ok {
-		t.remove(f)
+	f, ok := t.files[path]
+	if !ok {
+		return
+	}
+	recorded := f.analyzed != 0
+	t.remove(f)
+	if t.sink != nil && recorded {
+		t.sink.Delete(path)
 	}
 }
 
@@ -1103,18 +1303,24 @@ func (t *fileTable) Done(path string, retryAt time.Time, attempts uint8) {
 		return
 	}
 	f.attempts = attempts
-	t.complete(f, retryAt)
+	t.complete(f, retryAt, time.Now())
 }
 
-// complete records the outcome of a submitted entry: retryAt zero is final.
-func (t *fileTable) complete(f *trackedFile, retryAt time.Time) {
-	f.phase, f.retryAt = phaseDone, retryAt
+// complete records the outcome of a submitted entry at now: retryAt zero is
+// final. In database mode the outcome is also queued to the store.
+func (t *fileTable) complete(f *trackedFile, retryAt, now time.Time) {
+	f.phase, f.retryAt, f.analyzed = phaseDone, retryAt, now.Unix()
 	f.owner.submitted--
+	var r monitorstate.Record
+	if t.sink != nil {
+		var ok bool
+		r, ok = recordOf(f.stamp, now, retryAt, f.attempts, f.resource)
+		f.stored = ok && monitorstate.Storable(f.path, r)
+	}
 	t.doneAdd(f)
-	if retryAt.IsZero() {
-		f.owner.doneFinal.pushBack(f)
-	} else {
-		f.owner.doneRetry.pushBack(f)
+	f.owner.doneList(!retryAt.IsZero()).pushBack(f)
+	if f.stored {
+		t.sink.Put(f.path, r)
 	}
 }
 
@@ -1209,6 +1415,9 @@ func (t *fileTable) purgeBatch(dirs map[string]struct{}, protectAll bool) (more 
 			f.missed = missed
 		default:
 			t.remove(f)
+			if t.sink != nil && f.analyzed != 0 {
+				t.sink.Delete(f.path)
+			}
 		}
 	}
 	return unseen.head != nil

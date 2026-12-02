@@ -196,8 +196,13 @@ func (o *ongoing) unpaired() (sha256 string, ok bool) {
 // source (a link then an unlink moves the change time). If only the change time
 // differs from the identity the file was submitted with, that is the state the
 // connector itself left the file in: the outcome applies to it, and the monitor
-// will not take it for a change made by someone else.
-func (c *Connector) noteOwnTrace(location string, run *ongoing, submitted FileIdentity) {
+// will not take it for a change made by someone else. It does nothing when
+// actionErr is nil or wraps ErrSourceChanged: that change is someone else's (a
+// chmod moves the change time too), and the monitor must reopen the file.
+func (c *Connector) noteOwnTrace(location string, run *ongoing, submitted FileIdentity, actionErr error) {
+	if actionErr == nil || errors.Is(actionErr, ErrSourceChanged) {
+		return
+	}
 	o := c.runOf(location, run)
 	if o == nil {
 		return

@@ -1365,9 +1365,7 @@ func (c *Connector) processFile(input fileToAnalyze) {
 		inputLogger.Debug("file handled successfully")
 	}
 	c.addReport(report)
-	if actionErr != nil {
-		c.noteOwnTrace(input.location, input.run, input.identity)
-	}
+	c.noteOwnTrace(input.location, input.run, input.identity, actionErr)
 	c.concludeOutcome(input.location, input.run, resultView{err: result.Error, analysisError: result.AnalysisError}, actionErr)
 	c.finishRun(input.location, input.run)
 }
@@ -2347,9 +2345,7 @@ func (c *Connector) finishArchiveAnalysis(archiveID string) (err error) {
 		ctx, cancel := context.WithTimeout(c.workContext(), c.actionTimeout(status.result.FileSize))
 		defer cancel()
 		err = c.action.Handle(ctx, status.input.source(status.archiveLocation, status.identity, status.sha256), status.result, report)
-		if err != nil {
-			c.noteOwnTrace(status.archiveLocation, status.run, status.identity)
-		}
+		c.noteOwnTrace(status.archiveLocation, status.run, status.identity, err)
 		c.concludeOutcome(status.archiveLocation, status.run, resultView{err: status.result.Error, analysisError: status.result.AnalysisError}, err)
 		if err != nil {
 			archiveLogger.Error("could not handle archive action", slog.String(logErrorKey, err.Error()))

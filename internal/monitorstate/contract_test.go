@@ -444,6 +444,7 @@ func TestConcurrentUseThenReopen(t *testing.T) {
 	for g := range 8 {
 		wg.Go(func() {
 			for i := range 300 {
+				waitRoom(s)
 				p := fmt.Sprintf("/g%d/%d", g, i)
 				b.Put(p, record(i))
 				if i%3 == 0 {
@@ -457,13 +458,16 @@ func TestConcurrentUseThenReopen(t *testing.T) {
 	}
 	wg.Wait()
 	mustClose(t, s)
+	if st := s.Stats(); st.Dropped != 0 {
+		t.Fatalf("Dropped = %d", st.Dropped)
+	}
 	s, b = newBound(t, path, fpOf(1))
 	defer mustClose(t, s)
 	for g := range 8 {
 		for i := range 300 {
 			p := fmt.Sprintf("/g%d/%d", g, i)
 			got, found := mustLookup(t, b, p)
-			if st := s.Stats(); st.Dropped == 0 && (found != (i%5 != 0) || (found && got != record(i))) {
+			if found != (i%5 != 0) || (found && got != record(i)) {
 				t.Fatalf("%s: found=%v got=%+v", p, found, got)
 			}
 		}

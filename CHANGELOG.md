@@ -144,6 +144,7 @@
 
 ### Fixed
 
+- move (Windows): a file moved to a destination on another volume failed, because Windows reports `ERROR_NOT_SAME_DEVICE` (17), which was never taken for a change of device. It is now recognised and the file is copied, verified, then removed from the source, as on Linux
 - agent: once the console refused the connector (revoked API key, HTTP 401), the connector never polled the console again until a restart: it stayed "Unavailable" after the revocation was cancelled and no longer applied configuration orders. The loop is now started again after 5 s, then a delay doubled up to 60 s (±20 %), back to 5 s after 2 minutes of running; each refusal is logged once at `WARN` (`the console refuses the API key (revoked or invalid), polling it again with backoff`), the retries at `DEBUG`
 - monitoring: the `watcher error` logs (watched folder removed, errors of the watcher such as an event queue overflow) reached the process log only, never the console log. They now reach both; the errors of the watcher reach the console at most once a minute; the number of those left out is given with the next one reported
 - monitoring: a watched folder removed and recreated while the connector ran was no longer watched until a restart or a reconfiguration, while the connector stayed available: it is now watched again when it is back (see Added)

@@ -17,8 +17,8 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 
+	"github.com/glimps-re/host-connector/internal/crossdev"
 	"github.com/glimps-re/host-connector/pkg/config"
 )
 
@@ -439,62 +439,93 @@ func (q *QuarantineHandler) Close() (err error) {
 	return
 }
 
+// Seams of MoveFile, replaced by tests to reach the cross-device fallback and
+// its failures.
+var (
+	renameFile = os.Rename
+	copyStream = io.Copy
+	syncFile   = (*os.File).Sync
+)
+
 // MoveFile moves a file from src to dst, falling back to copy+delete
-// when src and dst are on different mount points (EXDEV).
+// when src and dst are on different devices or volumes (EXDEV, or
+// ERROR_NOT_SAME_DEVICE on Windows).
 func MoveFile(src, dst string) error {
-	err := os.Rename(src, dst)
+	err := renameFile(src, dst)
 	if err == nil {
 		return nil
 	}
 	var linkErr *os.LinkError
-	if errors.As(err, &linkErr) && errors.Is(linkErr.Err, syscall.EXDEV) {
-		return copyAndDelete(src, dst)
+	if errors.As(err, &linkErr) && crossdev.Is(linkErr.Err) {
+		if err = copyAndDelete(src, dst); err == nil {
+			return nil
+		}
 	}
 	return fmt.Errorf("could not move file %s to %s: %w", src, dst, err)
 }
 
-func copyAndDelete(src, dst string) (err error) {
+func copyAndDelete(src, dst string) error {
 	srcInfo, err := os.Stat(src)
 	if err != nil {
-		return
+		return err
 	}
+	if err = copyContent(src, dst, srcInfo.Mode()&0o777); err != nil {
+		return err
+	}
+	if err = os.Remove(src); err != nil {
+		if e := os.Remove(dst); e != nil && !errors.Is(e, os.ErrNotExist) {
+			logger.Error("copyAndDelete cannot remove destination file after failed source removal", slog.String("file", dst), slog.String("error", e.Error()))
+		}
+		return err
+	}
+	return nil
+}
 
+// copyContent writes src to the new file dst. dst is removed on any failure and
+// the source is closed before returning: Windows refuses to delete an open file.
+func copyContent(src, dst string, perm os.FileMode) (err error) {
 	srcFile, err := os.Open(filepath.Clean(src))
 	if err != nil {
-		return
+		return err
 	}
 	defer func() {
 		if e := srcFile.Close(); e != nil {
-			logger.Error("copyAndDelete cannot close source file", slog.String("file", src), slog.String("error", e.Error()))
+			logger.Error("copyContent cannot close source file", slog.String("file", src), slog.String("error", e.Error()))
 		}
 	}()
 
 	dstFile, err := os.OpenFile(filepath.Clean(dst), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return
+		return err
 	}
-
-	success := false
+	closed := false
 	defer func() {
-		if e := dstFile.Close(); e != nil {
-			logger.Error("copyAndDelete cannot close destination file", slog.String("file", dst), slog.String("error", e.Error()))
+		if !closed {
+			if e := dstFile.Close(); e != nil {
+				logger.Error("copyContent cannot close destination file", slog.String("file", dst), slog.String("error", e.Error()))
+			}
 		}
-		if !success {
+		if err != nil {
 			if e := os.Remove(dst); e != nil {
-				logger.Error("copyAndDelete cannot remove destination file after failed copy", slog.String("file", dst), slog.String("error", e.Error()))
+				logger.Error("copyContent cannot remove destination file after failed copy", slog.String("file", dst), slog.String("error", e.Error()))
 			}
 		}
 	}()
-	if _, err = io.Copy(dstFile, srcFile); err != nil {
-		return
+
+	if _, err = copyStream(dstFile, srcFile); err != nil {
+		return err
+	}
+	// Flushed and closed before the source is removed: a failure here on a full
+	// disk must not lose the only complete copy.
+	if err = syncFile(dstFile); err != nil {
+		return err
+	}
+	closed = true
+	if err = dstFile.Close(); err != nil {
+		return err
 	}
 	// Permission bits only: setuid and setgid must not follow the copy.
-	if err = os.Chmod(dst, srcInfo.Mode()&0o777); err != nil {
-		return
-	}
-	success = true
-	err = os.Remove(src)
-	return
+	return os.Chmod(dst, perm)
 }
 
 // keyedMutex hands out one mutex per key, used to serialise concurrent

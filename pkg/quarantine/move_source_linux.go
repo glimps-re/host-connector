@@ -13,6 +13,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/glimps-re/host-connector/internal/crossdev"
 	"github.com/glimps-re/host-connector/internal/safepath"
 )
 
@@ -57,7 +58,7 @@ func hasOtherLinks(f *os.File) (bool, error) {
 // the hard link: another device, links forbidden to this user (protected
 // hardlinks), or not supported.
 func linkRefused(err error) bool {
-	return errors.Is(err, errSharedInode) || errors.Is(err, syscall.EXDEV) || errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.ENOTSUP) ||
+	return errors.Is(err, errSharedInode) || crossdev.Is(err) || errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.ENOTSUP) ||
 		errors.Is(err, syscall.EOPNOTSUPP) || errors.Is(err, syscall.EMLINK)
 }
 

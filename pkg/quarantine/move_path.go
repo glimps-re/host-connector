@@ -7,7 +7,8 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
-	"syscall"
+
+	"github.com/glimps-re/host-connector/internal/crossdev"
 )
 
 // pathMove moves a file known by its name in the folder from, opened once: every
@@ -48,7 +49,7 @@ func (m *pathMove) publish(name string) error {
 		case err == nil:
 			m.renamed = renamed
 			return nil
-		case errors.Is(err, syscall.EXDEV) && m.staged.name == "":
+		case crossdev.Is(err) && m.staged.name == "":
 			if m.staged, m.srcInfo, err = m.stage(); err != nil {
 				return err
 			}

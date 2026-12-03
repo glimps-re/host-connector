@@ -204,7 +204,7 @@ func TestMoveAction_permanentErrors(t *testing.T) {
 		if !errors.Is(classifyDestinationError(syscall.ENAMETOOLONG), errPermanentAction) {
 			t.Error("ENAMETOOLONG must be permanent")
 		}
-		if !errors.Is(classifyDestinationError(syscall.EXDEV), errPermanentAction) {
+		if !errors.Is(classifyDestinationError(errCrossDevice), errPermanentAction) {
 			t.Error("EXDEV at publication must be permanent")
 		}
 		if errors.Is(classifyDestinationError(syscall.EIO), errPermanentAction) {

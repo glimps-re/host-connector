@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/glimps-re/connector-integration/sdk/events"
+	"github.com/glimps-re/host-connector/internal/crossdev"
 	"github.com/glimps-re/host-connector/internal/displaytext"
 	"github.com/glimps-re/host-connector/internal/safepath"
 	"github.com/glimps-re/host-connector/pkg/datamodel"
@@ -945,7 +946,7 @@ func hasReservedName(name string) bool {
 
 // classifyDestinationError marks the destination errors no retry can fix.
 func classifyDestinationError(err error) error {
-	if errors.Is(err, syscall.ENAMETOOLONG) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.EISDIR) || errors.Is(err, syscall.EXDEV) || errors.Is(err, quarantine.ErrStagingUnsafe) || errors.Is(err, quarantine.ErrNoStaging) || errors.Is(err, quarantine.ErrSourceNotRemovable) {
+	if errors.Is(err, syscall.ENAMETOOLONG) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.EISDIR) || crossdev.Is(err) || errors.Is(err, quarantine.ErrStagingUnsafe) || errors.Is(err, quarantine.ErrNoStaging) || errors.Is(err, quarantine.ErrSourceNotRemovable) {
 		return fmt.Errorf("%w: %w", errPermanentAction, err)
 	}
 	return err

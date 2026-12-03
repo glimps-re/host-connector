@@ -42,7 +42,7 @@ func stubEXDEV(t *testing.T, srcDir string) {
 	t.Helper()
 	stubLink(t, func(from *os.Root, oldname string, to *os.Root, newname string) error {
 		if from.Name() == srcDir {
-			return &os.LinkError{Op: "link", Old: oldname, New: newname, Err: syscall.EXDEV}
+			return &os.LinkError{Op: "link", Old: oldname, New: newname, Err: errCrossDevice}
 		}
 		return rootLinkOS(from, oldname, to, newname)
 	})

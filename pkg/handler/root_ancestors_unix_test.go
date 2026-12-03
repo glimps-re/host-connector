@@ -13,7 +13,8 @@ import (
 	"github.com/glimps-re/host-connector/pkg/scanner"
 )
 
-// groupSharedMode is the mode of a share its group writes: /srv/share.
+// groupSharedMode is a setgid share its group writes (/srv/share). A constant:
+// gosec flags a literal mode above 0600.
 const groupSharedMode os.FileMode = 0o2775
 
 func TestRootUnderUnsafeAncestorRefused(t *testing.T) {
@@ -22,7 +23,7 @@ func TestRootUnderUnsafeAncestorRefused(t *testing.T) {
 	refused := filepath.Join(share, "dept", "in")
 	accepted := filepath.Join(share, "in")
 	for _, p := range []string{refused, accepted} {
-		if err := os.MkdirAll(p, 0o700); err != nil {
+		if err := os.MkdirAll(p, privateMode); err != nil {
 			t.Fatal(err)
 		}
 	}

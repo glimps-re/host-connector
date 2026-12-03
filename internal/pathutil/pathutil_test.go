@@ -210,3 +210,18 @@ func TestIsLinkLike(t *testing.T) {
 		t.Error("plain directories and files are not links")
 	}
 }
+
+func TestShellQuote(t *testing.T) {
+	tests := map[string]string{
+		"/srv/share":     "/srv/share",
+		"/srv/my share":  "'/srv/my share'",
+		"/srv/it's":      `'/srv/it'\''s'`,
+		"/srv/$(reboot)": "'/srv/$(reboot)'",
+		"":               "''",
+	}
+	for in, want := range tests {
+		if got := shellQuote(in); got != want {
+			t.Errorf("shellQuote(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

@@ -5,6 +5,7 @@ package pathutil
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -69,7 +70,10 @@ func TestCheckRootAncestorsStickyParentOwner(t *testing.T) {
 	// the sticky /tmp itself.
 	own := filepath.Join(tmp, fmt.Sprintf("hc-root-ancestors-%d-%d", os.Getpid(), time.Now().UnixNano()))
 	if err := os.Mkdir(own, privateMode); err != nil {
-		t.Skip(err)
+		if errors.Is(err, fs.ErrPermission) {
+			t.Skip(err)
+		}
+		t.Fatal(err)
 	}
 	t.Cleanup(func() {
 		if err := os.RemoveAll(own); err != nil {

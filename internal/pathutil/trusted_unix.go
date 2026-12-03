@@ -3,6 +3,7 @@
 package pathutil
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -39,18 +40,25 @@ func DirAccess(fi fs.FileInfo, stickyRootOK bool) (foreign int, writable, known 
 	return foreign, fi.Mode().Perm()&0o022 != 0 && !sticky, true
 }
 
+// errNoOwner refuses a folder whose owner the system does not give: who can
+// change it is unknown.
+var errNoOwner = errors.New("has no owner the connector can read")
+
 // checkAncestorDir accepts a folder above a destination when only root or the
 // connector account can change its entries: a folder another account can write
 // lets it swap the folder below for a link between the checks and the writes.
 // The sticky bit of a root folder (/tmp) keeps others from renaming or removing
 // what they do not own.
 func checkAncestorDir(dir string, fi fs.FileInfo) error {
-	foreign, writable, _ := DirAccess(fi, true)
+	foreign, writable, known := DirAccess(fi, true)
+	if !known {
+		return errNoOwner
+	}
 	if foreign >= 0 {
-		return fmt.Errorf("belongs to uid %d, neither root nor the connector account; fix it with: chown root %s", foreign, dir)
+		return fmt.Errorf("belongs to uid %d, neither root nor the connector account%s", foreign, fixWith("chown root", dir))
 	}
 	if writable {
-		return fmt.Errorf("is writable by its group or by others (mode %04o); fix it with: chmod go-w %s", fi.Mode().Perm(), dir)
+		return fmt.Errorf("is writable by its group or by others (mode %04o)%s", fi.Mode().Perm(), fixWith("chmod go-w", dir))
 	}
 	return nil
 }
@@ -62,8 +70,21 @@ func checkStickyParent(parent string, pfi, above fs.FileInfo) error {
 	if above.Mode()&fs.ModeSticky == 0 {
 		return nil
 	}
-	if foreign, _, _ := DirAccess(pfi, false); foreign >= 0 {
-		return fmt.Errorf("belongs to uid %d, neither root nor the connector account, and sits in a sticky folder its owner can rename it out of; fix it with: chown root %s", foreign, parent)
+	foreign, _, known := DirAccess(pfi, false)
+	if !known {
+		return errNoOwner
+	}
+	if foreign >= 0 {
+		return fmt.Errorf("belongs to uid %d, neither root nor the connector account, and sits in a sticky folder its owner can rename it out of%s", foreign, fixWith("chown root", parent))
 	}
 	return nil
+}
+
+// fixWith returns "; fix it with: <cmd> <dir>", ready to paste, or nothing
+// when dir is not printable: the message already names it with %q.
+func fixWith(cmd, dir string) string {
+	if !printable(dir) {
+		return ""
+	}
+	return "; fix it with: " + cmd + " " + shellQuote(dir)
 }

@@ -142,6 +142,16 @@ func CheckTrustedPath(path string, trusted func(link, parent fs.FileInfo) bool) 
 // is an error: nothing is created there. It returns the path it validated,
 // without any link: the one to open, so that the path is resolved once.
 func ResolveTrustedPath(path string, trusted func(link, parent fs.FileInfo) bool) (string, error) {
+	return resolveTrustedPath(path, trusted, nil)
+}
+
+// resolveTrustedPath is ResolveTrustedPath that also calls linkDir, when not
+// nil, with physical paths without links: the folder holding each link it
+// follows, since trusted only vouches for that folder and not for the folders
+// above it, walked through by name before the link; and the parent of each
+// folder a ".." of a link target leaves, since the kernel resolves that ".."
+// physically and whoever can rename the folder left decides where it leads.
+func resolveTrustedPath(path string, trusted func(link, parent fs.FileInfo) bool, linkDir func(dir string) error) (string, error) {
 	path = filepath.Clean(path)
 	vol := filepath.VolumeName(path)
 	top := vol + string(filepath.Separator)
@@ -155,6 +165,11 @@ func ResolveTrustedPath(path string, trusted func(link, parent fs.FileInfo) bool
 		case "", ".":
 			continue
 		case "..":
+			if linkDir != nil && cur != top {
+				if err := linkDir(filepath.Dir(cur)); err != nil {
+					return "", err
+				}
+			}
 			cur = filepath.Dir(cur)
 			continue
 		}
@@ -168,8 +183,11 @@ func ResolveTrustedPath(path string, trusted func(link, parent fs.FileInfo) bool
 			continue
 		}
 		links++
-		if fi.Mode()&os.ModeSymlink == 0 || links > MaxLinks {
+		if fi.Mode()&os.ModeSymlink == 0 {
 			return "", fmt.Errorf("%w: %q", ErrSymlinkInPath, next)
+		}
+		if links > MaxLinks {
+			return "", fmt.Errorf("%w: more than %d links, at %q", ErrSymlinkInPath, MaxLinks, next)
 		}
 		parent, err := os.Lstat(cur)
 		if err != nil {
@@ -177,6 +195,11 @@ func ResolveTrustedPath(path string, trusted func(link, parent fs.FileInfo) bool
 		}
 		if !trusted(fi, parent) {
 			return "", fmt.Errorf("%w: %q", ErrSymlinkInPath, next)
+		}
+		if linkDir != nil {
+			if err := linkDir(cur); err != nil {
+				return "", err
+			}
 		}
 		target, err := os.Readlink(next)
 		if err != nil {

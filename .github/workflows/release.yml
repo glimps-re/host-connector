@@ -52,6 +52,12 @@ jobs:
       - name: Build Windows CLI binary
         run: GOOS=windows GOARCH=amd64 go build -o gmhost.exe -ldflags "-s -w" ./main.go
 
+      - name: Set MSI version
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          version="1.${version%%-*}"
+          sed -i "s/ Version=\"[0-9.]*\"/ Version=\"${version}\"/" setup.wxs
+
       - name: Create MSI package
         run: |
           wixl -a x64 -o gmhostgui-${{ github.ref_name }}-amd64-windows.msi setup.wxs

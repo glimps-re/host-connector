@@ -610,7 +610,6 @@ filetype_filter:
 
 - List types as `type/subtype`, case-insensitive, without parameters. Any other entry is refused.
 - `application/octet-stream` (unrecognized content) cannot be in `skipped_types`.
-- A file larger than 7 MiB is never skipped by `skipped_types`, because its type is detected from part of the file only. It is analyzed.
 - When `forbidden_types` is set, a file whose type cannot be detected (unreadable, timeout after 5 s) is refused and stays in INPUT. Without it, the file is analyzed.
 - **Risk:** `skipped_types` lets files through on their type alone, and a crafted file can fake its type. List only types you accept unanalyzed.
 

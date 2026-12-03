@@ -191,8 +191,6 @@ const octetStreamMime = "application/octet-stream"
 // bytesMax is MAGIC_PARAM_BYTES_MAX, how much of a file libmagic examines: the
 // default of the library (7 MiB), set explicitly so that an upgrade of libmagic
 // cannot change what the plugin reads without anyone noticing, and never lowered.
-// A file larger than this is typed from what libmagic reads of it, so its type
-// may not be the one of its whole content: it is never waived by skipped_types.
 var bytesMax uint64 = 7 << 20
 
 // mimePattern is what libmagic's answer must look like to be a type:
@@ -251,9 +249,6 @@ type typed struct {
 // open descriptor for the duration of the call: it is typed through its name, never
 // closed.
 //
-// A file larger than bytesMax is never waived (see bytesMax): it goes to the
-// analysis, and forbidden_types still applies to the type found.
-//
 // A file that cannot be typed (unreadable, a libmagic error or a typing that takes
 // too long) is refused with an error when forbidden_types is not empty (it stays
 // where it is, in error, and nothing is delivered), and left to the analysis with a
@@ -293,10 +288,7 @@ func (p *FTFilterPlugin) OnScanFile(filename string, location string, sha256 str
 		}
 	}
 
-	if _, ok := p.SkippedTypes[match]; ok && !t.defaulted && size >= 0 && uint64(size) > bytesMax {
-		p.logger.Debug("file not waived: larger than what libmagic reads", slog.String("file", location), slog.String("mime", mime), slog.Int64("size", size))
-	}
-	if _, ok := p.SkippedTypes[match]; ok && !t.defaulted && size >= 0 && uint64(size) <= bytesMax {
+	if _, ok := p.SkippedTypes[match]; ok && !t.defaulted {
 		p.consoleLogger.Debug(fmt.Sprintf("filtered file based on its type (whitelist) file=%s, mime=%s", location, mime))
 		p.logger.Debug("set file as legit",
 			slog.String("file", location),

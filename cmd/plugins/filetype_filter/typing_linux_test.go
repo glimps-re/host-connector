@@ -441,54 +441,22 @@ func TestOnScanFile_whatIsNotATypeIsAnError(t *testing.T) {
 	}
 }
 
-// A file larger than what libmagic reads (bytes_max) is typed from a part of it: it
-// is never waived, and a forbidden type still refuses it.
-func TestOnScanFile_aFileBeyondBytesMaxIsNeverWaived(t *testing.T) {
+func TestOnScanFile_aSkippedTypeIsWaivedWhateverItsSize(t *testing.T) {
 	loadMagic(t)
-	text := bytes.Repeat([]byte("a line of plain text\n"), 1<<20)
-	var archive bytes.Buffer
-	zw := zip.NewWriter(&archive)
-	w, err := zw.Create("hidden.bin")
-	if err != nil {
-		t.Fatal(err)
+	tests := []struct {
+		name    string
+		padding uint64
+	}{
+		{name: "small", padding: 0},
+		{name: "beyond bytes_max", padding: bytesMax + 1},
 	}
-	if _, err = w.Write([]byte("hidden")); err != nil {
-		t.Fatal(err)
-	}
-	if err = zw.Close(); err != nil {
-		t.Fatal(err)
-	}
-	within := write(t, "within.bin", append(bytes.Clone(text[:5<<20]), archive.Bytes()...))
-	beyond := write(t, "beyond.bin", append(bytes.Clone(text[:20<<20]), archive.Bytes()...))
-	for _, location := range []string{within, fdPath(t, within)} {
-		// Within what libmagic reads, it finds the zip at the end of the text.
-		if got := run(t, filterWith("", "text/plain"), location); got != nil {
-			t.Errorf("a text+zip within bytes_max, text skipped: OnScanFile() = %+v, want it analyzed: libmagic types it as a zip", got)
-		}
-		if got := run(t, filterWith("application/zip", ""), location); got == nil || !got.Malware || got.FileType != "application/zip" {
-			t.Errorf("a text+zip within bytes_max, zip forbidden: OnScanFile() = %+v, want it refused as a zip", got)
-		}
-	}
-	for _, location := range []string{beyond, fdPath(t, beyond)} {
-		if got := run(t, filterWith("", "text/plain"), location); got != nil {
-			t.Errorf("a file beyond bytes_max, text skipped: OnScanFile() = %+v, want it analyzed", got)
-		}
-		if got := run(t, filterWith("text/plain", ""), location); got == nil || !got.Malware || got.FileType != "text/plain" {
-			t.Errorf("a file beyond bytes_max, text forbidden: OnScanFile() = %+v, want it refused", got)
-		}
-	}
-}
-
-func TestOnScanFile_theLimitOfBytesMaxIsInclusive(t *testing.T) {
-	stubTyping(t, func(string) (string, error) { return "text/plain", nil })
-	prev := bytesMax
-	bytesMax = 100
-	t.Cleanup(func() { bytesMax = prev })
-	for size, waived := range map[int]bool{99: true, 100: true, 101: false} {
-		got := run(t, filterWith("", "text/plain"), write(t, "f", bytes.Repeat([]byte("a"), size)))
-		if (got != nil) != waived {
-			t.Errorf("size %d: OnScanFile() = %+v, waived = %v, want %v", size, got, got != nil, waived)
-		}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := write(t, "f.png", append(bytes.Clone(pngHead), make([]byte, tt.padding)...))
+			if got := run(t, filterWith("", "image/png"), f); got == nil || got.NotAnalyzedReason != datamodel.NotAnalyzedSkippedType {
+				t.Errorf("OnScanFile() = %+v, want it waived", got)
+			}
+		})
 	}
 }
 

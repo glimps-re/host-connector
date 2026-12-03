@@ -104,42 +104,6 @@ func TestE2E_aRefusalBeatsAnExemption(t *testing.T) {
 	}
 }
 
-// Beyond what the type detection reads, a type never waives. A file whose
-// type is in skipped_types is delivered without analysis when it is small, and
-// analyzed when it is larger than what the detection reads (about 7 MiB): the
-// type of such a file is judged from its head alone.
-func TestE2E_aSkippedTypeIsNotWaivedForALargeFile(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name     string
-		scenario harness.Scenario
-	}{
-		{
-			name: "a small and a 9 MiB image",
-			scenario: harness.Scenario{
-				Plugins: map[string]map[string]any{
-					"filetype_filter": {"skipped_types": []string{"image/png"}},
-				},
-				Files: []harness.File{
-					{Path: "small.png", Content: realPNG(t)},
-					// A real image followed by zeros: still typed image/png, but past the size
-					// the detection reads.
-					{Path: "large.png", Content: append(realPNG(t), make([]byte, 9<<20)...)},
-				},
-				Want: map[string]harness.Outcome{
-					"small.png": {In: harness.Output, NotAnalyzed: datamodel.NotAnalyzedSkippedType, ServiceVerdict: harness.NotGiven},
-					"large.png": {In: harness.Output, ServiceVerdict: harness.Given},
-				},
-			},
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			harness.Run(t, tt.scenario)
-		})
-	}
-}
-
 // A release lifts the filters for the released file at its place. A
 // restored file of a forbidden type is delivered with the restored mark, the
 // type filter is not called on it; the same content deposited elsewhere is not

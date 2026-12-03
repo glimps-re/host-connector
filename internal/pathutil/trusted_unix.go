@@ -54,3 +54,16 @@ func checkAncestorDir(dir string, fi fs.FileInfo) error {
 	}
 	return nil
 }
+
+// checkStickyParent refuses a parent folder that its owner, another account,
+// can rename out of a sticky folder above it (/tmp/alice): the sticky bit
+// keeps others out but not the owner, who could put a link in its place.
+func checkStickyParent(parent string, pfi, above fs.FileInfo) error {
+	if above.Mode()&fs.ModeSticky == 0 {
+		return nil
+	}
+	if foreign, _, _ := DirAccess(pfi, false); foreign >= 0 {
+		return fmt.Errorf("belongs to uid %d, neither root nor the connector account, and sits in a sticky folder its owner can rename it out of; fix it with: chown root %s", foreign, parent)
+	}
+	return nil
+}

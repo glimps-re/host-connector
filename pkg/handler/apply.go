@@ -495,8 +495,8 @@ func addWatches(mon Monitorer, paths []string) error {
 }
 
 // checkWatchRoots is addWatches for a connector that does not start: the
-// monitored paths must exist and must not be a symbolic link or junction, or the
-// configuration would fail at the next Start.
+// monitored paths must pass refuseLinkRoot, or the configuration would fail at
+// the next Start.
 func checkWatchRoots(paths []string) error {
 	for _, path := range paths {
 		abs, err := filepath.Abs(path)

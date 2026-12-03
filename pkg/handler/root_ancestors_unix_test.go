@@ -1,0 +1,56 @@
+//go:build unix
+
+package handler
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/glimps-re/host-connector/internal/pathutil"
+	"github.com/glimps-re/host-connector/internal/pathutil/trustedtest"
+	"github.com/glimps-re/host-connector/pkg/scanner"
+)
+
+// groupSharedMode is the mode of a share its group writes: /srv/share.
+const groupSharedMode os.FileMode = 0o2775
+
+func TestRootUnderUnsafeAncestorRefused(t *testing.T) {
+	base := trustedtest.Base(t, pathutil.CheckRootAncestors)
+	share := filepath.Join(base, "share")
+	refused := filepath.Join(share, "dept", "in")
+	accepted := filepath.Join(share, "in")
+	for _, p := range []string{refused, accepted} {
+		if err := os.MkdirAll(p, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod(share, groupSharedMode); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkWatchRoots([]string{accepted}); err != nil {
+		t.Fatalf("checkWatchRoots(%q) = %v", accepted, err)
+	}
+	if err := checkWatchRoots([]string{refused}); !errors.Is(err, pathutil.ErrUnsafeAncestor) {
+		t.Fatalf("checkWatchRoots(%q) = %v, want ErrUnsafeAncestor", refused, err)
+	}
+	m, err := NewMonitor(func(string, scanner.FileIdentity) (bool, error) { return true, nil }, Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := m.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := m.Add(accepted); err != nil {
+		t.Fatalf("Add(%q) = %v", accepted, err)
+	}
+	if err := m.Add(refused); !errors.Is(err, pathutil.ErrUnsafeAncestor) {
+		t.Fatalf("Add(%q) = %v, want ErrUnsafeAncestor", refused, err)
+	}
+	if err := m.rewatch(refused); !errors.Is(err, pathutil.ErrUnsafeAncestor) {
+		t.Fatalf("rewatch(%q) = %v, want ErrUnsafeAncestor", refused, err)
+	}
+}

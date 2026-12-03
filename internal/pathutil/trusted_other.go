@@ -12,3 +12,7 @@ func TrustedLink(_, _ fs.FileInfo) bool { return false }
 // (documented requirement); the links and junctions of the path are still
 // refused.
 func checkAncestorDir(string, fs.FileInfo) error { return nil }
+
+// checkStickyParent accepts any parent: Windows has no sticky bit and its ACLs
+// are not read.
+func checkStickyParent(string, fs.FileInfo, fs.FileInfo) error { return nil }

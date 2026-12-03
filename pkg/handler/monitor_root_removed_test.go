@@ -154,7 +154,7 @@ func newRootRemovedFixture(t *testing.T, cfg Config) *rootRemovedFixture {
 	t.Helper()
 	logs := captureLogs(t)
 	evs := recordEvents(t)
-	root := filepath.Join(t.TempDir(), "watched")
+	root := filepath.Join(rootTempDir(t), "watched")
 	sub := filepath.Join(root, "sub")
 	file := filepath.Join(sub, "f.txt")
 	writeTestFile(t, file)

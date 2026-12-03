@@ -293,7 +293,7 @@ A file is submitted under its host path. A member of an archive is submitted as 
 
 #### Global Settings
 
-- **`paths`** (required, at least 1): Directories or files to monitor and scan. On the command line, they are given as arguments. A path that is itself a symbolic link or a Windows junction (valid or broken) is refused at start-up and when a configuration is received (`the watched path is a symbolic link, configure the folder it points to`): give the folder it points to. Only the last component is checked, a link in a parent folder is accepted. A watched path swapped for a link while the connector runs is refused whatever `follow_symlinks` says: a file reached through it is left in place with a warning (`file … refused, left in place`) and retried later, never read, moved, deleted or restored into (atomically on Linux; on other systems the check and the open are two steps). The rescan and the folder walks skip such a path with a `WARN` log `link to a folder ignored`; a swap during a walk can still make it list the entries of the link's target, which are dropped once the swap is seen and never opened. A folder above the watched path that is replaced by a link is still followed. If a watched folder is removed or renamed while the connector runs, an `ERROR` log `watcher error: watched folder removed: <path>` is written to the process log and to the console log; the connector stays available. The path is then checked every 10 seconds: as soon as it is a folder again (a symbolic link is not accepted), it is watched again, the files already in it are processed, and a `WARN` log `watched folder is back: <path> is watched again` is written. A folder back that cannot be watched (a sub-folder that cannot be read) is told once by a `WARN` log `watched folder is back but cannot be watched: …` and checked again. The removal is logged once each time the folder goes away. On Windows only a removal is reported, not a rename of the watched folder. The periodic rescan, when active, still reports the missing folder.
+- **`paths`** (required, at least 1): Directories or files to monitor and scan. On the command line, they are given as arguments. A path that is itself a symbolic link or a Windows junction (valid or broken) is refused at start-up and when a configuration is received (`the watched path is a symbolic link, configure the folder it points to`): give the folder it points to. A watched path that another account can redirect is refused the same way (`the folder can be redirected by another account: …`, followed by the `chmod go-w` or `chown root` command that fixes it): see [Watched folder permissions](#watched-folder-permissions). A watched path swapped for a link while the connector runs is refused whatever `follow_symlinks` says: a file reached through it is left in place with a warning (`file … refused, left in place`) and retried later, never read, moved, deleted or restored into (atomically on Linux; on other systems the check and the open are two steps). The rescan and the folder walks skip such a path with a `WARN` log `link to a folder ignored`; a swap during a walk can still make it list the entries of the link's target, which are dropped once the swap is seen and never opened. The folders above the watched path are checked at start-up, when a configuration is received and when a removed watched folder is back, not at each walk: once accepted, only root or the connector account can change them. If a watched folder is removed or renamed while the connector runs, an `ERROR` log `watcher error: watched folder removed: <path>` is written to the process log and to the console log; the connector stays available. The path is then checked every 10 seconds: as soon as it is a folder again (a symbolic link is not accepted), it is watched again, the files already in it are processed, and a `WARN` log `watched folder is back: <path> is watched again` is written. A folder back that cannot be watched (a sub-folder that cannot be read) is told once by a `WARN` log `watched folder is back but cannot be watched: …` and checked again. The removal is logged once each time the folder goes away. On Windows only a removal is reported, not a rename of the watched folder. The periodic rescan, when active, still reports the missing folder.
 - **`workers`** (default `4`, flag `--workers`): Number of files analyzed concurrently.
 - **`max_file_size`** (default `100MiB`, flag `--max-file-size`): Largest file submitted to GMalware. A larger file is extracted if it is an archive and `extract` is on, at any level: a nested archive over `max_file_size` is opened as long as its members fit the extraction budget. Otherwise it follows `unanalyzable_policy.too_big`.
 - **`follow_symlinks`** (default `false`, flag `--follow-symlinks`): Analyze a symbolic link to a file. A link to a folder found while walking a folder is never entered, by the monitor or by `scan` (monitor the target folder instead); `scan` does walk a link to a folder given as its argument, and a watched path that is itself a link or junction is refused, even when this option is on (see `paths`). When off, links are skipped, and a file whose path crosses a link is left in place with a warning. Turning it on disables this protection, and a warning is logged when move, delete or quarantine is active.
@@ -303,6 +303,26 @@ A file is submitted under its host path. A member of an archive is submitted as 
 - **`debug`** (default `false`, flag `-d`): Enable debug logging.
 
 On Linux, `/proc` must be available: the connector refuses to start without it.
+
+#### Watched folder permissions
+
+Whoever can rename a folder above a watched path can put a link in its place and send the connector, often root, to read, move, delete and restore files elsewhere (`/srv`, `/etc`). A watched path is therefore accepted only when:
+- the links on the way to its parent folder are system links (owned by root, in a folder owned by root that neither its group nor others can write, such as `/var -> /private/var` on macOS);
+- every folder above its parent belongs to root or to the connector account and is writable by neither its group nor others, except a root folder with the sticky bit (`/tmp`);
+- when its parent sits in a sticky folder (`/tmp/alice`), that parent belongs to root or to the connector account.
+
+The watched path itself and its parent may be writable by depositors.
+
+| Watched path | Result |
+|---|---|
+| `/srv/share/in`, with `/srv/share` writable by its group | accepted: only the parent is shared |
+| `/home/user/Downloads` | accepted: `/home` belongs to root |
+| `/tmp/samples` | accepted: the parent is `/tmp` |
+| `/srv/share/dept/in`, with `/srv/share` writable by its group | refused: `/srv/share` is above the parent |
+| `/tmp/alice/in`, with `/tmp/alice` owned by alice | refused: alice can rename `/tmp/alice` |
+| `/home/user/Documents/inbox` | refused: `user` can rename `Documents` |
+
+To fix a refusal, either watch a folder placed directly in the shared folder (`/srv/share/dept` rather than `/srv/share/dept/in`), or remove the write access of the group and others on the folders above (`chmod go-w /srv/share`), or give them to root (`chown root /tmp/alice`). The error names the folder and the command. On Windows only links and junctions are checked: the folders above a watched path must be writable by administrators only.
 
 #### Extraction Settings
 
@@ -616,15 +636,17 @@ Groups files into sessions by folder, and writes one consolidated report per ses
 session:
   file: session.so
   config:
-    root_folder: /tmp/samples/
+    root_folder: /srv/samples/
     depth: 2
     delay: 30s
     exports: ["/var/reports"]
 ```
 
-**Session ID examples** (with `depth: 2` and `root_folder: /tmp/samples/`):
-- `/tmp/samples/user_a/batch1/file1.txt` → session `user_a/batch1`
-- `/tmp/samples/user_b/upload/file2.txt` → session `user_b/upload`
+**Session ID examples** (with `depth: 2` and `root_folder: /srv/samples/`):
+- `/srv/samples/user_a/batch1/file1.txt` → session `user_a/batch1`
+- `/srv/samples/user_b/upload/file2.txt` → session `user_b/upload`
+
+Watch `root_folder` itself (`paths: [/srv/samples]`): a deeper watched path such as `/srv/samples/user_a/batch1` is refused when depositors can write `/srv/samples` (see [Watched folder permissions](#watched-folder-permissions)).
 
 - A report is named `report-session-<id>-<start>.<ext>`. It is written atomically and never replaces an existing file. A console message gives its path and SHA256.
 - If a report cannot be generated (PDF failure, timeout), a JSON report is written instead (console error `session-report-fallback`). If nothing can be written, the console error `session-report-lost` names the session.

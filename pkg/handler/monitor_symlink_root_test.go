@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/glimps-re/connector-integration/sdk"
+	"github.com/glimps-re/host-connector/internal/pathutil"
 	"github.com/glimps-re/host-connector/pkg/config"
 	"github.com/glimps-re/host-connector/pkg/scanner"
 )
@@ -137,7 +139,7 @@ func TestMonitorAdd_relativeSymlinkRootIsRefused(t *testing.T) {
 	}
 }
 
-func TestMonitorAdd_realFolderBehindALinkedParentIsAccepted(t *testing.T) {
+func TestMonitorAdd_realFolderBehindALinkedParentIsRefused(t *testing.T) {
 	eachWatcherMode(t, func(t *testing.T, disabled bool) {
 		dir := t.TempDir()
 		sub := filepath.Join(dir, "real", "sub")
@@ -149,11 +151,11 @@ func TestMonitorAdd_realFolderBehindALinkedParentIsAccepted(t *testing.T) {
 		root := filepath.Join(parent, "sub")
 
 		m := newSymlinkRootMonitor(t, disabled)
-		if err := m.Add(root); err != nil {
-			t.Fatalf("Add() error = %v, want nil: only the last component is checked", err)
+		if err := m.Add(root); !errors.Is(err, pathutil.ErrUnsafeAncestor) {
+			t.Fatalf("Add() error = %v, want ErrUnsafeAncestor: the parent is a link that is not a system one", err)
 		}
-		if !isWatched(m, root) {
-			t.Error("the accepted root must be registered as given")
+		if isWatched(m, root) {
+			t.Error("the refused root must not be registered")
 		}
 	})
 }
@@ -311,7 +313,7 @@ func TestApplySymlinkRoot_stoppedConnectorRefusesOnReception(t *testing.T) {
 	})
 }
 
-func TestApplySymlinkRoot_stoppedConnectorAcceptsRealFolderBehindLinkedParent(t *testing.T) {
+func TestApplySymlinkRoot_stoppedConnectorRefusesRealFolderBehindLinkedParent(t *testing.T) {
 	recordEvents(t)
 	good := validConf(t, t.TempDir())
 	h := newRunningHandler(t, good)
@@ -325,10 +327,10 @@ func TestApplySymlinkRoot_stoppedConnectorAcceptsRealFolderBehindLinkedParent(t 
 	parent := filepath.Join(dir, "parent-link")
 	symlinkOrSkip(t, filepath.Join(dir, "real"), parent)
 	next := validConf(t, filepath.Join(parent, "sub"))
-	if err := h.Configure(t.Context(), rawConf(t, next)); err != nil {
-		t.Fatalf("Configure() error = %v, want nil: only the last component is checked", err)
+	if err := h.Configure(t.Context(), rawConf(t, next)); !errors.Is(err, pathutil.ErrUnsafeAncestor) {
+		t.Fatalf("Configure() error = %v, want ErrUnsafeAncestor: the parent is a link that is not a system one", err)
 	}
-	if h.conf == good {
-		t.Error("h.conf must be the new configuration")
+	if h.conf != good {
+		t.Error("h.conf must stay the previous configuration")
 	}
 }

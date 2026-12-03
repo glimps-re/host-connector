@@ -1062,10 +1062,11 @@ func describePressure(rep pressureReport) string {
 	return b.String()
 }
 
-// refuseLinkRoot fails when path does not exist or is itself a symbolic link or
-// a Windows junction: only the last component is checked, a link in a parent
-// folder is accepted. A root swapped for a link after the check is not
-// followed by the walk, and its files are opened without following it.
+// refuseLinkRoot fails when path does not exist, is itself a symbolic link or
+// a Windows junction, or sits where another account can redirect it
+// (pathutil.CheckRootAncestors, wrapping pathutil.ErrUnsafeAncestor). A root
+// swapped for a link after the check is not followed by the walk, and its
+// files are opened without following it.
 func refuseLinkRoot(path string) (fs.FileInfo, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
@@ -1074,12 +1075,15 @@ func refuseLinkRoot(path string) (fs.FileInfo, error) {
 	if pathutil.IsLinkLike(info.Mode()) {
 		return nil, fmt.Errorf("error watching %s: the watched path is a symbolic link, configure the folder it points to", path)
 	}
+	if err := pathutil.CheckRootAncestors(path); err != nil {
+		return nil, fmt.Errorf("error watching %s: %w", path, err)
+	}
 	return info, nil
 }
 
-// Add watches path, made absolute. It refuses a path that does not exist or
-// that is itself a symbolic link or junction; adding a path already watched is
-// a no-op.
+// Add watches path, made absolute. It refuses a path that does not exist, that
+// is itself a symbolic link or junction, or whose location another account can
+// redirect (refuseLinkRoot); adding a path already watched is a no-op.
 func (m *Monitor) Add(path string) error {
 	// Absolute, like the watched paths of the table: the walk yields paths of
 	// the same form, or a user would be split into one owner per sub-folder.

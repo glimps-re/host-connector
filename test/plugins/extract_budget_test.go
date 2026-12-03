@@ -39,15 +39,15 @@ func writtenOut(t *testing.T, config map[string]any, members map[string][]byte, 
 	t.Helper()
 	gm := gmalware.New(t)
 	in := harness.Start(t, gm, harness.Options{Plugins: map[string]map[string]any{"extract": nil}, Config: config})
-	in.WaitMonitoring(t)
+	in.AwaitProbe(t)
 	before, err := treeSize(in.Work)
 	if err != nil {
 		t.Fatal(err)
 	}
 	work := watchSize(t, in)
-	content := sevenZipOf(t, "7z", members)
+	content := build7z(t, []string{"-t7z"}, members)
 	in.Expect.Archive(content, extracted)
-	in.Expect.Allow(datamodel.NotAnalyzedExtractLimit)
+	in.Expect.Allow(content, datamodel.NotAnalyzedExtractLimit)
 	in.Drop(t, "a.7z", content)
 	in.WaitFor(t, "the delivery of the archive", func() bool { return in.InOutput("a.7z") })
 	in.WaitFor(t, "the report of the archive", func() bool { return len(in.ReportsOf(t, content)) > 0 })
@@ -78,59 +78,43 @@ func checkLeftOut(t *testing.T, entries []datamodel.Report, want leftOut) {
 	}
 }
 
-// From TestExtractFile_memberOverTheLimitIsNeverWrittenToDisk: a member over the remaining recursive_extract_max_size is listed extract-limit and never written out.
-func TestE2E_aMemberOverTheBudgetIsNeverWrittenOut(t *testing.T) {
+// From TestExtractFile_memberOverTheLimitIsNeverWrittenToDisk and
+// TestExtractFile_budgetInBytesStopsBeforeWritingTheMembersThatDoNotFit: the
+// members beyond the remaining recursive_extract_max_size are listed
+// extract-limit and never written out.
+func TestE2E_theMembersOverTheBudgetInBytesAreNeverWrittenOut(t *testing.T) {
 	tests := []struct {
-		name     string
-		members  map[string]int
-		config   map[string]any
-		want     leftOut
-		maxWrite int64
+		name      string
+		members   map[string]int
+		config    map[string]any
+		extracted string
+		want      leftOut
+		maxWrite  int64
 	}{
 		{
-			name:     "huge.bin of 30 MiB beside small.txt, recursive_extract_max_size 10 MiB",
-			members:  map[string]int{"huge.bin": 30 << 20, "small.txt": 10},
-			config:   map[string]any{"recursive_extract_max_size": "10MiB", "unanalyzable_policy": map[string]any{"too_big": "pass"}},
-			want:     leftOut{reason: datamodel.NotAnalyzedExtractLimit, count: 1, includes: "huge.bin"},
-			maxWrite: 1 << 20,
+			name:      "huge.bin of 30 MiB beside small.txt, recursive_extract_max_size 10 MiB",
+			members:   map[string]int{"huge.bin": 30 << 20, "small.txt": 10},
+			config:    map[string]any{"recursive_extract_max_size": "10MiB", "unanalyzable_policy": map[string]any{"too_big": "pass"}},
+			extracted: "small.txt",
+			want:      leftOut{reason: datamodel.NotAnalyzedExtractLimit, count: 1, includes: "huge.bin"},
+			maxWrite:  1 << 20,
+		},
+		{
+			name:      "four members of 1 MiB, a budget of 2 MiB + 100 bytes",
+			members:   map[string]int{"a.bin": 1 << 20, "b.bin": 1 << 20, "c.bin": 1 << 20, "d.bin": 1 << 20},
+			config:    map[string]any{"recursive_extract_max_size": fmt.Sprintf("%dB", 2<<20+100), "unanalyzable_policy": map[string]any{"too_big": "pass"}},
+			extracted: "a.bin",
+			want:      leftOut{reason: datamodel.NotAnalyzedExtractLimit, count: 2, includes: ".bin"},
+			maxWrite:  2<<20 + 100 + 2<<20,
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			members := zerosOf(tt.members)
-			written, entries := writtenOut(t, tt.config, members, members["small.txt"])
+			written, entries := writtenOut(t, tt.config, members, members[tt.extracted])
 			checkLeftOut(t, entries, tt.want)
 			if written > tt.maxWrite {
-				t.Errorf("%d bytes were written for a member that must never be extracted", written)
-			}
-		})
-	}
-}
-
-// From TestExtractFile_budgetInBytesStopsBeforeWritingTheMembersThatDoNotFit: the members beyond recursive_extract_max_size are listed extract-limit and never written out.
-func TestE2E_theBudgetInBytesStopsBeforeWritingTheMembersThatDoNotFit(t *testing.T) {
-	tests := []struct {
-		name     string
-		members  map[string]int
-		config   map[string]any
-		want     leftOut
-		maxWrite int64
-	}{
-		{
-			name:     "four members of 1 MiB, a budget of 2 MiB + 100 bytes",
-			members:  map[string]int{"a.bin": 1 << 20, "b.bin": 1 << 20, "c.bin": 1 << 20, "d.bin": 1 << 20},
-			config:   map[string]any{"recursive_extract_max_size": fmt.Sprintf("%dB", 2<<20+100), "unanalyzable_policy": map[string]any{"too_big": "pass"}},
-			want:     leftOut{reason: datamodel.NotAnalyzedExtractLimit, count: 2, includes: ".bin"},
-			maxWrite: 2<<20 + 100 + 2<<20,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			members := zerosOf(tt.members)
-			written, entries := writtenOut(t, tt.config, members, members["a.bin"])
-			checkLeftOut(t, entries, tt.want)
-			if written > tt.maxWrite {
-				t.Errorf("%d bytes written, over the budget", written)
+				t.Errorf("%d bytes written, want at most %d", written, tt.maxWrite)
 			}
 		})
 	}
@@ -146,7 +130,7 @@ func TestE2E_theBudgetInFilesIsExactAndTheRestIsListed(t *testing.T) {
 		sizes[name] = 100 + i
 		members = append(members, harness.File{Path: name, Content: make([]byte, 100+i)})
 	}
-	sevenZ := harness.File{Path: "a.7z", Content: sevenZipOf(t, "7z", zerosOf(sizes)), Members: members}
+	sevenZ := harness.File{Path: "a.7z", Content: build7z(t, []string{"-t7z"}, zerosOf(sizes)), Members: members}
 	analyzed := func(n int) map[string]harness.Outcome {
 		want := map[string]harness.Outcome{}
 		for i, m := range members {

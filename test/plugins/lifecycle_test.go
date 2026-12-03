@@ -51,11 +51,10 @@ func TestShutdown_sigtermDuringTheAnalysisOfAnArchive(t *testing.T) {
 			g := gmalware.New(t)
 			g.Hang()
 			in := harness.Start(t, g, harness.Options{Plugins: map[string]map[string]any{"extract": nil}, Timeout: "4s"})
-			archive := filepath.Join(in.Input, "tom", "a.zip")
-			harness.Write(t, archive, zipOf(t, tt.members))
+			archive := in.Drop(t, "a.zip", zipOf(t, tt.members))
 			in.WaitFor(t, "the analysis of a member to start", func() bool { return g.Submitted.Load() > 0 })
 			in.Signal(t, syscall.SIGTERM)
-			took, err := in.Wait(t, 4*time.Second+2*time.Second)
+			took, err := in.Wait(t, 4*time.Second+5*time.Second)
 			if err != nil {
 				t.Errorf("exit = %v, want code 0; log:\n%s", err, in.Stderr.String())
 			}

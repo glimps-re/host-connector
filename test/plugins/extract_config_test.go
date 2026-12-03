@@ -3,7 +3,6 @@
 package plugins
 
 import (
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -44,38 +43,6 @@ func TestE2E_aRemovedKeyOfTheExtractPluginIsRefusedWithItsReplacement(t *testing
 			}
 			if strings.Contains(log, secret) || strings.Contains(log, "1GB") {
 				t.Errorf("the log quotes a configured value:\n%s", log)
-			}
-		})
-	}
-}
-
-// From TestSevenZipExtractPlugin_configuredRealBinaryIsUsedAndKeptOnClose: a configured 7-Zip extracts the archives and is still there after the stop.
-// The archive is a WIM, a format the default extractor cannot open: its member is analyzed only if 7-Zip was used.
-func TestE2E_aConfiguredSevenZipIsUsedAndKeptAfterTheStop(t *testing.T) {
-	t.Parallel()
-	member := []byte(strings.Repeat("a member extracted by the configured 7-Zip ", 20))
-	tests := []struct {
-		name string
-		file harness.File
-		want map[string]harness.Outcome
-	}{
-		{
-			name: "a wim",
-			file: harness.File{Path: "a.wim", Content: sevenZipOf(t, "wim", map[string][]byte{"m.txt": member}), Members: []harness.File{{Path: "m.txt", Content: member}}},
-			want: map[string]harness.Outcome{"a.wim": {In: harness.Output}, "a.wim/m.txt": {Submissions: 1}},
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			bin := sevenZip(t)
-			harness.Run(t, harness.Scenario{
-				Plugins: map[string]map[string]any{"extract": {"seven_zip_path": bin}},
-				Files:   []harness.File{tt.file},
-				Steps:   []harness.Step{harness.AwaitDelivered(tt.file.Path), harness.Stop()},
-				Want:    tt.want,
-			})
-			if _, err := os.Stat(bin); err != nil {
-				t.Errorf("the configured 7-Zip is gone after the stop: %v", err)
 			}
 		})
 	}

@@ -37,7 +37,7 @@ func TestE2E_anEmptyPassWithRenameIsRefusedAndTheRunningOneKept(t *testing.T) {
 					harness.AddFileToInput(harness.File{Path: "after.txt", Content: []byte("after the refused configuration")}),
 				},
 				Want: map[string]harness.Outcome{
-					"before.txt": {In: harness.Output},
+					"before.txt": {In: harness.Output, Delivery: harness.Copied},
 					"after.txt":  {In: harness.Output, Delivery: harness.Copied},
 				},
 			},

@@ -3,6 +3,8 @@
 package harness
 
 import (
+	"context"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,6 +18,30 @@ import (
 // content.
 func (in *Instance) LockOf(path string, content []byte) string {
 	return filepath.Join(in.Quarantine, hcquarantine.ComputeCacheID(path, gmalware.SHA256Hex(content))+".lock")
+}
+
+// containerPaths reads the index of every container of the quarantine folder
+// dir: the path each one says it holds, by ID. A container whose index cannot
+// be read is left out; a folder that does not exist has none.
+func containerPaths(dir string) map[string]string {
+	if !exists(dir) {
+		return nil
+	}
+	// The package logs the opening of its registry, at every read.
+	hcquarantine.LogLevel.Set(slog.LevelWarn)
+	q, err := hcquarantine.NewQuarantineHandler(context.Background(), hcquarantine.Config{Location: dir})
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = q.Close() }()
+	paths := map[string]string{}
+	for f, err := range q.ListQuarantinedFiles(context.Background()) {
+		if err != nil {
+			break
+		}
+		paths[f.ID] = f.Filepath
+	}
+	return paths
 }
 
 // AwaitQuarantine waits for the file at path to be quarantined: its container

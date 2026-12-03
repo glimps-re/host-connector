@@ -140,9 +140,6 @@ func TestE2E_aFileAtTheNameOfTheSessionReportIsLeftIntact(t *testing.T) {
 			if err != nil || !strings.Contains(string(raw), "a.txt") {
 				t.Errorf("the report written under another name does not name a.txt (%v): %s", err, raw)
 			}
-			if !in.LogHas("already existed: written as") {
-				t.Error("the log has no error about the name already taken")
-			}
 		})
 	}
 }

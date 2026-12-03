@@ -42,14 +42,14 @@ func TestE2E_theRemainingBudgetShrinksFromOneLevelToTheNext(t *testing.T) {
 	}
 }
 
-// From TestRecursiveExtract_aLimitSkippedArchiveFollowsTheStricterPolicy: an archive beyond the depth is submitted once, never opened, and follows the stricter of too_big and encrypted.
+// An archive beyond the depth is submitted once, never opened, and follows the stricter of too_big and encrypted.
 func TestE2E_anArchiveBeyondTheDepthFollowsTheStricterPolicy(t *testing.T) {
 	t.Parallel()
 	outer := archive(t, "outer.zip", zipOf,
 		harness.File{Path: "ok.txt", Content: []byte(strings.Repeat("a member beside a deep archive ", 20))},
 		archive(t, "inner.zip", zipOf, harness.File{Path: "x.txt", Content: []byte(strings.Repeat("a member too deep to be opened ", 20))}),
 	)
-	inError := harness.Outcome{In: harness.Input, Error: "inner.zip: an extracted file cannot be analyzed: the limits of the extraction left the archive unopened"}
+	inError := harness.Outcome{In: harness.Input, Error: "1 extracted file(s) in error, first: inner.zip: an extracted file cannot be analyzed: the limits of the extraction left the archive unopened"}
 	mitigated := harness.Outcome{In: harness.Quarantine, Malware: datamodel.TooBig}
 	passed := harness.Outcome{In: harness.Output, NotAnalyzedMembers: &harness.MemberList{Reason: datamodel.NotAnalyzedExtractLimit, Count: 1, Includes: "inner.zip"}}
 	for _, tt := range []struct {
@@ -85,7 +85,7 @@ func TestE2E_anArchiveBeyondTheDepthFollowsTheStricterPolicy(t *testing.T) {
 	}
 }
 
-// From TestRecursiveExtract_aLimitSkippedArchiveKnownAsMalwareIsMalware: a detection on an archive beyond the depth wins over policies at pass.
+// A detection on an archive beyond the depth wins over policies at pass.
 func TestE2E_anArchiveBeyondTheDepthKnownAsMalwareIsMalware(t *testing.T) {
 	t.Parallel()
 	inner := archive(t, "inner.zip", zipOf, harness.File{Path: "x.txt", Content: []byte(strings.Repeat("a member of a detected archive ", 20))})

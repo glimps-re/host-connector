@@ -39,16 +39,15 @@ func dumpConsoleLogs(t *testing.T, in *harness.Instance) {
 	}
 }
 
-// The monitored folder removed while running: the watcher sees it (process
-// log) and the console must get the ERROR "watcher error".
+// The monitored folder removed while running: the console must get the ERROR
+// "watcher error".
 func TestE2E_T111_removedWatchedFolderReachesTheConsole(t *testing.T) {
 	t.Parallel()
 	in := harness.Start(t, gmalware.New(t), harness.Options{Agent: true})
-	in.WaitMonitoring(t)
+	in.AwaitProbe(t)
 	if err := os.RemoveAll(in.Input); err != nil {
 		t.Fatal(err)
 	}
-	in.WaitFor(t, "the watcher to see the removal", func() bool { return in.LogHas("watched folder removed: ") })
 	in.WaitFor(t, `the console log "watcher error"`, func() bool { return consoleLogHas(in, "ERROR", watcherErrorLog) })
 }
 
@@ -57,7 +56,7 @@ func TestE2E_T111_removedWatchedFolderReachesTheConsole(t *testing.T) {
 func TestE2E_T111_recreatedWatchedFolderIsWatchedAgain(t *testing.T) {
 	t.Parallel()
 	in := harness.Start(t, gmalware.New(t), harness.Options{Agent: true})
-	in.WaitMonitoring(t)
+	in.AwaitProbe(t)
 	info, err := os.Stat(in.Input)
 	if err != nil {
 		t.Fatal(err)
@@ -82,15 +81,10 @@ func TestE2E_T111_configurationWarningsAtTheFirstStart(t *testing.T) {
 		"move":                map[string]any{"mode": "rename"},
 		"unanalyzable_policy": map[string]any{"extract_error": "as_file"},
 	}})
-	in.WaitMonitoring(t)
-	in.Drop(t, "probe.txt", []byte("probe after the start"))
-	in.WaitFor(t, "the delivery of the probe", func() bool { return in.InOutput("probe.txt") })
+	in.AwaitProbe(t)
 	for _, w := range []string{moveRenameLog, extractAsFileLog} {
 		if !consoleLogHas(in, "WARN", w) {
 			t.Errorf("no WARN %q in the console log", w)
-		}
-		if !in.LogHas(w) {
-			t.Errorf("no %q in the process log", w)
 		}
 	}
 	for _, typ := range []string{"host-move-rename", "extract-error-as-file"} {

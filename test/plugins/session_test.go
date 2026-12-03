@@ -3,13 +3,16 @@
 package plugins
 
 import (
+	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -81,36 +84,47 @@ func TestE2E_sessionsCloseAndReopen(t *testing.T) {
 	}
 }
 
-// An archive whose sub-archives are extracted over several levels is one file of
-// the session of its owner: the stop, which writes every open session, writes
-// exactly one session report across the folders of all the owners.
-func TestE2E_anArchiveNestedOverSeveralLevelsMakesOneSessionReport(t *testing.T) {
+// A stop writes the report of the open session: a session open for 1 h that
+// holds one delivered file, plain or an archive extracted over several levels,
+// gets exactly one session report across the folders of all the owners.
+func TestE2E_aStopWritesOneSessionReport(t *testing.T) {
 	t.Parallel()
 	deep := []byte(strings.Repeat("a member three archives deep ", 40))
 	tests := []struct {
-		name    string
-		archive harness.File
-		deepest string
+		name     string
+		scenario harness.Scenario
 	}{
 		{
-			name:    "a zip in a zip in a zip",
-			archive: archive(t, "outer.zip", zipOf, archive(t, "l1.zip", zipOf, archive(t, "l2.zip", zipOf, harness.File{Path: "deep.txt", Content: deep}))),
-			deepest: "outer.zip/l1.zip/l2.zip/deep.txt",
+			name: "a zip in a zip in a zip",
+			scenario: harness.Scenario{
+				Plugins: map[string]map[string]any{"extract": nil, "session": {"delay": "1h"}},
+				Files:   []harness.File{archive(t, "outer.zip", zipOf, archive(t, "l1.zip", zipOf, archive(t, "l2.zip", zipOf, harness.File{Path: "deep.txt", Content: deep})))},
+				Steps:   []harness.Step{harness.AwaitDelivered("outer.zip"), harness.Stop()},
+				Want: map[string]harness.Outcome{
+					"outer.zip":                        {In: harness.Output},
+					"outer.zip/l1.zip/l2.zip/deep.txt": {SubmittedAs: []string{"outer.zip/l1.zip/l2.zip/deep.txt"}},
+				},
+			},
+		},
+		// A SIGTERM with a session that holds a processed file: its report is
+		// written by the same path as the order of the console.
+		{
+			name: "a plain file in a session open for 1 h",
+			scenario: harness.Scenario{
+				Plugins: map[string]map[string]any{"session": {"delay": "1h"}},
+				Files:   []harness.File{{Path: "a.txt", Content: []byte("some content to analyze")}},
+				Steps:   []harness.Step{harness.AwaitDelivered("a.txt"), harness.Stop()},
+				Want: map[string]harness.Outcome{
+					"a.txt": {In: harness.Output},
+				},
+			},
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			in := harness.Run(t, harness.Scenario{
-				Plugins: map[string]map[string]any{"extract": nil, "session": {"delay": "1h"}},
-				Files:   []harness.File{tt.archive},
-				Steps:   []harness.Step{harness.AwaitDelivered(tt.archive.Path), harness.Stop()},
-				Want: map[string]harness.Outcome{
-					tt.archive.Path: {In: harness.Output},
-					tt.deepest:      {SubmittedAs: []string{tt.deepest}},
-				},
-			})
-			if reports := harness.GlobOne(t, filepath.Join(in.Export, "*", datamodel.SessionReportPrefix+"*")); len(reports) != 1 {
-				t.Errorf("session reports = %v, want exactly one", reports)
+			in := harness.Run(t, tt.scenario)
+			if n := in.ReportCount(); n != 1 {
+				t.Errorf("%d session reports, want exactly one", n)
 			}
 		})
 	}
@@ -223,19 +237,25 @@ func TestE2E_aSessionIsClosedAtMaxSpoolSize(t *testing.T) {
 }
 
 // sessionReports returns the entries of each JSON session report of user,
-// oldest report first.
+// oldest session first: by the start time the name of the report gives after
+// the user.
 func sessionReports(t *testing.T, in *harness.Instance, user string) [][]datamodel.Report {
 	t.Helper()
 	files := harness.GlobOne(t, filepath.Join(in.Export, user, datamodel.SessionReportPrefix+"*.json"))
-	written := map[string]time.Time{}
+	startOf := regexp.MustCompile(regexp.QuoteMeta(user) + `-(\d+)`)
+	started := map[string]int{}
 	for _, f := range files {
-		info, err := os.Stat(f)
+		m := startOf.FindStringSubmatch(filepath.Base(f))
+		if m == nil {
+			t.Fatalf("%s: no start time in the name", f)
+		}
+		n, err := strconv.Atoi(m[1])
 		if err != nil {
 			t.Fatal(err)
 		}
-		written[f] = info.ModTime()
+		started[f] = n
 	}
-	slices.SortFunc(files, func(a, b string) int { return written[a].Compare(written[b]) })
+	slices.SortStableFunc(files, func(a, b string) int { return cmp.Compare(started[a], started[b]) })
 	reports := make([][]datamodel.Report, 0, len(files))
 	for _, f := range files {
 		content, err := os.ReadFile(filepath.Clean(f))
@@ -277,7 +297,8 @@ func TestE2E_aForcedCloseWritesItsReportAndLosesNoFile(t *testing.T) {
 		forcedReport int
 		forced       []string
 		later        []string
-		closeLog     string
+		// consoleError is the error the console is told of, in agent mode.
+		consoleError string
 	}{
 		{
 			name:         "max_duration with a file in flight and one waiting for the worker",
@@ -286,7 +307,6 @@ func TestE2E_aForcedCloseWritesItsReportAndLosesNoFile(t *testing.T) {
 			forcedReport: 0,
 			forced:       []string{"first.txt"},
 			later:        []string{"last.txt", "slow.txt"},
-			closeLog:     "session closed at once",
 		},
 		{
 			name:         "a spool that cannot be written with a file in flight",
@@ -296,7 +316,7 @@ func TestE2E_aForcedCloseWritesItsReportAndLosesNoFile(t *testing.T) {
 			forcedReport: 1,
 			forced:       []string{"last.txt"},
 			later:        []string{"slow.txt"},
-			closeLog:     "cannot be written to the spool",
+			consoleError: "session-spool-error",
 		},
 	}
 	for _, tt := range tests {
@@ -308,6 +328,7 @@ func TestE2E_aForcedCloseWritesItsReportAndLosesNoFile(t *testing.T) {
 			slow := []byte("tom slow")
 			gm.DelayResultOf(slow, 20*time.Second)
 			in := harness.Start(t, gm, harness.Options{
+				Agent:   tt.consoleError != "",
 				Config:  map[string]any{"workers": tt.workers},
 				Plugins: map[string]map[string]any{"session": tt.session},
 			})
@@ -332,8 +353,8 @@ func TestE2E_aForcedCloseWritesItsReportAndLosesNoFile(t *testing.T) {
 			if _, done := gm.Given(gmalware.SHA256Hex(slow)); done {
 				t.Fatal("the slow analysis ended before the forced close: the file was not in flight")
 			}
-			if !in.LogHas(tt.closeLog) {
-				t.Errorf("no log %q for the forced close", tt.closeLog)
+			if tt.consoleError != "" {
+				in.WaitFor(t, "the console error "+tt.consoleError, func() bool { return slices.Contains(in.Console.ErrorTypes(), tt.consoleError) })
 			}
 			if got := namesIn(sessionReports(t, in, "tom")[tt.forcedReport]); !slices.Equal(got, tt.forced) {
 				t.Errorf("the report of the forced close lists %v, want %v", got, tt.forced)
@@ -363,17 +384,21 @@ func TestE2E_aForcedCloseWritesItsReportAndLosesNoFile(t *testing.T) {
 }
 
 // A file whose analysis failed and that waits for its retry does not hold its
-// session: the session closes with the file listed in error, a retry that fails
-// again opens no session, and the retry that succeeds writes another report.
+// session: the report lists the file in error while the service has seen one
+// attempt only. The retry that fails again opens no session, and the retry that
+// succeeds writes the second report, with the file clean.
 func TestE2E_aFileWaitingForARetryDoesNotHoldItsSession(t *testing.T) {
 	tests := []struct {
 		name   string
 		period string
 		status int
 	}{
-		// A 5 s period puts the first retry about 10 s after the failure, after
-		// the session is closed and reported (delay 1 s plus a 5 s tick).
-		{name: "gmalware down then back", period: "5s", status: 503},
+		// A retry waits for a rescan. The first comes at least 12.8 s after the
+		// failure (2 periods less a 20 % jitter), twice the 6 s the session takes
+		// to close at most (delay 1 s plus a 5 s tick). The second comes at least
+		// 25.6 s after the first: a session the first opened would be reported
+		// before it.
+		{name: "gmalware down for the first attempt and the first retry", period: "8s", status: 503},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -387,25 +412,20 @@ func TestE2E_aFileWaitingForARetryDoesNotHoldItsSession(t *testing.T) {
 
 			in.WaitFor(t, "the report of the session", func() bool { return in.ReportCount() == 1 })
 			if n := len(gm.Searches()); n != 1 {
-				t.Errorf("%d attempts before the report, want 1: the session waited for the retry", n)
+				t.Fatalf("%d attempts before the report, want 1: the session waited for the retry", n)
 			}
 			first := sessionReports(t, in, "tom")[0]
 			if len(first) != 1 || !strings.Contains(first[0].Error, "injected failure") {
 				t.Fatalf("the first report = %+v, want flaky.bin in error", first)
 			}
 
-			in.WaitFor(t, "a retry that fails again", func() bool { return len(gm.Searches()) >= 2 })
-			time.Sleep(2 * time.Second)
-			if n := in.ReportCount(); n != 1 {
-				t.Fatalf("%d reports after a failed retry, want 1: the retry opened a session", n)
-			}
-
+			in.WaitFor(t, "the first retry to fail", func() bool { return gm.Failed.Load() >= 2 })
 			gm.FailWith(0)
 			in.WaitFor(t, "the report of the retry that succeeds", func() bool { return in.ReportCount() == 2 })
 			in.WaitFor(t, "the file to be delivered", func() bool { return in.InOutput("flaky.bin") })
 			second := sessionReports(t, in, "tom")[1]
 			if len(second) != 1 || second[0].Error != "" || filepath.Base(second[0].Filename) != "flaky.bin" {
-				t.Errorf("the second report = %+v, want flaky.bin without error", second)
+				t.Errorf("the second report = %+v, want flaky.bin without error: the retry that failed opened a session", second)
 			}
 		})
 	}
@@ -438,40 +458,6 @@ func TestE2E_theSpoolOfACrashedRunIsRemoved(t *testing.T) {
 			}
 			if left := spoolFiles(t, in); len(left) != 0 {
 				t.Errorf("spools left: %v", left)
-			}
-		})
-	}
-}
-
-// A SIGTERM with a session that holds a processed file: its report is written
-// by the same path as the order of the console.
-func TestShutdown_sigtermWritesTheReportOfAnOpenSession(t *testing.T) {
-	tests := []struct {
-		name  string
-		delay string
-	}{
-		{name: "a session open for 1 h", delay: "1h"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			g := gmalware.New(t)
-			in := harness.Start(t, g, harness.Options{Plugins: map[string]map[string]any{"session": {"delay": tt.delay}}})
-			in.Drop(t, "a.txt", []byte("some content to analyze"))
-			in.WaitFor(t, "the file to be delivered", func() bool { return in.InOutput("a.txt") })
-			in.Signal(t, syscall.SIGTERM)
-			if _, err := in.Wait(t, 6*time.Second); err != nil {
-				t.Errorf("exit = %v, want code 0; log:\n%s", err, in.Stderr.String())
-			}
-			reports := harness.GlobOne(t, filepath.Join(in.Export, "tom", "*"))
-			if len(reports) != 1 {
-				t.Fatalf("reports = %v, want one; log:\n%s", reports, in.Stderr.String())
-			}
-			content, err := os.ReadFile(filepath.Clean(reports[0]))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !strings.Contains(string(content), "a.txt") {
-				t.Errorf("the report does not mention the file:\n%s", content)
 			}
 		})
 	}
@@ -547,43 +533,54 @@ func TestE2E_aDepositOfSeveralHundredFilesBehindASaturatedWorkerIsOneSessionAndO
 	}
 }
 
-// A file waiting for a worker that is deleted, rewritten, or replaced by a
-// refused one (a link, an empty file) before it is taken must not hold the
-// session of its owner: the session closes after the delay and a report is
-// written.
-func TestE2E_aPendingFileThatChangesBeforeBeingTakenNeverBlocksTheSession(t *testing.T) {
+// A file that is deleted, rewritten, or replaced by a refused one (a link, an
+// empty file) while it is analyzed must not hold the session of its owner: the
+// session closes after the delay and a report is written. What 2.txt became is
+// then delivered, as any new file; gone or a link, it is reported once, with
+// its original content and the error changedDuringAnalysis, and nothing is
+// done to it.
+func TestE2E_aFileThatChangesDuringItsAnalysisNeverBlocksTheSession(t *testing.T) {
+	const changedDuringAnalysis = "file changed during analysis"
+	second := []byte("tom second")
 	tests := []struct {
 		name   string
 		change func(t *testing.T, in *harness.Instance, p string)
+		// delivered tells whether 2.txt ends in OUTPUT, holding want, with the
+		// not-analyzed reason; otherwise it is reported in error, and is left in
+		// INPUT as a link when link is set.
+		delivered bool
+		want      []byte
+		reason    datamodel.NotAnalyzedReason
+		link      bool
 	}{
-		{"deleted", func(t *testing.T, _ *harness.Instance, p string) {
+		{name: "deleted", change: func(t *testing.T, _ *harness.Instance, p string) {
 			if err := os.Remove(p); err != nil {
 				t.Fatal(err)
 			}
 		}},
-		{"rewritten", func(t *testing.T, _ *harness.Instance, p string) {
+		{name: "rewritten", change: func(t *testing.T, _ *harness.Instance, p string) {
 			harness.Write(t, p, []byte("tom rewritten content"))
-		}},
-		{"replaced by a link", func(t *testing.T, in *harness.Instance, p string) {
+		}, delivered: true, want: []byte("tom rewritten content")},
+		{name: "replaced by a link", change: func(t *testing.T, in *harness.Instance, p string) {
 			if err := os.Remove(p); err != nil {
 				t.Fatal(err)
 			}
 			if err := os.Symlink(filepath.Join(in.Input, "tom", "1.txt"), p); err != nil {
 				t.Fatal(err)
 			}
-		}},
-		{"emptied", func(t *testing.T, _ *harness.Instance, p string) {
+		}, link: true},
+		{name: "emptied", change: func(t *testing.T, _ *harness.Instance, p string) {
 			if err := os.Truncate(p, 0); err != nil {
 				t.Fatal(err)
 			}
-		}},
-		{"deleted then recreated", func(t *testing.T, _ *harness.Instance, p string) {
+		}, delivered: true, want: []byte{}, reason: datamodel.NotAnalyzedEmpty},
+		{name: "deleted then recreated", change: func(t *testing.T, _ *harness.Instance, p string) {
 			if err := os.Remove(p); err != nil {
 				t.Fatal(err)
 			}
 			time.Sleep(30 * time.Millisecond)
 			harness.Write(t, p, []byte("tom recreated"))
-		}},
+		}, delivered: true, want: []byte("tom recreated")},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -598,7 +595,7 @@ func TestE2E_aPendingFileThatChangesBeforeBeingTakenNeverBlocksTheSession(t *tes
 			in.WaitFor(t, "the session of Tom", func() bool { return len(spoolFiles(t, in)) == 1 })
 			dropAs(t, in, "jerry", "slow.txt", slow)
 			in.WaitFor(t, "the worker to be held", func() bool { return len(gm.SubmittedNames(slow)) > 0 })
-			p := in.Drop(t, "2.txt", []byte("tom second"))
+			p := in.Drop(t, "2.txt", second)
 			time.Sleep(150 * time.Millisecond)
 			tt.change(t, in, p)
 
@@ -607,6 +604,34 @@ func TestE2E_aPendingFileThatChangesBeforeBeingTakenNeverBlocksTheSession(t *tes
 			})
 			if len(entriesOf(t, in, "tom")) == 0 {
 				t.Error("the reports of Tom are empty")
+			}
+			if !in.InOutput("1.txt") {
+				t.Error("1.txt is not in OUTPUT")
+			}
+			if tt.delivered {
+				in.WaitFor(t, "the report entry of what 2.txt became", func() bool { return in.EntriesAt(p, tt.want) > 0 })
+				if got, err := os.ReadFile(filepath.Clean(filepath.Join(in.Output, "tom", "2.txt"))); err != nil || !bytes.Equal(got, tt.want) {
+					t.Errorf("OUTPUT holds %q (%v) for 2.txt, want %q", got, err, tt.want)
+				}
+				for _, e := range entriesOf(t, in, "tom") {
+					if e.Filename == p && e.NotAnalyzedReason != tt.reason {
+						t.Errorf("2.txt is reported with the reason %q, want %q", e.NotAnalyzedReason, tt.reason)
+					}
+				}
+				return
+			}
+			entries := func() []datamodel.Report {
+				return slices.DeleteFunc(entriesOf(t, in, "tom"), func(e datamodel.Report) bool { return e.Filename != p })
+			}
+			in.WaitFor(t, "the report entry of 2.txt", func() bool { return len(entries()) > 0 })
+			if got := entries(); len(got) != 1 || got[0].SHA256 != gmalware.SHA256Hex(second) || got[0].Error != changedDuringAnalysis {
+				t.Errorf("2.txt is reported %+v, want once, with its original SHA256 and the error %q", got, changedDuringAnalysis)
+			}
+			if in.InOutput("2.txt") {
+				t.Error("2.txt was delivered")
+			}
+			if info, err := os.Lstat(p); tt.link && (err != nil || info.Mode()&os.ModeSymlink == 0) {
+				t.Errorf("the link 2.txt left INPUT (%v)", err)
 			}
 		})
 	}

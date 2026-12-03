@@ -4,9 +4,11 @@ package harness
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -123,7 +125,8 @@ func (in *Instance) WaitMonitoring(t *testing.T) {
 
 // Restart stops the connector with SIGTERM and starts it again on the same
 // folders and quarantine, with change merged over its configuration, and waits
-// for it to watch again. The registry of the quarantine is in memory, so the
+// for it to take a probe (AwaitProbe), or to log that it watches when INPUT is
+// no longer watched. The registry of the quarantine is in memory, so the
 // new run does not know what the previous one quarantined.
 func (in *Instance) Restart(t *testing.T, change map[string]any) {
 	t.Helper()
@@ -145,7 +148,62 @@ func (in *Instance) Restart(t *testing.T, change map[string]any) {
 	if in.Console != nil {
 		in.Console.SetConfig(conf)
 	}
-	in.relaunch(t)
+	if !in.watchesInput() {
+		// A probe in INPUT would never be taken: only the log tells.
+		in.relaunch(t)
+		return
+	}
+	in.launch(t, in.bin, in.args)
+	in.AwaitProbe(t)
+}
+
+// watchesInput tells whether INPUT is among the watched paths of the current
+// configuration, whatever their spelling.
+func (in *Instance) watchesInput() bool {
+	var paths []string
+	switch p := in.conf["paths"].(type) {
+	case []string:
+		paths = p
+	case []any:
+		for _, v := range p {
+			s, _ := v.(string)
+			paths = append(paths, s)
+		}
+	}
+	return slices.ContainsFunc(paths, func(p string) bool { return filepath.Clean(p) == in.Input })
+}
+
+// AwaitProbe drops a clean file in INPUT and waits for the connector to take
+// it: delivered, or reported when the move is off. The connector then watches
+// INPUT.
+func (in *Instance) AwaitProbe(t *testing.T) {
+	t.Helper()
+	name, taken := in.dropProbe(t)
+	in.WaitFor(t, "the connector to take "+name, taken)
+}
+
+func (in *Instance) dropProbe(t *testing.T) (name string, taken func() bool) {
+	t.Helper()
+	in.probes++
+	name = fmt.Sprintf("probe-%d.txt", in.probes)
+	content := []byte(name + " of " + in.Root)
+	path := in.Drop(t, name, content)
+	return name, func() bool {
+		if in.actionOn("move") {
+			return exists(filepath.Join(in.Output, "tom", name))
+		}
+		return in.EntriesAt(path, content) > 0
+	}
+}
+
+// EntriesAt counts the report entries of the file at path holding content.
+func (in *Instance) EntriesAt(path string, content []byte) (n int) {
+	for _, e := range ReadReports(in)[gmalware.SHA256Hex(content)] {
+		if e.Filename == reportName(path) {
+			n++
+		}
+	}
+	return n
 }
 
 // relaunch starts the stopped connector again and waits for it to log that it
@@ -160,14 +218,19 @@ func (in *Instance) relaunch(t *testing.T) {
 // NotDeliveredWindow is how long a file that must stay in INPUT is watched.
 const NotDeliveredWindow = 12 * time.Second
 
-// StaysInInput waits until the connector has looked at the file (the log names
-// its path), then watches OUTPUT for the window: the file must never be
-// delivered and must still be in INPUT.
-func (in *Instance) StaysInInput(t *testing.T, path string, content []byte) {
+// StaysInInput waits until the connector has decided on the file (a report
+// entry of it beyond the seen ones), or has taken a probe dropped after it
+// when the file is not reported again, then watches OUTPUT for the window: the
+// file must never be delivered and must still be in INPUT.
+func (in *Instance) StaysInInput(t *testing.T, path string, content []byte, seen int) {
 	t.Helper()
-	in.WaitFor(t, "the connector to look at "+filepath.Base(path), func() bool { return in.LogHas(path) })
-	if in.poll(NotDeliveredWindow, in.exited, func() bool { return in.OutputHas(t, content) }) == nil {
+	probe, taken := in.dropProbe(t)
+	in.WaitFor(t, "a new report entry of "+filepath.Base(path)+" or the take of "+probe, func() bool { return in.EntriesAt(path, content) > seen || taken() })
+	switch err := in.poll(NotDeliveredWindow, in.exited, func() bool { return in.OutputHas(t, content) }); {
+	case err == nil:
 		t.Fatalf("%s was delivered", filepath.Base(path))
+	case !errors.Is(err, errTimeout):
+		t.Fatalf("%v while watching %s stay in INPUT", err, filepath.Base(path))
 	}
 	if in.Gone(path) {
 		t.Errorf("%s left INPUT", filepath.Base(path))

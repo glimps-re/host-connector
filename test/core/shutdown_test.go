@@ -3,7 +3,9 @@
 package core
 
 import (
+	"bytes"
 	"errors"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"syscall"
@@ -61,64 +63,50 @@ func TestShutdown_aTooShortTimeoutRefusesToStart(t *testing.T) {
 	}
 }
 
-// SIGINT (Ctrl+C) stops the connector the same way as SIGTERM.
-func TestShutdown_sigintStopsLikeSigterm(t *testing.T) {
+// A signal stops the connector cleanly during an analysis: the work directory
+// is removed, and the file under analysis is left in INPUT as it was, neither
+// delivered nor quarantined.
+func TestShutdown_aSignalStopsCleanly(t *testing.T) {
 	tests := []struct {
 		name   string
 		signal syscall.Signal
+		agent  bool
 	}{
+		// SIGINT (Ctrl+C) stops the connector the same way as SIGTERM.
 		{name: "SIGINT", signal: syscall.SIGINT},
+		// The agent, driven by a connector manager, stops on a signal the same way.
+		{name: "SIGTERM to the agent", signal: syscall.SIGTERM, agent: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			g := gmalware.New(t)
 			g.Hang()
-			in := harness.Start(t, g, harness.Options{Timeout: "4s"})
-			in.Drop(t, "a.txt", []byte("some content to analyze"))
+			in := harness.Start(t, g, harness.Options{Timeout: "4s", Agent: tt.agent})
+			content := []byte("some content to analyze")
+			path := in.Drop(t, "a.txt", content)
 			in.WaitFor(t, "the analysis to start", func() bool { return g.Submitted.Load() > 0 })
+			if m := harness.GlobOne(t, filepath.Join(in.Work, "gmhost-*")); len(m) == 0 {
+				t.Fatal("no work directory before the signal")
+			}
 			in.Signal(t, tt.signal)
-			if _, err := in.Wait(t, 6*time.Second); err != nil {
+			if _, err := in.Wait(t, 4*time.Second+5*time.Second); err != nil {
 				t.Errorf("exit = %v, want code 0; log:\n%s", err, in.Stderr.String())
 			}
 			if m := harness.GlobOne(t, filepath.Join(in.Work, "gmhost-*")); len(m) != 0 {
 				t.Errorf("work directory left: %v", m)
 			}
-		})
-	}
-}
-
-// The agent, driven by a connector manager, stops on a signal the same way.
-func TestShutdown_sigtermStopsTheAgent(t *testing.T) {
-	tests := []struct {
-		name   string
-		signal syscall.Signal
-	}{
-		{name: "SIGTERM", signal: syscall.SIGTERM},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			g := gmalware.New(t)
-			g.Hang()
-			in := harness.Start(t, g, harness.Options{Timeout: "4s", Agent: true})
-			in.Drop(t, "a.txt", []byte("some content to analyze"))
-			in.WaitFor(t, "the analysis to start", func() bool { return g.Submitted.Load() > 0 })
-			in.Signal(t, tt.signal)
-			if _, err := in.Wait(t, 6*time.Second); err != nil {
-				t.Errorf("exit = %v, want code 0; log:\n%s", err, in.Stderr.String())
+			if got, err := os.ReadFile(filepath.Clean(path)); err != nil || !bytes.Equal(got, content) {
+				t.Errorf("a.txt holds %q (%v) after the stop, want it in INPUT as it was", got, err)
 			}
-			if m := harness.GlobOne(t, filepath.Join(in.Work, "gmhost-*")); len(m) != 0 {
-				t.Errorf("work directory left: %v", m)
+			if in.InOutput("a.txt") {
+				t.Error("a.txt was delivered")
 			}
-			if !in.LogHas(cleanupLog) {
-				t.Errorf("no log %q", cleanupLog)
+			if locks := harness.GlobOne(t, filepath.Join(in.Quarantine, "*.lock")); len(locks) != 0 {
+				t.Errorf("containers after the stop: %v", locks)
 			}
 		})
 	}
 }
-
-// cleanupLog is the log of Connector.Shutdown before it closes the plugins and
-// removes the work directory, whatever asked for the stop.
-const cleanupLog = "cleanup: closing plugins and removing the work directory"
 
 // A SIGTERM during an analysis that ends before the drain does: the file is
 // delivered and listed in the session report written by the stop.

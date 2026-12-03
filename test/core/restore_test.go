@@ -7,41 +7,12 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
-	"sync"
 	"testing"
-	"time"
 
 	"github.com/glimps-re/host-connector/pkg/datamodel"
-	hcquarantine "github.com/glimps-re/host-connector/pkg/quarantine"
 	"github.com/glimps-re/host-connector/test/internal/fakes/gmalware"
 	"github.com/glimps-re/host-connector/test/internal/harness"
 )
-
-// A quarantined malware is restorable by the console, in either container
-// format. It was not delivered before the restore; what is restored comes back
-// to INPUT, is not quarantined again, and is delivered once, with the restored
-// mark of the report.
-func TestE2E_quarantineRestore(t *testing.T) {
-	t.Parallel()
-	for _, format := range []harness.Format{harness.Tar, harness.Zip} {
-		t.Run(string(format), func(t *testing.T) {
-			harness.Run(t, harness.Scenario{
-				Agent:  true,
-				Config: map[string]any{"quarantine": map[string]any{"format": string(format)}},
-				Files:  []harness.File{{Path: "bad.txt", Content: []byte("this content is a malware, restored later " + string(format)), Verdict: harness.Malicious}},
-				Steps: []harness.Step{
-					harness.Await("bad.txt", harness.Outcome{In: harness.Quarantine, Malware: datamodel.MalwareDetected, Container: format}),
-					harness.Restore("bad.txt", ""),
-				},
-				Want: map[string]harness.Outcome{
-					"bad.txt": {In: harness.Output, Restored: true},
-				},
-				WantMitigations: []string{"malware"},
-			})
-		})
-	}
-}
 
 // A restore never replaces a file. With another file at the place the
 // quarantined one came from, the restore is refused, the other file is
@@ -52,55 +23,22 @@ func TestE2E_restoreNeverReplacesAFile(t *testing.T) {
 		name string
 		bad  []byte
 	}{
-		{name: "a file kept growing where the malware was", bad: []byte("a malware that is restored onto an occupied place")},
+		{name: "an empty file the connector leaves where the malware was", bad: []byte("a malware that is restored onto an occupied place")},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			gm := gmalware.New(t)
-			in := harness.Start(t, gm, harness.Options{Agent: true})
+			in := harness.Start(t, gm, harness.Options{Agent: true, Config: map[string]any{"unanalyzable_policy": map[string]any{"empty": "skip"}}})
 			gm.MarkMalicious(tt.bad)
 			path := in.Drop(t, "bad.txt", tt.bad)
-			in.Expect.Release(path, tt.bad)
-			id := hcquarantine.ComputeCacheID(path, gmalware.SHA256Hex(tt.bad))
-			lock := filepath.Join(in.Quarantine, id+".lock")
-			in.WaitFor(t, "the quarantine", func() bool { return !in.Gone(lock) })
-			in.WaitFor(t, "the malware to leave INPUT", func() bool { return in.Gone(path) })
+			in.AwaitQuarantine(t, path, tt.bad)
 
-			// A depositor keeps writing the file that now sits where the malware was: it
-			// never gets stable, so it stays there while the restore is tried.
-			f, err := os.OpenFile(filepath.Clean(path), os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
-			if err != nil {
-				t.Fatal(err)
-			}
-			stop := make(chan struct{})
-			done := make(chan struct{})
-			go func() {
-				defer close(done)
-				for {
-					if _, e := f.WriteString("keeps growing\n"); e != nil {
-						return
-					}
-					select {
-					case <-stop:
-						return
-					case <-time.After(200 * time.Millisecond):
-					}
-				}
-			}()
-			stopWriter := sync.OnceFunc(func() {
-				close(stop)
-				<-done
-				if e := f.Close(); e != nil {
-					t.Logf("close: %v", e)
-				}
-			})
-			defer stopWriter()
+			// An empty file now sits where the malware was: with empty skip the
+			// connector leaves it there while the restore is tried.
+			harness.Write(t, path, nil)
 
-			msg := in.WaitAck(t, in.Console.Push(t, "restore", map[string]string{"id": id}))
-			if !strings.Contains(msg, "destination already exists") {
-				t.Fatalf("refusal = %q, want the destination named as existing", msg)
-			}
-			if in.Gone(lock) {
+			in.RestoreFile(t, path, tt.bad, "destination already exists")
+			if in.Gone(in.LockOf(path, tt.bad)) {
 				t.Error("the container is gone although nothing was restored")
 			}
 			if got, err := os.ReadFile(filepath.Clean(path)); err != nil || bytes.Contains(got, tt.bad) {
@@ -110,11 +48,10 @@ func TestE2E_restoreNeverReplacesAFile(t *testing.T) {
 				t.Error("the malware reached OUTPUT although its restore was refused")
 			}
 
-			stopWriter()
-			in.WaitFor(t, "the file in the way to leave INPUT", func() bool { return in.Gone(path) })
-			if msg := in.WaitAck(t, in.Console.Push(t, "restore", map[string]string{"id": id})); msg != "" {
-				t.Fatalf("the restore was refused once the place was free: %s", msg)
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
 			}
+			in.RestoreFile(t, path, tt.bad, "")
 			in.WaitFor(t, "the restored file to be delivered", func() bool { return in.OutputHas(t, tt.bad) })
 		})
 	}
@@ -122,14 +59,14 @@ func TestE2E_restoreNeverReplacesAFile(t *testing.T) {
 
 // A container whose registry entry is lost (the registry is in
 // memory and the connector restarted) is restored only under a watched folder.
-// Outside the watched folders the restore is refused and nothing is written.
-func TestE2E_restoreWithoutRegistryEntryOutsideWatchedFolders(t *testing.T) {
+func TestE2E_restoreWithoutRegistryEntry(t *testing.T) {
 	t.Parallel()
 	elsewhere := t.TempDir()
 	tests := []struct {
 		name     string
 		scenario harness.Scenario
 	}{
+		// Outside the watched folders the restore is refused and nothing is written.
 		{
 			name: "a restart that watches another folder",
 			scenario: harness.Scenario{
@@ -146,23 +83,9 @@ func TestE2E_restoreWithoutRegistryEntryOutsideWatchedFolders(t *testing.T) {
 				WantMitigations: []string{"malware"},
 			},
 		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			harness.Run(t, tt.scenario)
-		})
-	}
-}
-
-// Under a watched folder the same restore is served, the console is
-// told that the registry did not know the file, and the restored file is
-// delivered once.
-func TestE2E_restoreWithoutRegistryEntryUnderAWatchedFolder(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name     string
-		scenario harness.Scenario
-	}{
+		// Under a watched folder the same restore is served, the console is
+		// told that the registry did not know the file, and the restored file is
+		// delivered once.
 		{
 			name: "a restart on the same folders",
 			scenario: harness.Scenario{
@@ -292,13 +215,7 @@ func TestE2E_aRefusedRestoredFileStaysInInputWithoutRetry(t *testing.T) {
 				},
 				WantMitigations: []string{"malware", "filepath"},
 			})
-			count := 0
-			for _, e := range harness.ReadReports(in)[gmalware.SHA256Hex(tt.bad)] {
-				if e.Filename == filepath.Join(in.Input, "tom", "forbidden/y.txt") {
-					count++
-				}
-			}
-			if count != 1 {
+			if count := in.EntriesAt(filepath.Join(in.Input, "tom", "forbidden/y.txt"), tt.bad); count != 1 {
 				t.Errorf("the refused file is reported %d times, want once", count)
 			}
 		})

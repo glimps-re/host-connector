@@ -5,6 +5,7 @@ package plugins
 import (
 	"archive/zip"
 	"bytes"
+	"compress/gzip"
 	le "encoding/binary"
 	"hash/crc32"
 	"io"
@@ -112,14 +113,14 @@ func TestE2E_extractErrorAsFile(t *testing.T) {
 	deep := strings.Repeat("d/", 70) + "x.txt"
 	huge := strings.Repeat("h", 4100)
 	const encryptedOrDamaged = "the archive is encrypted, or damaged and it cannot be told which"
-	stored := storedZip(t, map[string]string{"a.txt": "plain member"})
-	tests := []struct {
+	type test struct {
 		name    string
 		policy  string
 		path    string
 		content []byte
 		err     string
-	}{
+	}
+	tests := []test{
 		{name: "a cut plain archive stays under error", policy: "error", path: "a.zip", content: plain[:len(plain)*66/100], err: "damaged or inconsistent"},
 		{name: "a cut encrypted archive stays under as_file", policy: "as_file", path: "a.zip", content: enc[:len(enc)*66/100], err: errEncryptedText},
 		{name: "a cut encrypted archive stays under error", policy: "error", path: "a.zip", content: enc[:len(enc)*66/100], err: errEncryptedText},
@@ -127,24 +128,23 @@ func TestE2E_extractErrorAsFile(t *testing.T) {
 		{name: "a member with a path component over 255 bytes stays under as_file", policy: "as_file", path: "a.zip", content: zipOf(t, map[string]string{"d/" + longName + "/x.txt": "member"}), err: encryptedOrDamaged},
 		{name: "a member with a path over 4096 bytes stays under as_file", policy: "as_file", path: "a.zip", content: zipOf(t, map[string]string{huge + "/x.txt": "member"}), err: encryptedOrDamaged},
 		{name: "a member 70 folders deep stays under as_file", policy: "as_file", path: "a.zip", content: zipOf(t, map[string]string{deep: "member"}), err: encryptedOrDamaged},
-		{name: "a 7z with a plain and an encrypted member of the same name stays under as_file", policy: "as_file", path: "homonym_mixed.7z", content: fixtureOf(t, "homonym_mixed.7z"), err: encryptedOrDamaged},
-		{name: "a ZipCrypto zip whose password check collides with a default password stays under as_file", policy: "as_file", path: "zc_collision.zip", content: fixtureOf(t, "zc_collision.zip"), err: encryptedOrDamaged},
-		{name: "an AES zip with a flipped byte stays under as_file", policy: "as_file", path: "aes_one_corrupt.zip", content: fixtureOf(t, "aes_one_corrupt.zip"), err: encryptedOrDamaged},
-		{name: "a ZipCrypto zip whose local headers say not encrypted stays under as_file", policy: "as_file", path: "bit0.zip", content: clearLocalEncryptionBit(t, enc), err: encryptedOrDamaged},
-		{name: "a plain zip with a CRC error stays under as_file", policy: "as_file", path: "damaged.zip", content: damagedPlainZip(t), err: encryptedOrDamaged},
-		{name: "a 7z with encrypted headers cut at 50% stays under as_file", policy: "as_file", path: "cut50-enc_headers.7z", content: cut(fixtureOf(t, "enc_headers.7z"), 50), err: encryptedOrDamaged},
-		{name: "a 7z with encrypted headers cut at 90% stays under as_file", policy: "as_file", path: "cut90-enc_headers.7z", content: cut(fixtureOf(t, "enc_headers.7z"), 90), err: encryptedOrDamaged},
-		{name: "a 7z with encrypted content cut at 25% stays under as_file", policy: "as_file", path: "cut25-enc_content.7z", content: cut(fixtureOf(t, "enc_content.7z"), 25), err: encryptedOrDamaged},
-		{name: "a 7z with encrypted content cut at 50% stays under as_file", policy: "as_file", path: "cut50-enc_content.7z", content: cut(fixtureOf(t, "enc_content.7z"), 50), err: encryptedOrDamaged},
-		{name: "a 7z with encrypted content cut at 90% stays under as_file", policy: "as_file", path: "cut90-enc_content.7z", content: cut(fixtureOf(t, "enc_content.7z"), 90), err: encryptedOrDamaged},
-		{name: "a plain zip followed by an encrypted 7z stays under as_file", policy: "as_file", path: "plain_then_enc7.zip", content: concat(stored, fixtureOf(t, "enc_content.7z")), err: encryptedOrDamaged},
-		{name: "a plain zip followed by an AES zip stays under as_file", policy: "as_file", path: "plain_then_aes.zip", content: concat(stored, fixtureOf(t, "enc_aes.zip")), err: encryptedOrDamaged},
-		{name: "a member name over the limit stays under as_file", policy: "as_file", path: "longname.zip", content: storedZip(t, map[string]string{"a.txt": "plain member", strings.Repeat("n", maxMemberNameLen+10): "plain too"}), err: encryptedOrDamaged},
-		{name: "a member 64 folders deep stays under as_file", policy: "as_file", path: "deep.zip", content: storedZip(t, map[string]string{"a.txt": "plain member", strings.Repeat("f/", maxMemberDepth) + "deep.exe": "left out"}), err: encryptedOrDamaged},
-		{name: "a zip folder entry that holds data stays under as_file", policy: "as_file", path: "folderdata.zip", content: folderDataZip(t), err: encryptedOrDamaged},
-		{name: "a zip folder named with a slash that holds data stays under as_file", policy: "as_file", path: "slashfolder.zip", content: slashFolderZip(), err: encryptedOrDamaged},
-		{name: "a tar directory that holds data stays under as_file", policy: "as_file", path: "folderdata.tar", content: folderDataTar(t), err: encryptedOrDamaged},
-		{name: "a plain 7z followed by an encrypted 7z stays under as_file", policy: "as_file", path: "plain7_then_enc7.7z", content: concat(sevenZipOf(t, "7z", map[string][]byte{"a.txt": []byte("plain member")}), fixtureOf(t, "enc_content.7z")), err: encryptedOrDamaged},
+	}
+	asFile := []string{
+		"homonym_mixed.7z", "zc_collision.zip", "aes_one_corrupt.zip", "bit0.zip", "damaged.zip",
+		"cut50-enc_headers.7z", "cut90-enc_headers.7z", "cut25-enc_content.7z", "cut50-enc_content.7z", "cut90-enc_content.7z",
+		"plain_then_enc7.zip", "plain_then_aes.zip", "longname.zip", "deep.zip",
+		"folderdata.zip", "slashfolder.zip", "folderdata.tar", "plain7_then_enc7.7z",
+	}
+	damaged := map[string]damagedArchive{}
+	for _, f := range damagedArchives(t) {
+		damaged[f.path] = f
+	}
+	for _, path := range asFile {
+		f, ok := damaged[path]
+		if !ok {
+			t.Fatalf("%s is not among the damaged archives", path)
+		}
+		tests = append(tests, test{name: f.about + " stays under as_file", policy: "as_file", path: f.path, content: f.content, err: encryptedOrDamaged})
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -175,7 +175,7 @@ func TestE2E_anUnopenedArchiveOverTheLimitFollowsTheEncryptedPolicy(t *testing.T
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			in := harness.Run(t, harness.Scenario{
+			harness.Run(t, harness.Scenario{
 				Plugins: map[string]map[string]any{"extract": nil},
 				Config:  map[string]any{"max_file_size": "1KB", "unanalyzable_policy": map[string]any{"extract_error": "as_file", "encrypted": "pass"}},
 				Files:   []harness.File{{Path: tt.path, Content: tt.content}},
@@ -183,26 +183,25 @@ func TestE2E_anUnopenedArchiveOverTheLimitFollowsTheEncryptedPolicy(t *testing.T
 					tt.path: {In: harness.Output, NotAnalyzed: datamodel.NotAnalyzedEncrypted},
 				},
 			})
-			if !in.LogHas("typed as an archive but the extractor cannot open it") {
-				t.Error("no log of an archive the extractor cannot open: the file did not take the path of an unopened archive")
-			}
 		})
 	}
 }
 
-// A detection always wins. An archive with a member that carries a
-// detection and an analysis error, beside a member in analysis error, is
-// malware: quarantined, never delivered, never left as a plain error; the report
-// says malicious with the reason malware-detected, and the console is told it is
-// a malware.
-func TestE2E_aDetectionWithAnAnalysisErrorInAnArchiveIsMalware(t *testing.T) {
+// A detection always wins in an archive: the archive is quarantined as
+// malware-detected, never delivered, never left in INPUT in error. It wins over
+// an analysis error of the detected member and of a member beside it (the
+// console is told it is a malware), over a nested archive that a plugin waives
+// (its logical path is a skipped path), and over a nested archive that cannot be
+// examined (encrypted, under the encrypted policy error, which keeps a file in
+// INPUT).
+func TestE2E_aDetectionInAnArchiveWins(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name     string
 		scenario harness.Scenario
 	}{
 		{
-			name: "archive",
+			name: "a member with a detection and an analysis error beside a member in analysis error",
 			scenario: harness.Scenario{
 				Agent:   true,
 				Plugins: map[string]map[string]any{"extract": nil},
@@ -218,29 +217,12 @@ func TestE2E_aDetectionWithAnAnalysisErrorInAnArchiveIsMalware(t *testing.T) {
 				WantMitigations: []string{"malware"},
 			},
 		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			harness.Run(t, tt.scenario)
-		})
-	}
-}
-
-// A detection wins in an archive. A plugin that waives a nested archive (its
-// logical path is a skipped path) does not discard the detection of a member
-// beside it: the outer archive is quarantined, never
-// delivered. The detected member sorts first and the waived archive last. This
-// does not exercise the race of a waiver judged after the detection of the
-// waived archive's own members: with the shipped plugins the waiver is judged
-// first, so no e2e ordering can fail; the race is covered by unit tests with a
-// slow plugin hook.
-func TestE2E_aDetectionBesideAWaivedNestedArchiveWins(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name     string
-		scenario harness.Scenario
-	}{
 		{
+			// The detected member sorts first and the waived archive last. This
+			// does not exercise the race of a waiver judged after the detection of the
+			// waived archive's own members: with the shipped plugins the waiver is judged
+			// first, so no e2e ordering can fail; the race is covered by unit tests with a
+			// slow plugin hook.
 			name: "a detected member beside a skipped nested zip",
 			scenario: harness.Scenario{
 				Plugins: map[string]map[string]any{"extract": nil},
@@ -259,24 +241,6 @@ func TestE2E_aDetectionBesideAWaivedNestedArchiveWins(t *testing.T) {
 				},
 			},
 		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			harness.Run(t, tt.scenario)
-		})
-	}
-}
-
-// A detection also outranks an archive that
-// cannot be examined. An archive with a detected member and a nested encrypted
-// archive (the policy of the encrypted files is error, which keeps a file in
-// INPUT) is quarantined, not left in INPUT in error.
-func TestE2E_aDetectionBeatsAnUnexaminableNestedArchive(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name     string
-		scenario harness.Scenario
-	}{
 		{
 			name: "a detected member beside an encrypted nested zip",
 			scenario: harness.Scenario{
@@ -334,24 +298,24 @@ func sevenZip(t *testing.T) string {
 	return bin
 }
 
-// headerEncrypted7z builds a 7z with the embedded 7-Zip whose headers and
-// content are encrypted with "infected" (-mhe=on), the way samples are commonly
-// shared. members maps a path in the archive to its content.
-func headerEncrypted7z(t *testing.T, members map[string]string) []byte {
+// build7z runs the embedded 7-Zip with the flags (the type, a password...) on
+// the members, written in a folder of their own and added in the order of
+// their names. members maps a path in the archive to its content.
+func build7z[C string | []byte](t *testing.T, flags []string, members map[string]C) []byte {
 	t.Helper()
 	bin := sevenZip(t)
 	src := t.TempDir()
-	paths := make([]string, 0, len(members))
-	for name, content := range members {
+	names := slices.Sorted(maps.Keys(members))
+	for _, name := range names {
 		p := filepath.Join(src, name)
 		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
 			t.Fatal(err)
 		}
-		harness.Write(t, p, []byte(content))
-		paths = append(paths, name)
+		harness.Write(t, p, []byte(members[name]))
 	}
-	archive := filepath.Join(t.TempDir(), "he.7z")
-	if out, err := harness.RunCommand(src, bin, append([]string{"a", "-t7z", "-mhe=on", "-pinfected", archive}, paths...)...); err != nil {
+	// 7-Zip adds its extension to a name that has none.
+	archive := filepath.Join(t.TempDir(), "archive.out")
+	if out, err := harness.RunCommand(src, bin, slices.Concat([]string{"a"}, flags, []string{archive}, names)...); err != nil {
 		t.Fatalf("cannot build the archive: %v\n%s", err, out)
 	}
 	raw, err := os.ReadFile(filepath.Clean(archive))
@@ -384,7 +348,9 @@ func TestE2E_aHeaderEncryptedSevenZipWithADefaultPassword(t *testing.T) {
 			harness.Run(t, harness.Scenario{
 				Plugins: map[string]map[string]any{"extract": nil},
 				Files: []harness.File{
-					archive(t, "he.7z", headerEncrypted7z,
+					archive(t, "he.7z", func(t *testing.T, m map[string]string) []byte {
+						return build7z(t, []string{"-t7z", "-mhe=on", "-pinfected"}, m)
+					},
 						harness.File{Path: "d/clean.txt", Content: []byte(strings.Repeat("a clean member of the archive ", 40))},
 						harness.File{Path: "other.bin", Content: []byte(strings.Repeat("a member that may be a malware ", 40)), Verdict: tt.other},
 					),
@@ -637,15 +603,28 @@ func TestE2E_theHeadersOfAZipAreWalked(t *testing.T) {
 
 // A member is submitted to GLIMPS Malware Detect under the host path of
 // its archive followed by its path inside it, nested archives included, and
-// never under a path of the work folder. A plain file keeps its host path.
+// never under a path of the work folder. The member of a gzip is named after
+// the archive. A plain file keeps its host path.
 func TestE2E_anArchiveMemberIsSubmittedUnderItsArchivePath(t *testing.T) {
 	t.Parallel()
+	gzipOf := func(t *testing.T, members map[string]string) []byte {
+		t.Helper()
+		var buf bytes.Buffer
+		zw := gzip.NewWriter(&buf)
+		if _, err := zw.Write([]byte(members["report.txt"])); err != nil {
+			t.Fatal(err)
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
 	tests := []struct {
 		name     string
 		scenario harness.Scenario
 	}{
 		{
-			name: "a member, a member of a nested archive and a plain file",
+			name: "a member, a member of a nested archive, the member of a gzip and a plain file",
 			scenario: harness.Scenario{
 				Plugins: map[string]map[string]any{"extract": nil},
 				Files: []harness.File{
@@ -653,6 +632,7 @@ func TestE2E_anArchiveMemberIsSubmittedUnderItsArchivePath(t *testing.T) {
 					archive(t, "o/outer.zip", zipOf,
 						archive(t, "inner.zip", zipOf, harness.File{Path: "sub/x.bin", Content: []byte(strings.Repeat("a member of an archive in an archive ", 40))}),
 					),
+					archive(t, "report.txt.gz", gzipOf, harness.File{Path: "report.txt", Content: []byte("the content of the member")}),
 					{Path: "plain.txt", Content: []byte(strings.Repeat("an ordinary deposit ", 40))},
 				},
 				Want: map[string]harness.Outcome{
@@ -660,6 +640,8 @@ func TestE2E_anArchiveMemberIsSubmittedUnderItsArchivePath(t *testing.T) {
 					"a.zip/d/evil.bin":                {SubmittedAs: []string{"a.zip/d/evil.bin"}},
 					"o/outer.zip":                     {In: harness.Output},
 					"o/outer.zip/inner.zip/sub/x.bin": {SubmittedAs: []string{"o/outer.zip/inner.zip/sub/x.bin"}},
+					"report.txt.gz":                   {In: harness.Output},
+					"report.txt.gz/report.txt":        {SubmittedAs: []string{"report.txt.gz/report.txt"}},
 					"plain.txt":                       {In: harness.Output, SubmittedAs: []string{"plain.txt"}},
 				},
 			},

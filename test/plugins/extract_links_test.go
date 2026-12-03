@@ -62,9 +62,9 @@ func listsExactly(want map[string]datamodel.NotAnalyzedReason) func(datamodel.Re
 	}
 }
 
-// The harness takes the reasons of a scenario from NotAnalyzedMembers, which
-// holds one: the archive of links only declares symlink for the whole run, and
-// the mixed archives are checked by Entry.
+// The harness takes the reasons of a file from NotAnalyzedMembers, which holds
+// one: the mixed archives are checked by Entry, and their symlink reason is
+// declared for each of them.
 func TestE2E_anArchiveWithLinksAndAnEmptyMemberIsDeliveredAndListsThem(t *testing.T) {
 	members := []harness.File{{Path: "ok.txt", Content: []byte("content of ok")}}
 	okMember := tarMember{header: &tar.Header{Name: "ok.txt", Typeflag: tar.TypeReg, Mode: 0o600, Size: 13}, data: "content of ok"}
@@ -73,19 +73,13 @@ func TestE2E_anArchiveWithLinksAndAnEmptyMemberIsDeliveredAndListsThem(t *testin
 		"abs":       datamodel.NotAnalyzedSymlink,
 		"up":        datamodel.NotAnalyzedSymlink,
 	}
-	harness.Run(t, harness.Scenario{
+	mixedTar := tarOf(t, okMember, regular("empty.txt", 0), link(tar.TypeSymlink, "abs", "/etc/passwd"), link(tar.TypeSymlink, "up", "../../etc/shadow"))
+	mixedZip := zipWithLinks(t, [][2]string{{"abs", "/etc/passwd"}, {"up", "../../etc/shadow"}})
+	in := harness.Run(t, harness.Scenario{
 		Plugins: map[string]map[string]any{"extract": nil},
 		Files: []harness.File{
-			{
-				Path:    "mixed.tar",
-				Content: tarOf(t, okMember, regular("empty.txt", 0), link(tar.TypeSymlink, "abs", "/etc/passwd"), link(tar.TypeSymlink, "up", "../../etc/shadow")),
-				Members: members,
-			},
-			{
-				Path:    "mixed.zip",
-				Content: zipWithLinks(t, [][2]string{{"abs", "/etc/passwd"}, {"up", "../../etc/shadow"}}),
-				Members: members,
-			},
+			{Path: "mixed.tar", Content: mixedTar, Members: members},
+			{Path: "mixed.zip", Content: mixedZip, Members: members},
 			{
 				Path:    "only.tar",
 				Content: tarOf(t, link(tar.TypeSymlink, "a", "/etc/passwd"), link(tar.TypeSymlink, "b", "../x")),
@@ -100,4 +94,6 @@ func TestE2E_anArchiveWithLinksAndAnEmptyMemberIsDeliveredAndListsThem(t *testin
 			},
 		},
 	})
+	in.Expect.Allow(mixedTar, datamodel.NotAnalyzedSymlink)
+	in.Expect.Allow(mixedZip, datamodel.NotAnalyzedSymlink)
 }

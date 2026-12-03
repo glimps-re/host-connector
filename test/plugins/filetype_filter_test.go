@@ -27,16 +27,17 @@ func realPNG(t *testing.T) []byte {
 	return buf.Bytes()
 }
 
-// A type the filter forbids is refused inside an archive too: the member is
-// judged by its content, on the real path it has once extracted, and the whole
-// archive is quarantined. An archive without such a member is delivered.
-func TestE2E_aForbiddenTypeInsideAZipIsRefused(t *testing.T) {
+func TestE2E_filetypeFilter(t *testing.T) {
 	t.Parallel()
 	text := []byte(strings.Repeat("a text member beside an image ", 40))
+	pic := realPNG(t)
 	tests := []struct {
 		name     string
 		scenario harness.Scenario
 	}{
+		// A type the filter forbids is refused inside an archive too: the member is
+		// judged by its content, on the real path it has once extracted, and the whole
+		// archive is quarantined. An archive without such a member is delivered.
 		{
 			name: "a zip with an image and one without",
 			scenario: harness.Scenario{
@@ -60,29 +61,14 @@ func TestE2E_aForbiddenTypeInsideAZipIsRefused(t *testing.T) {
 				},
 			},
 		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			harness.Run(t, tt.scenario)
-		})
-	}
-}
-
-// A refusal beats an exemption. A file that the path rules let through (a
-// skipped path) and a plugin refuses (a forbidden type) is refused.
-// The same image is dropped outside the trusted folder (the control) and in it:
-// each path gets its own container, so two are quarantined.
-func TestE2E_aRefusalBeatsAnExemption(t *testing.T) {
-	t.Parallel()
-	pic := realPNG(t)
-	tests := []struct {
-		name     string
-		scenario harness.Scenario
-	}{
+		// A refusal beats an exemption. A file that the path rules let through (a
+		// skipped path) and a plugin refuses (a forbidden type) is refused.
+		// The same image is dropped outside the trusted folder (the control) and in it:
+		// each path gets its own container, so two are quarantined.
 		{
 			name: "an image in a skipped folder",
 			scenario: harness.Scenario{
-				Config:  map[string]any{"filepath_filter": map[string]any{"skipped_paths": []string{`/trusted/`}}},
+				Config:  harness.PathFilter(nil, []string{`/trusted/`}),
 				Plugins: map[string]map[string]any{"filetype_filter": {"forbidden_types": []string{"image/png"}}},
 				Files: []harness.File{
 					{Path: "control.png", Content: pic},
@@ -96,24 +82,10 @@ func TestE2E_aRefusalBeatsAnExemption(t *testing.T) {
 				},
 			},
 		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			harness.Run(t, tt.scenario)
-		})
-	}
-}
-
-// A release lifts the filters for the released file at its place. A
-// restored file of a forbidden type is delivered with the restored mark, the
-// type filter is not called on it; the same content deposited elsewhere is not
-// released there and the filter still refuses it.
-func TestE2E_aRestoredFileOfAForbiddenTypeIsDeliveredRestored(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name     string
-		scenario harness.Scenario
-	}{
+		// A release lifts the filters for the released file at its place. A
+		// restored file of a forbidden type is delivered with the restored mark, the
+		// type filter is not called on it; the same content deposited elsewhere is not
+		// released there and the filter still refuses it.
 		{
 			name: "a restored image, and a copy of it elsewhere",
 			scenario: harness.Scenario{
@@ -137,25 +109,25 @@ func TestE2E_aRestoredFileOfAForbiddenTypeIsDeliveredRestored(t *testing.T) {
 				WantMitigations: []string{"filetype", "filetype"},
 			},
 		},
+		{
+			name: "an image in a skipped folder and of a skipped type",
+			scenario: harness.Scenario{
+				Config:  harness.PathFilter(nil, []string{`/both/`}),
+				Plugins: map[string]map[string]any{"filetype_filter": {"skipped_types": []string{"image/png"}}},
+				Files: []harness.File{
+					{Path: "both/p.png", Content: realPNG(t)},
+					{Path: "type.png", Content: realPNG(t)},
+				},
+				Want: map[string]harness.Outcome{
+					"both/p.png": {In: harness.Output, NotAnalyzed: datamodel.NotAnalyzedSkippedPath, ServiceVerdict: harness.NotGiven},
+					"type.png":   {In: harness.Output, NotAnalyzed: datamodel.NotAnalyzedSkippedType, ServiceVerdict: harness.NotGiven},
+				},
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			harness.Run(t, tt.scenario)
 		})
 	}
-}
-
-func TestE2E_aFileMatchingASkippedPathAndASkippedTypeIsMarkedSkippedPath(t *testing.T) {
-	harness.Run(t, harness.Scenario{
-		Config:  harness.PathFilter(nil, []string{`/both/`}),
-		Plugins: map[string]map[string]any{"filetype_filter": {"skipped_types": []string{"image/png"}}},
-		Files: []harness.File{
-			{Path: "both/p.png", Content: realPNG(t)},
-			{Path: "type.png", Content: realPNG(t)},
-		},
-		Want: map[string]harness.Outcome{
-			"both/p.png": {In: harness.Output, NotAnalyzed: datamodel.NotAnalyzedSkippedPath, ServiceVerdict: harness.NotGiven},
-			"type.png":   {In: harness.Output, NotAnalyzed: datamodel.NotAnalyzedSkippedType, ServiceVerdict: harness.NotGiven},
-		},
-	})
 }

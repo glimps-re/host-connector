@@ -10,8 +10,6 @@ import (
 	le "encoding/binary"
 	"fmt"
 	"hash/crc32"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -154,75 +152,62 @@ func folderDataTar(t *testing.T) []byte {
 	return raw
 }
 
-// sevenZipOf builds an archive of the format with the embedded 7-Zip from the
-// members, written in a folder of their own.
-func sevenZipOf(t *testing.T, format string, members map[string][]byte) []byte {
+// damagedArchive is an archive whose damage may hide an encryption, or whose
+// members the extraction cannot handle.
+type damagedArchive struct {
+	about, path string
+	content     []byte
+}
+
+// damagedArchives are the damaged archives the tests of extract_error share;
+// each test takes the ones it has an outcome for.
+func damagedArchives(t *testing.T) []damagedArchive {
 	t.Helper()
-	bin := sevenZip(t)
-	src := t.TempDir()
-	names := make([]string, 0, len(members))
-	for name, content := range members {
-		harness.Write(t, filepath.Join(src, name), content)
-		names = append(names, name)
+	plain := storedZip(t, map[string]string{"a.txt": "plain member"})
+	zipCrypto := fixtureOf(t, "enc_zipcrypto.zip")
+	headers := fixtureOf(t, "enc_headers.7z")
+	content := fixtureOf(t, "enc_content.7z")
+	return []damagedArchive{
+		{about: "a 7z with a plain and an encrypted member of the same name", path: "homonym_mixed.7z", content: fixtureOf(t, "homonym_mixed.7z")},
+		{about: "a ZipCrypto zip whose password check collides with a default password", path: "zc_collision.zip", content: fixtureOf(t, "zc_collision.zip")},
+		{about: "an AES zip with a flipped byte", path: "aes_one_corrupt.zip", content: fixtureOf(t, "aes_one_corrupt.zip")},
+		{about: "a ZipCrypto zip whose local headers say not encrypted", path: "bit0.zip", content: clearLocalEncryptionBit(t, zipCrypto)},
+		{about: "a plain zip with a CRC error", path: "damaged.zip", content: damagedPlainZip(t)},
+		{about: "a 7z with encrypted headers cut at 50%", path: "cut50-enc_headers.7z", content: cut(headers, 50)},
+		{about: "a 7z with encrypted headers cut at 90%", path: "cut90-enc_headers.7z", content: cut(headers, 90)},
+		{about: "a 7z with encrypted content cut at 25%", path: "cut25-enc_content.7z", content: cut(content, 25)},
+		{about: "a 7z with encrypted content cut at 50%", path: "cut50-enc_content.7z", content: cut(content, 50)},
+		{about: "a 7z with encrypted content cut at 90%", path: "cut90-enc_content.7z", content: cut(content, 90)},
+		{about: "a ZipCrypto zip cut at 66%", path: "cut66-enc_zipcrypto.zip", content: cut(zipCrypto, 66)},
+		{about: "a plain zip followed by an encrypted 7z", path: "plain_then_enc7.zip", content: concat(plain, content)},
+		{about: "a plain zip followed by an AES zip", path: "plain_then_aes.zip", content: concat(plain, fixtureOf(t, "enc_aes.zip"))},
+		{about: "a plain zip followed by a ZipCrypto zip", path: "plain_then_zc.zip", content: concat(plain, zipCrypto)},
+		{about: "a member name over the limit", path: "longname.zip", content: storedZip(t, map[string]string{"a.txt": "plain member", strings.Repeat("n", maxMemberNameLen+10): "plain too"})},
+		{about: "a member name with a component over 255 bytes", path: "longcomponent.zip", content: storedZip(t, map[string]string{"a.txt": "plain member", "d/" + strings.Repeat("x", 300) + ".exe": "left out"})},
+		{about: "a member 64 folders deep", path: "deep.zip", content: storedZip(t, map[string]string{"a.txt": "plain member", strings.Repeat("f/", maxMemberDepth) + "deep.exe": "left out"})},
+		{about: "a zip folder entry that holds data", path: "folderdata.zip", content: folderDataZip(t)},
+		{about: "a zip folder named with a slash that holds data", path: "slashfolder.zip", content: slashFolderZip()},
+		{about: "a tar directory that holds data", path: "folderdata.tar", content: folderDataTar(t)},
+		{about: "a plain 7z followed by an encrypted 7z", path: "plain7_then_enc7.7z", content: concat(build7z(t, []string{"-t7z"}, map[string][]byte{"a.txt": []byte("plain member")}), content)},
+		{about: "a zip followed by data after its end", path: "trailing.zip", content: concat(storedZip(t, map[string]string{"a.txt": "first member", "b.txt": "second member"}), []byte("DATA AFTER THE END OF THE ARCHIVE"))},
 	}
-	// 7-Zip adds its extension to a name that has none.
-	archive := filepath.Join(t.TempDir(), "archive."+format)
-	if out, err := harness.RunCommand(src, bin, append([]string{"a", "-t" + format, archive}, names...)...); err != nil {
-		t.Fatalf("cannot build the archive: %v\n%s", err, out)
-	}
-	raw, err := os.ReadFile(filepath.Clean(archive))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return raw
 }
 
 // From TestPipeline_theDefaultPolicyKeepsEveryDamagedArchiveInInput: under extract_error error, a damaged archive is never delivered as a plain file.
 func TestE2E_theDefaultPolicyKeepsEveryDamagedArchiveInInput(t *testing.T) {
 	t.Parallel()
-	stored := storedZip(t, map[string]string{"a.txt": "plain member"})
-	zipCrypto := fixtureOf(t, "enc_zipcrypto.zip")
-	headers := fixtureOf(t, "enc_headers.7z")
-	content := fixtureOf(t, "enc_content.7z")
 	damaged := harness.Outcome{In: harness.Input, Error: errDamagedText}
 	encrypted := harness.Outcome{In: harness.Output, NotAnalyzed: datamodel.NotAnalyzedEncrypted}
-	tests := []struct {
-		path    string
-		content []byte
-		want    harness.Outcome
-	}{
-		{path: "homonym_mixed.7z", content: fixtureOf(t, "homonym_mixed.7z"), want: damaged},
-		{path: "zc_collision.zip", content: fixtureOf(t, "zc_collision.zip"), want: damaged},
-		{path: "aes_one_corrupt.zip", content: fixtureOf(t, "aes_one_corrupt.zip"), want: damaged},
-		{path: "bit0.zip", content: clearLocalEncryptionBit(t, zipCrypto), want: damaged},
-		{path: "damaged.zip", content: damagedPlainZip(t), want: damaged},
-		{path: "cut50-enc_headers.7z", content: cut(headers, 50), want: damaged},
-		{path: "cut90-enc_headers.7z", content: cut(headers, 90), want: damaged},
-		{path: "cut25-enc_content.7z", content: cut(content, 25), want: damaged},
-		{path: "cut50-enc_content.7z", content: cut(content, 50), want: damaged},
-		{path: "cut90-enc_content.7z", content: cut(content, 90), want: damaged},
-		{path: "cut66-enc_zipcrypto.zip", content: cut(zipCrypto, 66), want: encrypted},
-		{path: "plain_then_enc7.zip", content: concat(stored, content), want: damaged},
-		{path: "plain_then_aes.zip", content: concat(stored, fixtureOf(t, "enc_aes.zip")), want: damaged},
-		{path: "plain_then_zc.zip", content: concat(stored, zipCrypto), want: damaged},
-		{path: "longname.zip", content: storedZip(t, map[string]string{"a.txt": "plain member", strings.Repeat("n", maxMemberNameLen+10): "plain too"}), want: damaged},
-		{path: "longcomponent.zip", content: storedZip(t, map[string]string{"a.txt": "plain member", "d/" + strings.Repeat("x", 300) + ".exe": "left out"}), want: damaged},
-		{path: "deep.zip", content: storedZip(t, map[string]string{"a.txt": "plain member", strings.Repeat("f/", maxMemberDepth) + "deep.exe": "left out"}), want: damaged},
-		{path: "folderdata.zip", content: folderDataZip(t), want: damaged},
-		{path: "slashfolder.zip", content: slashFolderZip(), want: damaged},
-		{path: "folderdata.tar", content: folderDataTar(t), want: damaged},
-		{path: "plain7_then_enc7.7z", content: concat(sevenZipOf(t, "7z", map[string][]byte{"a.txt": []byte("plain member")}), content), want: damaged},
-		{path: "trailing.zip", content: concat(storedZip(t, map[string]string{"a.txt": "first member", "b.txt": "second member"}), []byte("DATA AFTER THE END OF THE ARCHIVE")), want: damaged},
-	}
 	s := harness.Scenario{
 		Plugins: map[string]map[string]any{"extract": nil},
 		Config:  map[string]any{"unanalyzable_policy": map[string]any{"encrypted": "pass"}},
 		Want:    map[string]harness.Outcome{},
 	}
-	for _, tt := range tests {
-		s.Files = append(s.Files, harness.File{Path: tt.path, Content: tt.content})
-		s.Want[tt.path] = tt.want
+	for _, f := range damagedArchives(t) {
+		s.Files = append(s.Files, harness.File{Path: f.path, Content: f.content})
+		s.Want[f.path] = damaged
 	}
+	s.Want["cut66-enc_zipcrypto.zip"] = encrypted
 	t.Run("every damaged archive", func(t *testing.T) {
 		harness.Run(t, s)
 	})
@@ -417,7 +402,7 @@ func compressedAndCut(t *testing.T, format string) []byte {
 	for i := range 200000 {
 		data = append(data, byte((i*31+i/7)&0xff))
 	}
-	return cut(sevenZipOf(t, format, map[string][]byte{"data.bin": data}), 50)
+	return cut(build7z(t, []string{"-t" + format}, map[string][]byte{"data.bin": data}), 50)
 }
 
 // From TestOtherTruncatedArchivesAreNeverPlainFiles: a gzip, a tar, a 7z, an xz or a bzip2 cut short stays in INPUT.
@@ -429,7 +414,7 @@ func TestE2E_otherTruncatedArchivesAreNeverPlainFiles(t *testing.T) {
 		want    harness.Outcome
 	}{
 		{path: "cut.tar", content: truncatedTar(t), want: harness.Outcome{In: harness.Input, Error: errDamagedText}},
-		{path: "cut.7z", content: cut(fixtureOf(t, "enc_content.7z"), 50), want: harness.Outcome{In: harness.Input, Error: errDamagedText}},
+		{path: "cut.7z", content: compressedAndCut(t, "7z"), want: harness.Outcome{In: harness.Input, Error: errDamagedText}},
 		{path: "cut.gz", content: truncatedGzip(t), want: harness.Outcome{In: harness.Input, Error: errDamagedText}},
 		{path: "cut.xz", content: compressedAndCut(t, "xz"), want: harness.Outcome{In: harness.Input, Error: errDamagedText}},
 		{path: "cut.bz2", content: compressedAndCut(t, "bzip2"), want: harness.Outcome{In: harness.Input, Error: errDamagedText}},
@@ -464,7 +449,7 @@ func TestE2E_aTruncatedZipNestedInARealArchiveIsNeverAPlainFile(t *testing.T) {
 			harness.Run(t, harness.Scenario{
 				Plugins: map[string]map[string]any{"extract": nil},
 				Config:  map[string]any{"unanalyzable_policy": tt.policy},
-				Files:   []harness.File{{Path: path, Content: sevenZipOf(t, tt.format, inner), Members: []harness.File{{Path: "inner.zip", Content: inner["inner.zip"]}}}},
+				Files:   []harness.File{{Path: path, Content: build7z(t, []string{"-t" + tt.format}, inner), Members: []harness.File{{Path: "inner.zip", Content: inner["inner.zip"]}}}},
 				Want:    map[string]harness.Outcome{path: tt.want},
 			})
 		})

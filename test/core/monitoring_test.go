@@ -30,14 +30,14 @@ func TestE2E_aFileRemovedBeforeTheEndOfItsDelayIsForgotten(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			gm := gmalware.New(t)
 			in := harness.Start(t, gm, harness.Options{Config: map[string]any{"monitoring": map[string]any{"modification_delay": tt.delay}}})
-			in.WaitMonitoring(t)
+			in.AwaitProbe(t)
 			path := in.Drop(t, "gone.txt", tt.gone)
 			time.Sleep(time.Second)
 			if err := os.Remove(path); err != nil {
 				t.Fatal(err)
 			}
-			in.Drop(t, "control.txt", tt.control)
-			in.WaitFor(t, "the report of the file dropped after", func() bool { return len(harness.ReadReports(in)[gmalware.SHA256Hex(tt.control)]) > 0 })
+			control := in.Drop(t, "control.txt", tt.control)
+			in.WaitFor(t, "the report of the file dropped after", func() bool { return in.EntriesAt(control, tt.control) > 0 })
 			if names := gm.SubmittedNames(tt.gone); len(names) != 0 {
 				t.Errorf("the removed file was submitted as %q", names)
 			}

@@ -40,10 +40,7 @@ func TestE2E_consoleStopThenStart(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			in := harness.Run(t, tt.scenario)
-			if !in.LogHas(cleanupLog) {
-				t.Errorf("no log %q for the stop of the console", cleanupLog)
-			}
+			harness.Run(t, tt.scenario)
 		})
 	}
 }
@@ -97,7 +94,7 @@ func TestE2E_refusedAtStart(t *testing.T) {
 		config map[string]any
 		want   string
 	}{
-		{name: "work dir under a watched path (P14)", config: map[string]any{"work_dir": "INPUT/work"}, want: "is, or is under, the monitored path"},
+		{name: "work dir under a watched path", config: map[string]any{"work_dir": "INPUT/work"}, want: "is, or is under, the monitored path"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

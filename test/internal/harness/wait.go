@@ -3,10 +3,14 @@
 package harness
 
 import (
+	"errors"
 	"fmt"
 	"testing"
 	"time"
 )
+
+// errTimeout is a poll that ran out of time, the process still running.
+var errTimeout = errors.New("timeout")
 
 // WaitFor waits for the condition, and fails at once if the process ended
 // meanwhile: a connector that refused its configuration would otherwise be
@@ -46,7 +50,7 @@ func (in *Instance) poll(limit time.Duration, exited <-chan struct{}, cond func(
 		default:
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("timeout after %s", limit)
+			return fmt.Errorf("%w after %s", errTimeout, limit)
 		}
 		time.Sleep(200 * time.Millisecond)
 	}

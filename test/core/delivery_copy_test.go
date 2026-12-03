@@ -15,39 +15,16 @@ func TestE2E_copyModeDeliversAPrivateCopy(t *testing.T) {
 	t.Parallel()
 	copyMode := map[string]any{"move": map[string]any{"mode": "copy"}}
 	large := []byte(strings.Repeat("L", 4096))
-	restored := []byte("content restored from quarantine")
 	for _, tt := range []struct {
 		name     string
 		scenario harness.Scenario
 	}{
-		{
-			name: "a plain file analyzed",
-			scenario: harness.Scenario{
-				Config: copyMode,
-				Files:  []harness.File{{Path: "d/file.bin", Content: []byte("plain analysed content")}},
-				Want:   map[string]harness.Outcome{"d/file.bin": {In: harness.Output, Delivery: harness.Copied}},
-			},
-		},
 		{
 			name: "a large file analyzed",
 			scenario: harness.Scenario{
 				Config: copyMode,
 				Files:  []harness.File{{Path: "d/file.bin", Content: large}},
 				Want:   map[string]harness.Outcome{"d/file.bin": {In: harness.Output, Delivery: harness.Copied}},
-			},
-		},
-		{
-			name: "a restored file",
-			scenario: harness.Scenario{
-				Agent:  true,
-				Config: copyMode,
-				Files:  []harness.File{{Path: "d/file.bin", Content: restored, Verdict: harness.Malicious}},
-				Steps: []harness.Step{
-					harness.Await("d/file.bin", harness.Outcome{In: harness.Quarantine, Malware: datamodel.MalwareDetected}),
-					harness.Restore("d/file.bin", ""),
-				},
-				Want:            map[string]harness.Outcome{"d/file.bin": {In: harness.Output, Restored: true}},
-				WantMitigations: []string{"malware"},
 			},
 		},
 		{

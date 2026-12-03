@@ -32,14 +32,6 @@ func ConsoleFailsWith(status int) Step {
 	}}
 }
 
-// AwaitLog waits for the log of the connector to hold text.
-func AwaitLog(text string) Step {
-	return Step{do: func(t *testing.T, r *run) {
-		t.Helper()
-		r.in.WaitFor(t, "the log "+text, func() bool { return r.in.LogHas(text) })
-	}}
-}
-
 // AwaitConsolePolled waits, for at most ConsolePollWait, for the console to
 // answer a request for tasks made after this step began.
 func AwaitConsolePolled() Step {

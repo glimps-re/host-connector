@@ -16,9 +16,7 @@ import (
 
 const (
 	keyRefusedLog = "the console refuses the API key (revoked or invalid), polling it again with backoff"
-	pausedLog     = "analysis paused: files are no longer handed to analysis"
 	resumedLog    = "analysis resumed: waiting files are handed to analysis again"
-	stallLog      = "wait for analysis and none was handed to it"
 	stallEvent    = "host-monitor-stalled"
 )
 
@@ -81,11 +79,6 @@ func TestE2E_consoleIsPolledAgainAfterAFailure(t *testing.T) {
 				harness.Await("before.txt", harness.Outcome{In: harness.Output}),
 				harness.AwaitConsolePolled(),
 				tt.fail,
-			}
-			if tt.wantPaused {
-				steps = append(steps, harness.AwaitLog(keyRefusedLog))
-			}
-			steps = append(steps,
 				harness.AwaitConsoleRefusedAgain(),
 				harness.AwaitConsoleRefusedAgain(),
 				harness.AddFileToInput(harness.File{Path: "during.txt", Content: []byte("dropped while the console fails")}),
@@ -94,7 +87,7 @@ func TestE2E_consoleIsPolledAgainAfterAFailure(t *testing.T) {
 				harness.AwaitConsolePolled(),
 				harness.UpdateConfig(nil, ""),
 				harness.AddFileToInput(harness.File{Path: "after.txt", Content: []byte("dropped once the console serves again")}),
-			)
+			}
 			in := harness.Run(t, harness.Scenario{
 				Agent: true,
 				Wait:  harness.ConsolePollWait,
@@ -114,17 +107,15 @@ func TestE2E_consoleIsPolledAgainAfterAFailure(t *testing.T) {
 			if n := strings.Count(log, keyRefusedLog); n != wantRefused {
 				t.Errorf("%d log(s) %q for one failure, want %d", n, keyRefusedLog, wantRefused)
 			}
-			if got := in.LogHas(pausedLog); got != tt.wantPaused {
-				t.Errorf("paused = %v, want %v", got, tt.wantPaused)
-			}
 		})
 	}
 }
 
 // While the console refuses the key, a file dropped is not handed to the
 // service and waits in INPUT; once the key is no longer refused it is analysed
-// and delivered. The pause and the resume are logged once, the resume is told
-// to a console that serves. A console that fails without refusing the key
+// and delivered. The resume is told once to a console that serves (the logs of
+// the pause and the resume are counted by
+// TestHandler_PauseResumeLogsOnTransitionsOnly). A console that fails without refusing the key
 // (5xx) ends the pause too: only a refusal pauses the analysis.
 func TestE2E_revokedKeyPausesTheAnalysis(t *testing.T) {
 	t.Parallel()
@@ -176,7 +167,7 @@ func TestE2E_revokedKeyPausesTheAnalysis(t *testing.T) {
 			steps := []harness.Step{
 				harness.Await("before.txt", harness.Outcome{In: harness.Output}),
 				harness.RevokeKey(true),
-				harness.AwaitLog(pausedLog),
+				harness.AwaitConsoleRefusedAgain(),
 				harness.AddFileToInput(tt.files...),
 			}
 			for _, p := range paths {
@@ -189,7 +180,6 @@ func TestE2E_revokedKeyPausesTheAnalysis(t *testing.T) {
 			if tt.serves {
 				steps = append(steps, harness.AwaitConsolePolled())
 			}
-			steps = append(steps, harness.AwaitLog(resumedLog))
 			in := harness.Run(t, harness.Scenario{
 				Agent:           true,
 				Wait:            harness.ConsolePollWait,
@@ -199,16 +189,12 @@ func TestE2E_revokedKeyPausesTheAnalysis(t *testing.T) {
 				WantMitigations: mitigations,
 			})
 			// A failing console makes the SDK log every retry, which overflows
-			// the capped log: its steps awaited the pause and the resume as they
-			// happened.
+			// the capped log, and is told nothing.
 			if !tt.serves {
 				return
 			}
-			log := in.Stderr.String()
-			for _, l := range []string{keyRefusedLog, pausedLog, resumedLog} {
-				if n := strings.Count(log, l); n != 1 {
-					t.Errorf("%d log(s) %q for one revocation, want 1", n, l)
-				}
+			if n := strings.Count(in.Stderr.String(), keyRefusedLog); n != 1 {
+				t.Errorf("%d log(s) %q for one revocation, want 1", n, keyRefusedLog)
 			}
 			if msgs := consoleLogs(t, in); countLogs(msgs, resumedLog) != 1 {
 				t.Errorf("%d console log(s) %q, want 1: %q", countLogs(msgs, resumedLog), resumedLog, msgs)
@@ -218,8 +204,11 @@ func TestE2E_revokedKeyPausesTheAnalysis(t *testing.T) {
 }
 
 // A table full of files waiting because the key is refused is a pause, not a
-// stall: no stall alert after more than its window (1 min) and its check
-// interval (1 min), and none once the files are handed to analysis again.
+// stall: nothing is handed to the service over more than the window of the stall
+// alert (1 min) and its check interval (1 min), the files are handed to it once
+// the key is accepted, and the console never receives the alert. While the key
+// is refused the console hears nothing: that no alert is raised meanwhile is
+// covered by TestMonitor_stallMutedWhilePausedAndCountedFromTheResume.
 // harness.Start: a scenario cannot wait two minutes.
 func TestE2E_noStallAlertWhileTheKeyIsRevoked(t *testing.T) {
 	t.Parallel()
@@ -229,36 +218,38 @@ func TestE2E_noStallAlertWhileTheKeyIsRevoked(t *testing.T) {
 	in := harness.Start(t, gm, harness.Options{Agent: true, Config: map[string]any{
 		"monitoring": map[string]any{"max_tracked_memory": "1MiB", "modification_delay": "1s"},
 	}})
-	in.WaitMonitoring(t)
+	in.AwaitProbe(t)
+	handed := gm.Submitted.Load()
 	in.Console.Revoke(true)
-	in.WaitFor(t, "the pause", func() bool { return in.LogHas(pausedLog) })
+	waitWithin(t, harness.ConsolePollWait, "the console to refuse the key", func() bool { return in.Console.Refused() > 0 })
 	dropLongNamed(t, in, files)
+	// Internal sync: the console refuses every event, nothing else tells the
+	// table is full.
 	in.WaitFor(t, "the table to be full", func() bool { return in.LogHas("monitoring table") })
 	time.Sleep(quiet)
-	if gm.Submitted.Load() != 0 {
-		t.Errorf("%d submission(s) while the key is revoked, want 0", gm.Submitted.Load())
-	}
-	if in.LogHas(stallLog) {
-		t.Errorf("stall alert while the key is revoked:\n%s", in.Stderr.String())
+	if n := gm.Submitted.Load() - handed; n != 0 {
+		t.Errorf("%d submission(s) while the key is revoked, want 0", n)
 	}
 	in.Console.Revoke(false)
 	// After two minutes refused, the retry delay is at its cap: 60 s with a
 	// jitter of 20 %, then 10 s of accepted polling.
-	deadline := time.Now().Add(harness.ConsolePollWait)
-	for !in.LogHas(resumedLog) {
-		if time.Now().After(deadline) {
-			t.Fatalf("no log %q within %s of the end of the revocation", resumedLog, harness.ConsolePollWait)
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
-	in.WaitFor(t, "a submission after the resume", func() bool { return gm.Submitted.Load() > 0 })
+	waitWithin(t, harness.ConsolePollWait, "a submission after the resume", func() bool { return gm.Submitted.Load() > handed })
 	time.Sleep(5 * time.Second)
 	for _, typ := range in.Console.ErrorTypes() {
 		if typ == stallEvent {
 			t.Errorf("the console received the stall alert %s", typ)
 		}
 	}
-	if in.LogHas(stallLog) {
-		t.Error("stall alert after the resume")
+}
+
+// waitWithin polls cond every 200 ms for at most d.
+func waitWithin(t *testing.T, d time.Duration, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(d)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timeout after %s while waiting for %s", d, what)
+		}
+		time.Sleep(200 * time.Millisecond)
 	}
 }

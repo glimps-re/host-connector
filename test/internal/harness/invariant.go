@@ -31,9 +31,10 @@ const maxReportSize = 64 << 20
 // the report declares for it.
 type Expectations struct {
 	maxFileSize int64
-	reasons     map[datamodel.NotAnalyzedReason]bool
-	archives    map[string][][]byte
-	released    map[releasedFile]bool
+	// reasons are the reasons allowed, by SHA256 of the delivered content.
+	reasons  map[string]map[datamodel.NotAnalyzedReason]bool
+	archives map[string][][]byte
+	released map[releasedFile]bool
 	// QuarantineOff tells that the quarantine action is off in the run: a
 	// detection report in OUTPUT then names no container, its mitigation ID is
 	// the SHA-256 of the file.
@@ -42,13 +43,18 @@ type Expectations struct {
 	lostByCrash   map[string]bool
 }
 
-// Allow declares that files may be delivered with these not-analyzed reasons.
-func (e *Expectations) Allow(reasons ...datamodel.NotAnalyzedReason) {
+// Allow declares that a file of this content may be delivered with these
+// not-analyzed reasons, for itself or for its members.
+func (e *Expectations) Allow(content []byte, reasons ...datamodel.NotAnalyzedReason) {
 	if e.reasons == nil {
-		e.reasons = map[datamodel.NotAnalyzedReason]bool{}
+		e.reasons = map[string]map[datamodel.NotAnalyzedReason]bool{}
+	}
+	sum := gmalware.SHA256Hex(content)
+	if e.reasons[sum] == nil {
+		e.reasons[sum] = map[datamodel.NotAnalyzedReason]bool{}
 	}
 	for _, r := range reasons {
-		e.reasons[r] = true
+		e.reasons[sum][r] = true
 	}
 }
 
@@ -125,13 +131,15 @@ type checkSpec struct {
 }
 
 // outputViolations checks the invariant of the connector on OUTPUT: every file
-// there is in a session report and was either analyzed by the service with a
+// there is in a session report (an entry that moved it there or names its
+// source in INPUT) and was either analyzed by the service with a
 // clean verdict or carries a not-analyzed reason that the file justifies;
 // nothing the test programmed as malware, nothing in error, nothing that is not
 // a regular file. Whatever else is left there (a staging folder, a temporary
 // file) is flagged on purpose. Archives are not extracted: their members are
-// the ones the scenario declared, and the service must have seen one. It returns
-// one line per violation.
+// the ones the scenario declared, and the service must have seen one. Every
+// container of the quarantine is the one of a programmed malware or of a
+// declared release. It returns one line per violation.
 func outputViolations(spec checkSpec, gm *gmalware.GMalware) (violations []string) {
 	reports, errs := ReadSessionReports(spec.reports)
 	violations = append(violations, errs...)
@@ -159,11 +167,55 @@ func outputViolations(spec checkSpec, gm *gmalware.GMalware) (violations []strin
 		if isReleased {
 			deliveries[released(source, sum)]++
 		}
-		violations = append(violations, fileViolations(rel, path, sum, size, reports[sum], source, isReleased, spec, gm)...)
+		violations = append(violations, fileViolations(rel, path, sum, size, spec.entriesOf(rel, path, reports[sum]), source, isReleased, spec, gm)...)
 	}
 	for f, n := range deliveries {
 		if n > 1 {
 			violations = append(violations, fmt.Sprintf("the released file %s (%s) is in OUTPUT %d times: a release delivers one file once", f.location, f.sha256[:12], n))
+		}
+	}
+	return append(violations, quarantineViolations(spec, gm)...)
+}
+
+// entriesOf keeps the entries about the file delivered at path (rel below
+// OUTPUT): the ones that moved it there, or that name the file of INPUT it
+// comes from. An entry of the same content elsewhere says nothing of it.
+func (spec checkSpec) entriesOf(rel, path string, entries []datamodel.Report) []datamodel.Report {
+	source := reportName(filepath.Join(spec.input, rel))
+	return slices.DeleteFunc(slices.Clone(entries), func(e datamodel.Report) bool {
+		return e.MovedTo != reportName(path) && e.Filename != source
+	})
+}
+
+// quarantineViolations checks that every container of the quarantine is the
+// one of a programmed malware at the path its index names, or of a declared
+// release.
+func quarantineViolations(spec checkSpec, gm *gmalware.GMalware) (violations []string) {
+	locks, err := filepath.Glob(filepath.Join(spec.quarantine, "*.lock"))
+	if err != nil {
+		return []string{"reading the quarantine: " + err.Error()}
+	}
+	malware := gm.ProgrammedMalware()
+	for sum := range spec.flagged {
+		malware = append(malware, sum)
+	}
+	for sum := range spec.archives {
+		if spec.programmedMalware(sum, gm) {
+			malware = append(malware, sum)
+		}
+	}
+	releases := map[string]bool{}
+	for f := range spec.released {
+		releases[hcquarantine.ComputeCacheID(f.location, f.sha256)] = true
+	}
+	paths := containerPaths(spec.quarantine)
+	for _, lock := range locks {
+		id := strings.TrimSuffix(filepath.Base(lock), ".lock")
+		ofMalware := slices.ContainsFunc(malware, func(sum string) bool {
+			return hcquarantine.ComputeCacheID(filepath.Clean(paths[id]), sum) == id
+		})
+		if !ofMalware && !releases[id] {
+			violations = append(violations, "quarantine/"+filepath.Base(lock)+": the container of no malware the test programmed")
 		}
 	}
 	return violations
@@ -252,7 +304,7 @@ func lockReportViolations(rel, path string, size int64, spec checkSpec, gm *gmal
 	if !spec.programmedMalware(r.SHA256, gm) {
 		violations = append(violations, rel+": lock report of a file the test did not program as malware")
 	}
-	if quarantineDir == "" || !isSHA256(r.SHA256) {
+	if !isSHA256(r.SHA256) {
 		return append(violations, rel+": lock report with no verifiable SHA256")
 	}
 	// With the quarantine off, nothing holds the file: the log action names the
@@ -297,10 +349,11 @@ func (e *Expectations) isMalware(sha string, gm *gmalware.GMalware) bool {
 	return gm.Programmed(sha) || e.flagged[sha]
 }
 
-// reasonAllowed tells whether a file of that size may be delivered with that
-// not-analyzed reason: empty and too-big are checked against the size, the
-// others must have been declared by the scenario.
-func (e *Expectations) reasonAllowed(reason datamodel.NotAnalyzedReason, size int64) bool {
+// reasonAllowed tells whether a file of that size, or a member of that size of
+// the delivered content sum, may be delivered with that not-analyzed reason:
+// empty and too-big are checked against the size, the others must have been
+// declared by the scenario for that content.
+func (e *Expectations) reasonAllowed(sum string, reason datamodel.NotAnalyzedReason, size int64) bool {
 	switch reason {
 	case datamodel.NotAnalyzedEmpty:
 		return size == 0
@@ -309,7 +362,7 @@ func (e *Expectations) reasonAllowed(reason datamodel.NotAnalyzedReason, size in
 	case datamodel.NotAnalyzedEncrypted, datamodel.NotAnalyzedExtractLimit, datamodel.NotAnalyzedExtractError,
 		datamodel.NotAnalyzedPolicySkipped, datamodel.NotAnalyzedSkippedPath, datamodel.NotAnalyzedSkippedType,
 		datamodel.NotAnalyzedSymlink, datamodel.NotAnalyzedRestored, datamodel.NotAnalyzedAnalysisError:
-		return e.reasons[reason]
+		return e.reasons[sum][reason]
 	default:
 		return false
 	}
@@ -382,7 +435,7 @@ func entryViolations(rel, sum string, size int64, e datamodel.Report, isReleased
 		violations = append(violations, rel+": reported malicious")
 	}
 	for _, sub := range e.NotAnalyzedExtractedFiles {
-		if !spec.reasonAllowed(sub.Reason, sub.Size) {
+		if !spec.reasonAllowed(sum, sub.Reason, sub.Size) {
 			violations = append(violations, fmt.Sprintf("%s: member %q delivered not analyzed for %q", rel, sub.FileName, sub.Reason))
 		}
 	}
@@ -394,7 +447,7 @@ func entryViolations(rel, sum string, size int64, e datamodel.Report, isReleased
 		// same checks as any delivery, except for the detection itself.
 		valid = true
 	case e.NotAnalyzedReason != "":
-		if !spec.reasonAllowed(e.NotAnalyzedReason, size) {
+		if !spec.reasonAllowed(sum, e.NotAnalyzedReason, size) {
 			violations = append(violations, fmt.Sprintf("%s: delivered not analyzed for %q, which nothing justifies", rel, e.NotAnalyzedReason))
 		} else {
 			valid = true

@@ -478,7 +478,7 @@ func TestExtract_anOutputFolderThatCannotBeWrittenIsNotAnEncryptedArchive(t *tes
 // with newlines can write lines of its own: here a real "Wrong password" line. The
 // member "a/b..." cannot be created because "a" is a file, so 7-Zip echoes its name.
 // The archive is not taken for an encrypted one. The extraction is in the e2e
-// scenario TestE2E_aMemberNameCannotForgeARefusalOfThePassword; the check
+// scenario TestE2E_aForgedLineCannotForgeARefusalOfThePassword; the check
 // (CheckOnly) cannot be reached from outside.
 func TestExtract_aMemberNameCannotForgeARefusalOfThePassword(t *testing.T) {
 	tests := []struct {

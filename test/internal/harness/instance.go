@@ -43,6 +43,12 @@ type Instance struct {
 	killOnce sync.Once
 	Console  *console.Console
 	Expect   Expectations
+	// afterStop runs once the process is stopped, before the invariants.
+	afterStop func(t *testing.T)
+	// probes counts the probes of AwaitProbe.
+	probes int
+	// shutdownTimeout is the --shutdown-timeout the connector runs with.
+	shutdownTimeout time.Duration
 }
 
 // Options tune a run; every field is optional.
@@ -159,6 +165,9 @@ func Start(t *testing.T, g *gmalware.GMalware, opt Options) *Instance {
 	if timeout == "" {
 		timeout = "4s"
 	}
+	if in.shutdownTimeout, err = time.ParseDuration(timeout); err != nil {
+		t.Fatal(err)
+	}
 	args := []string{"--config", confFile, "--shutdown-timeout", timeout}
 	if opt.Agent {
 		in.Console = console.New(t, conf)
@@ -238,9 +247,15 @@ func (in *Instance) finish(t *testing.T) {
 		}
 		select {
 		case <-in.exited:
+			if in.exitErr != nil {
+				t.Errorf("the process did not stop cleanly on SIGTERM: %v", in.exitErr)
+			}
 		case <-time.After(20 * time.Second):
 			t.Errorf("the process did not stop on SIGTERM")
 		}
+	}
+	if in.afterStop != nil {
+		in.afterStop(t)
 	}
 	for _, v := range outputViolations(in.checkSpec(), in.gm) {
 		t.Errorf("OUTPUT invariant: %s", v)
@@ -267,11 +282,12 @@ func (in *Instance) Wait(t *testing.T, limit time.Duration) (took time.Duration,
 	}
 }
 
-// Stop stops the connector with SIGTERM; it must exit cleanly.
+// Stop stops the connector with SIGTERM; it must exit cleanly within its
+// shutdown timeout, plus a margin for the process to exit.
 func (in *Instance) Stop(t *testing.T) {
 	t.Helper()
 	in.Signal(t, syscall.SIGTERM)
-	if _, err := in.Wait(t, 20*time.Second); err != nil {
+	if _, err := in.Wait(t, in.shutdownTimeout+5*time.Second); err != nil {
 		t.Fatalf("the connector did not stop cleanly: %v", err)
 	}
 }

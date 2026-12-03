@@ -18,36 +18,6 @@ import (
 	"github.com/glimps-re/host-connector/test/internal/harness"
 )
 
-// Smoke test of the whole harness: a clean file is delivered, a malicious one
-// is quarantined under its SHA256 and leaves INPUT, a detection report stands
-// in OUTPUT, and the invariant holds.
-func TestE2E_cleanDeliveredMaliciousQuarantined(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name     string
-		scenario harness.Scenario
-	}{
-		{
-			name: "a clean file and a malware",
-			scenario: harness.Scenario{
-				Files: []harness.File{
-					{Path: "clean.txt", Content: []byte("some harmless content")},
-					{Path: "bad.txt", Content: []byte("this content is a malware for the fake service"), Verdict: harness.Malicious},
-				},
-				Want: map[string]harness.Outcome{
-					"clean.txt": {In: harness.Output},
-					"bad.txt":   {In: harness.Quarantine, Malware: datamodel.MalwareDetected},
-				},
-			},
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			harness.Run(t, tt.scenario)
-		})
-	}
-}
-
 // While the service is down nothing is delivered and nothing is lost: once it
 // answers again the file is analyzed and delivered.
 func TestE2E_gmalwareOutageThenRecovery(t *testing.T) {
@@ -135,7 +105,8 @@ func inotifyWatches(pid int) int {
 
 // With the filesystem watcher disabled the process holds no inotify watch
 // and the periodic rescan finds and delivers the files. By default it watches,
-// and the rescan is so far away (1 h) that only the watcher can deliver.
+// and the rescan is so far away (1 h) that only the watcher can deliver. There
+// is no prescan: a file is found by the watcher or by the rescan only.
 func TestE2E_watcherSwitch(t *testing.T) {
 	for _, disabled := range []bool{true, false} {
 		t.Run(fmt.Sprintf("disabled=%v", disabled), func(t *testing.T) {
@@ -145,14 +116,17 @@ func TestE2E_watcherSwitch(t *testing.T) {
 			}
 			gm := gmalware.New(t)
 			in := harness.Start(t, gm, harness.Options{Config: map[string]any{
-				"monitoring": map[string]any{"disable_fs_watcher": disabled, "period": period},
+				"monitoring": map[string]any{"disable_fs_watcher": disabled, "period": period, "prescan": false},
 			}})
-			in.WaitMonitoring(t)
-			if got := inotifyWatches(in.Cmd.Process.Pid); (got == 0) != disabled {
-				t.Errorf("inotify watches = %d with disable_fs_watcher=%v", got, disabled)
+			if !disabled {
+				// INPUT and its owner folder.
+				in.WaitFor(t, "the watches on INPUT", func() bool { return inotifyWatches(in.Cmd.Process.Pid) >= 2 })
 			}
 			in.Drop(t, "late.txt", []byte("written after the start"))
 			in.WaitFor(t, "the delivery", func() bool { return in.InOutput("late.txt") })
+			if got := inotifyWatches(in.Cmd.Process.Pid); (got == 0) != disabled {
+				t.Errorf("inotify watches = %d with disable_fs_watcher=%v", got, disabled)
+			}
 		})
 	}
 }
@@ -269,28 +243,6 @@ func rescanConfig() map[string]any {
 	}
 }
 
-// An unchanged file left in INPUT is analyzed once over many rescans (the
-// file is watched in INPUT for harness.NotDeliveredWindow, about 12 rescans).
-func TestE2E_anUnchangedFileLeftInInputIsAnalyzedOnceOverManyRescans(t *testing.T) {
-	t.Parallel()
-	for _, tt := range []struct {
-		name    string
-		content []byte
-	}{
-		{name: "about 12 rescans", content: []byte("stays in INPUT, the action does not move it")},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			harness.Run(t, harness.Scenario{
-				Config: rescanConfig(),
-				Files:  []harness.File{{Path: "left-behind.bin", Content: tt.content}},
-				Want: map[string]harness.Outcome{
-					"left-behind.bin": {In: harness.Input, Submissions: 1},
-				},
-			})
-		})
-	}
-}
-
 // A file left in INPUT that is modified is analyzed again, once per
 // version.
 func TestE2E_aModifiedFileIsAnalyzedAgain(t *testing.T) {
@@ -306,6 +258,8 @@ func TestE2E_aModifiedFileIsAnalyzedAgain(t *testing.T) {
 				Config: rescanConfig(),
 				Files:  []harness.File{{Path: "changing.bin", Content: tt.one}},
 				Steps: []harness.Step{
+					// The unchanged file is held in INPUT for harness.NotDeliveredWindow,
+					// about 12 rescans: it is analyzed once over them.
 					harness.Await("changing.bin", harness.Outcome{In: harness.Input, Submissions: 1}),
 					harness.AddFileToInput(harness.File{Path: "changing.bin", Content: tt.two}),
 				},

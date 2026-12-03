@@ -70,14 +70,10 @@ func TestE2E_aRestoredEmptyFileDoesNotMakeTheOtherEmptyFilesSafe(t *testing.T) {
 }
 
 // oldRegistry writes a registry of the previous version (with its index on the
-// SHA256) holding one restored entry of content at restored, or at a location
-// of its own when restored is empty.
+// SHA256) holding one restored entry of content at restored.
 func oldRegistry(t *testing.T, restored string, content []byte) string {
 	t.Helper()
 	dir := t.TempDir()
-	if restored == "" {
-		restored = filepath.Join(dir, "old.bin")
-	}
 	path := filepath.Join(dir, "old-registry.db")
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
@@ -108,50 +104,36 @@ func oldRegistry(t *testing.T, restored string, content []byte) string {
 	return path
 }
 
-// A registry of the previous version opens, and a content it restored at one
-// location is a new file anywhere else: analyzed and quarantined.
-func TestE2E_aContentRestoredInAnOldRegistryIsNotReleasedElsewhere(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name    string
-		content []byte
-	}{
-		{name: "a malware restored with the previous version", content: []byte("a malware restored with a registry of the previous version")},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			harness.Run(t, harness.Scenario{
-				Config: map[string]any{"quarantine": map[string]any{"registry": oldRegistry(t, "", tt.content)}},
-				Files:  []harness.File{{Path: "again.bin", Content: tt.content, Verdict: harness.Malicious}},
-				Want: map[string]harness.Outcome{
-					"again.bin": {In: harness.Quarantine, Malware: datamodel.MalwareDetected},
-				},
-			})
-		})
-	}
-}
-
 // A registry of the previous version, with its index on the SHA256, keeps
 // releasing the file it restored, at its place: delivered with the restored
 // mark. The same content anywhere else is a new file, analyzed and quarantined.
 func TestE2E_aFileRestoredInAnOldRegistryStaysReleasedAtItsPlace(t *testing.T) {
 	t.Parallel()
-	content := []byte("a malware restored at its place with the previous version")
-	gm := gmalware.New(t)
-	gm.MarkMalicious(content)
-	in := harness.Start(t, gm, harness.Options{Agent: true})
-	in.WaitMonitoring(t)
-	kept := filepath.Join(in.Input, "tom", "kept.bin")
-	elsewhere := filepath.Join(in.Input, "tom", "other", "kept.bin")
-	in.Restart(t, map[string]any{"quarantine": map[string]any{"registry": oldRegistry(t, kept, content)}})
-	in.Expect.Release(kept, content)
+	tests := []struct {
+		name    string
+		content []byte
+	}{
+		{name: "a malware restored at its place with the previous version", content: []byte("a malware restored at its place with the previous version")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gm := gmalware.New(t)
+			gm.MarkMalicious(tt.content)
+			in := harness.Start(t, gm, harness.Options{Agent: true})
+			in.AwaitProbe(t)
+			kept := filepath.Join(in.Input, "tom", "kept.bin")
+			elsewhere := filepath.Join(in.Input, "tom", "other", "kept.bin")
+			in.Restart(t, map[string]any{"quarantine": map[string]any{"registry": oldRegistry(t, kept, tt.content)}})
+			in.Expect.Release(kept, tt.content)
 
-	harness.DropAt(t, kept, content)
-	harness.DropAt(t, elsewhere, content)
-	in.WaitFor(t, "the released file delivered", func() bool { return in.InOutput("kept.bin") })
-	in.AwaitQuarantine(t, elsewhere, content)
-	in.WaitFor(t, "the restored entry of the released file", func() bool { return restoredEntryAt(in, kept, content) })
-	if restoredEntryAt(in, elsewhere, content) {
-		t.Error("the same content elsewhere is reported restored")
+			harness.DropAt(t, kept, tt.content)
+			harness.DropAt(t, elsewhere, tt.content)
+			in.WaitFor(t, "the released file delivered", func() bool { return in.InOutput("kept.bin") })
+			in.AwaitQuarantine(t, elsewhere, tt.content)
+			in.WaitFor(t, "the restored entry of the released file", func() bool { return restoredEntryAt(in, kept, tt.content) })
+			if restoredEntryAt(in, elsewhere, tt.content) {
+				t.Error("the same content elsewhere is reported restored")
+			}
+		})
 	}
 }

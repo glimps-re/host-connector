@@ -74,8 +74,8 @@ func removeInput(t *testing.T, in *harness.Instance) {
 
 // From TestMonitor_pressureEventInEventOnlyModeIsRateLimited: without a rescan,
 // a table that overflows is reported at once, then at most once a minute
-// whatever it refuses meanwhile. harness.Start: a scenario cannot wait a
-// minute.
+// whatever it refuses meanwhile: a file is refused every 5 s of that minute.
+// harness.Start: a scenario cannot wait a minute.
 func TestE2E_withoutRescanThePressureIsReportedAtMostOnceAMinute(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -93,9 +93,12 @@ func TestE2E_withoutRescanThePressureIsReportedAtMostOnceAMinute(t *testing.T) {
 			dropLongNamed(t, in, tt.files)
 			in.WaitFor(t, "the first pressure report", func() bool { return len(pressureMessages(in)) > 0 })
 			first := time.Now()
-			time.Sleep(10 * time.Second)
+			for i := 0; time.Until(first.Add(55*time.Second)) > 0; i++ {
+				in.Drop(t, fmt.Sprintf("within-the-minute-%02d.txt", i), []byte(fmt.Sprintf("refused within the minute, number %d", i)))
+				time.Sleep(5 * time.Second)
+			}
 			if msgs := pressureMessages(in); len(msgs) != 1 {
-				t.Fatalf("%d pressure reports within the minute, want 1: %q", len(msgs), msgs)
+				t.Fatalf("%d pressure reports within the minute of refusals, want 1: %q", len(msgs), msgs)
 			}
 			time.Sleep(time.Until(first.Add(quietMinute)))
 			in.Drop(t, "after-a-minute.txt", []byte("refused a minute after the first report"))
@@ -125,7 +128,7 @@ func TestE2E_withoutRescanTheEndOfThePressureIsToldOnceAfterAQuietMinute(t *test
 			in := harness.Start(t, gm, harness.Options{Agent: true, Config: map[string]any{
 				"monitoring": map[string]any{"max_tracked_memory": "1MiB", "modification_delay": tt.delay.String()},
 			}})
-			in.WaitMonitoring(t)
+			in.AwaitProbe(t)
 			dropLongNamed(t, in, tt.files)
 			in.WaitFor(t, "the first pressure report", func() bool { return len(pressureMessages(in)) > 0 })
 			first := time.Now()
@@ -179,7 +182,7 @@ func TestE2E_filesLeftInInputFillTheTableUntilTheyAreRemoved(t *testing.T) {
 				"actions":    map[string]any{"move": false},
 				"monitoring": map[string]any{"max_tracked_memory": "1MiB", "period": tt.period.String()},
 			}})
-			in.WaitMonitoring(t)
+			in.AwaitProbe(t)
 			dropLongNamed(t, in, tt.files)
 			in.WaitFor(t, "the pressure and the table full", func() bool {
 				errs := in.Console.ErrorTypes()
@@ -219,10 +222,9 @@ func TestE2E_aPressureMessageNamesAtMost32Owners(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			long := strings.Repeat("n", 180)
 			s := harness.Scenario{
-				Agent:             true,
-				Config:            map[string]any{"monitoring": map[string]any{"max_tracked_memory": "1MiB", "period": "2s", "modification_delay": "1h"}},
-				Want:              map[string]harness.Outcome{},
-				WantConsoleErrors: []string{pressureEvent},
+				Agent:  true,
+				Config: map[string]any{"monitoring": map[string]any{"max_tracked_memory": "1MiB", "period": "2s", "modification_delay": "1h"}},
+				Want:   map[string]harness.Outcome{},
 			}
 			for o := range tt.owners {
 				for i := range tt.perUser {

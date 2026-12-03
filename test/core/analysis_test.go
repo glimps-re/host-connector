@@ -9,121 +9,49 @@ import (
 	"github.com/glimps-re/host-connector/test/internal/harness"
 )
 
-// A file above max_file_size and an empty file are delivered when the
-// policy says pass, and the reports say they were not analyzed.
-func TestE2E_unanalyzablePolicyPass(t *testing.T) {
+// unanalyzable_policy decides what becomes of a file that cannot be fully
+// analyzed: error keeps it in INPUT, skip leaves it there unreported, mitigate
+// quarantines it as a malware, pass delivers it marked not analyzed. A
+// detection always wins over an analysis error. The control file, always
+// delivered, shows the connector has seen the files.
+func TestE2E_unanalyzablePolicy(t *testing.T) {
 	t.Parallel()
-	tests := []struct {
-		name     string
-		scenario harness.Scenario
-	}{
-		{
-			name: "a too big and an empty file",
-			scenario: harness.Scenario{
-				Config: map[string]any{
-					"max_file_size":       "1MiB",
-					"unanalyzable_policy": map[string]any{"too_big": "pass", "empty": "pass"},
-				},
-				Files: []harness.File{
-					{Path: "big.bin", Content: make([]byte, 2<<20)},
-					{Path: "empty.txt"},
-				},
-				Want: map[string]harness.Outcome{
-					"big.bin":   {In: harness.Output, NotAnalyzed: datamodel.NotAnalyzedTooBig, ServiceVerdict: harness.NotGiven},
-					"empty.txt": {In: harness.Output, NotAnalyzed: datamodel.NotAnalyzedEmpty, ServiceVerdict: harness.NotGiven},
-				},
-			},
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			harness.Run(t, tt.scenario)
-		})
-	}
-}
-
-// The empty policy beside the size policy: with no empty key an empty file is delivered,
-// marked empty; with skip it stays in INPUT, unreported. Mirrors
-// TestPipeline_anEmptyFileIsDeliveredByDefault. The control file, delivered,
-// shows the connector has seen the files.
-func TestE2E_emptyFilePolicy(t *testing.T) {
-	t.Parallel()
+	big := harness.File{Path: "big.bin", Content: make([]byte, 2<<20)}
+	empty := harness.File{Path: "empty.txt"}
+	broken := harness.File{Path: "broken.txt", Content: []byte("a file whose analysis fails"), Verdict: harness.AnalysisError}
+	detected := harness.File{Path: "detected.txt", Content: []byte("a malware whose analysis also fails"), Verdict: harness.MaliciousWithError}
+	detectedWant := harness.Outcome{In: harness.Quarantine, Malware: datamodel.MalwareDetected, Error: "could not be analyzed"}
 	for _, tt := range []struct {
-		name   string
-		config map[string]any
-		want   harness.Outcome
-	}{
-		{name: "no empty key", want: harness.Outcome{In: harness.Output, NotAnalyzed: datamodel.NotAnalyzedEmpty}},
-		{name: "skip", config: map[string]any{"unanalyzable_policy": map[string]any{"empty": "skip"}}, want: harness.Outcome{In: harness.Input, NoReport: true}},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			harness.Run(t, harness.Scenario{
-				Config: tt.config,
-				Files:  []harness.File{{Path: "empty.txt"}, {Path: "control.txt", Content: []byte("control")}},
-				Want:   map[string]harness.Outcome{"empty.txt": tt.want, "control.txt": {In: harness.Output}},
-			})
-		})
-	}
-}
-
-// A detection always wins. A result that carries a detection and an
-// analysis error is malware: quarantined, never delivered, never left as a plain
-// error; the report says malicious with the reason malware-detected, and the
-// console is told it is a malware.
-func TestE2E_aDetectionWithAnAnalysisErrorIsMalware(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name     string
-		scenario harness.Scenario
-	}{
-		{
-			name: "a plain file",
-			scenario: harness.Scenario{
-				Agent: true,
-				Files: []harness.File{
-					{Path: "bad.txt", Content: []byte("a malware the service also fails to finish analyzing"), Verdict: harness.MaliciousWithError},
-				},
-				Want: map[string]harness.Outcome{
-					"bad.txt": {In: harness.Quarantine, Malware: datamodel.MalwareDetected, Error: "could not be analyzed"},
-				},
-				WantMitigations: []string{"malware"},
-			},
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			harness.Run(t, tt.scenario)
-		})
-	}
-}
-
-// analysis_error decides what becomes of a file whose analysis failed:
-// error keeps it in INPUT, mitigate quarantines it as a malware (reason
-// analysis-error), pass delivers it marked not analyzed. A detection always
-// wins: with the error beside it, the file is a malware under every value.
-func TestE2E_analysisErrorPolicy(t *testing.T) {
-	t.Parallel()
-	detected := harness.Outcome{In: harness.Quarantine, Malware: datamodel.MalwareDetected, Error: "could not be analyzed"}
-	for _, tt := range []struct {
+		policy      string
 		value       string
-		broken      harness.Outcome
+		file        harness.File
+		want        harness.Outcome
 		mitigations []string
 	}{
-		{value: "error", broken: harness.Outcome{In: harness.Input, Error: "could not be analyzed"}, mitigations: []string{"malware"}},
-		{value: "mitigate", broken: harness.Outcome{In: harness.Quarantine, Malware: datamodel.AnalysisError, Error: "could not be analyzed"}, mitigations: []string{"malware", "error"}},
-		{value: "pass", broken: harness.Outcome{In: harness.Output, NotAnalyzed: datamodel.NotAnalyzedAnalysisError}, mitigations: []string{"malware"}},
+		{policy: "too_big", value: "error", file: big, want: harness.Outcome{In: harness.Input, Error: "file is too big to be analyzed", ServiceVerdict: harness.NotGiven}},
+		{policy: "too_big", value: "mitigate", file: big, want: harness.Outcome{In: harness.Quarantine, Malware: datamodel.TooBig, ServiceVerdict: harness.NotGiven}, mitigations: []string{"toobig"}},
+		{policy: "too_big", value: "pass", file: big, want: harness.Outcome{In: harness.Output, NotAnalyzed: datamodel.NotAnalyzedTooBig, ServiceVerdict: harness.NotGiven}},
+		{policy: "empty", value: "pass", file: empty, want: harness.Outcome{In: harness.Output, NotAnalyzed: datamodel.NotAnalyzedEmpty, ServiceVerdict: harness.NotGiven}},
+		{policy: "empty", value: "skip", file: empty, want: harness.Outcome{In: harness.Input, NoReport: true}},
+		{policy: "empty", value: "mitigate", file: empty, want: harness.Outcome{In: harness.Quarantine, Malware: datamodel.Empty}, mitigations: []string{"invalid"}},
+		{policy: "analysis_error", value: "error", file: broken, want: harness.Outcome{In: harness.Input, Error: "could not be analyzed"}},
+		{policy: "analysis_error", value: "mitigate", file: broken, want: harness.Outcome{In: harness.Quarantine, Malware: datamodel.AnalysisError, Error: "could not be analyzed"}, mitigations: []string{"error"}},
+		{policy: "analysis_error", value: "pass", file: broken, want: harness.Outcome{In: harness.Output, NotAnalyzed: datamodel.NotAnalyzedAnalysisError}},
+		{policy: "analysis_error", value: "error", file: detected, want: detectedWant, mitigations: []string{"malware"}},
+		{policy: "analysis_error", value: "mitigate", file: detected, want: detectedWant, mitigations: []string{"malware"}},
+		{policy: "analysis_error", value: "pass", file: detected, want: detectedWant, mitigations: []string{"malware"}},
 	} {
-		t.Run(tt.value, func(t *testing.T) {
+		t.Run(tt.policy+"_"+tt.value, func(t *testing.T) {
 			harness.Run(t, harness.Scenario{
-				Agent:  true,
-				Config: map[string]any{"unanalyzable_policy": map[string]any{"analysis_error": tt.value}},
-				Files: []harness.File{
-					{Path: "broken.txt", Content: []byte("a file whose analysis fails"), Verdict: harness.AnalysisError},
-					{Path: "detected.txt", Content: []byte("a malware whose analysis also fails"), Verdict: harness.MaliciousWithError},
+				Agent: true,
+				Config: map[string]any{
+					"max_file_size":       "1MiB",
+					"unanalyzable_policy": map[string]any{tt.policy: tt.value},
 				},
+				Files: []harness.File{tt.file, {Path: "control.txt", Content: []byte("control")}},
 				Want: map[string]harness.Outcome{
-					"broken.txt":   tt.broken,
-					"detected.txt": detected,
+					tt.file.Path:  tt.want,
+					"control.txt": {In: harness.Output},
 				},
 				WantMitigations: tt.mitigations,
 			})

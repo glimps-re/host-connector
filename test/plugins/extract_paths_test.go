@@ -3,7 +3,6 @@
 package plugins
 
 import (
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -17,7 +16,7 @@ import (
 // The path filters judge the logical path: the real path of a file, and
 // for a member of an archive the path of the archive followed by the member's.
 // A forbidden path is treated as malware, a skipped one is delivered without
-// analysis.
+// analysis; a refusal beats a skip.
 func TestE2E_pathFiltersJudgeTheLogicalPath(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -38,48 +37,6 @@ func TestE2E_pathFiltersJudgeTheLogicalPath(t *testing.T) {
 					{Path: "plain.txt", Content: []byte("an ordinary file")},
 					{Path: "trusted/t.txt", Content: []byte("a file in a trusted folder")},
 					{Path: "forbidden/f.txt", Content: []byte("a file in a forbidden folder")},
-					archive(t, "bad.zip", zipOf,
-						harness.File{Path: "secret/x.txt", Content: []byte(strings.Repeat("a member in a forbidden folder of an archive ", 40))},
-						harness.File{Path: "open/y.txt", Content: []byte(strings.Repeat("another member, in an allowed folder ", 40))},
-					),
-					archive(t, "clean.zip", zipOf, harness.File{Path: "open/z.txt", Content: []byte(strings.Repeat("the only member of the clean archive ", 40))}),
-				},
-				Want: map[string]harness.Outcome{
-					"plain.txt":            {In: harness.Output, ServiceVerdict: harness.Given},
-					"trusted/t.txt":        {In: harness.Output, NotAnalyzed: datamodel.NotAnalyzedSkippedPath, ServiceVerdict: harness.NotGiven},
-					"forbidden/f.txt":      {In: harness.Quarantine, Malware: datamodel.FilteredFilePath},
-					"bad.zip":              {In: harness.Quarantine, Malware: datamodel.FilteredFilePath},
-					"clean.zip":            {In: harness.Output},
-					"clean.zip/open/z.txt": {ServiceVerdict: harness.Given},
-				},
-			},
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			harness.Run(t, tt.scenario)
-		})
-	}
-}
-
-// The paths rules of the core, with no plugin. A forbidden path (a file,
-// a member of an archive) is malware and is quarantined; a skipped folder is
-// delivered without analysis, marked skipped-path; a refusal beats a skip.
-func TestE2E_corePathRules(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name     string
-		scenario harness.Scenario
-	}{
-		{
-			name: "forbidden, skipped and both",
-			scenario: harness.Scenario{
-				Plugins: map[string]map[string]any{"extract": nil},
-				Config:  harness.PathFilter([]string{`/forbidden/`, `\.zip/secret/`}, []string{`/tom/trusted/`}),
-				Files: []harness.File{
-					{Path: "plain.txt", Content: []byte("an ordinary file")},
-					{Path: "trusted/t.txt", Content: []byte("a file in a skipped folder")},
-					{Path: "forbidden/f.txt", Content: []byte("a file in a forbidden folder")},
 					{Path: "trusted/forbidden/b.txt", Content: []byte("forbidden and in a skipped folder")},
 					archive(t, "bad.zip", zipOf,
 						harness.File{Path: "secret/x.txt", Content: []byte(strings.Repeat("a member in a forbidden folder of an archive ", 40))},
@@ -88,12 +45,13 @@ func TestE2E_corePathRules(t *testing.T) {
 					archive(t, "clean.zip", zipOf, harness.File{Path: "open/z.txt", Content: []byte(strings.Repeat("the only member of the clean archive ", 40))}),
 				},
 				Want: map[string]harness.Outcome{
-					"plain.txt":               {In: harness.Output},
+					"plain.txt":               {In: harness.Output, ServiceVerdict: harness.Given},
 					"trusted/t.txt":           {In: harness.Output, NotAnalyzed: datamodel.NotAnalyzedSkippedPath, ServiceVerdict: harness.NotGiven},
 					"forbidden/f.txt":         {In: harness.Quarantine, Malware: datamodel.FilteredFilePath},
 					"trusted/forbidden/b.txt": {In: harness.Quarantine, Malware: datamodel.FilteredFilePath},
 					"bad.zip":                 {In: harness.Quarantine, Malware: datamodel.FilteredFilePath},
 					"clean.zip":               {In: harness.Output},
+					"clean.zip/open/z.txt":    {ServiceVerdict: harness.Given},
 				},
 			},
 		},
@@ -135,27 +93,43 @@ func TestE2E_aNewlineInAnArchiveNameDoesNotEscapeAForbiddenPath(t *testing.T) {
 	}
 }
 
-// A skipped archive refused because listed members match a forbidden path
-// names those members in its report, as if it had been extracted: each appears
-// among the malicious members of the archive.
-func TestE2E_aRefusedSkippedArchiveNamesItsForbiddenMembers(t *testing.T) {
+// A skip waives the analysis, never a refusal. An archive in
+// a skipped folder is listed, not extracted: a member under a forbidden path
+// makes it malware, and its report names each such member among the malicious
+// ones; without such a member it is delivered, skipped-path, and none of its
+// members is analyzed.
+func TestE2E_aSkippedArchiveIsStillCheckedAgainstTheForbiddenPaths(t *testing.T) {
 	t.Parallel()
+	doc := []byte(strings.Repeat("a document member ", 40))
 	tests := []struct {
 		name     string
 		scenario harness.Scenario
 	}{
 		{
-			name: "two executables in a skipped zip",
+			name: "a skipped zip with an executable, one with two and one without",
 			scenario: harness.Scenario{
 				Plugins: map[string]map[string]any{"extract": nil},
 				Config:  harness.PathFilter([]string{`\.exe$`}, []string{`/tom/trusted/`}),
 				Files: []harness.File{
+					archive(t, "trusted/with.zip", zipOf,
+						harness.File{Path: "a.exe", Content: []byte(strings.Repeat("an executable member ", 40))},
+						harness.File{Path: "b.txt", Content: doc},
+					),
 					archive(t, "trusted/x.zip", zipOf,
 						harness.File{Path: "a.exe", Content: []byte(strings.Repeat("the first executable ", 40))},
 						harness.File{Path: "b.exe", Content: []byte(strings.Repeat("the second executable ", 40))},
 					),
+					// c.txt does not reuse the bytes of a.exe: what the test flags is keyed by
+					// content, and the archive without a forbidden member must not count as malware.
+					archive(t, "trusted/without.zip", zipOf,
+						harness.File{Path: "b.txt", Content: doc},
+						harness.File{Path: "c.txt", Content: []byte(strings.Repeat("a document too, with other bytes ", 40))},
+					),
 				},
 				Want: map[string]harness.Outcome{
+					"trusted/with.zip":          {In: harness.Quarantine, Malware: datamodel.FilteredFilePath},
+					"trusted/without.zip":       {In: harness.Output, NotAnalyzed: datamodel.NotAnalyzedSkippedPath},
+					"trusted/without.zip/b.txt": {ServiceVerdict: harness.NotGiven},
 					"trusted/x.zip": {
 						In: harness.Quarantine, Malware: datamodel.FilteredFilePath,
 						MaliciousMembers: map[string]datamodel.MalwareReason{"a.exe": datamodel.FilteredFilePath, "b.exe": datamodel.FilteredFilePath},
@@ -171,110 +145,33 @@ func TestE2E_aRefusedSkippedArchiveNamesItsForbiddenMembers(t *testing.T) {
 	}
 }
 
-// A skip waives the analysis, never a refusal. An archive in
-// a skipped folder is listed, not extracted: a member under a forbidden path
-// makes it malware; without such a member it is delivered, skipped-path, and
-// none of its members is analyzed.
-func TestE2E_aSkippedArchiveIsStillCheckedAgainstTheForbiddenPaths(t *testing.T) {
+// A member whose name ends with a zero-width space or a variation selector
+// does not escape `\.exe$`: the archive is refused and the member is named in
+// the report.
+func TestE2E_anInvisibleCharacterAfterTheExtensionDoesNotEscapeAForbiddenPath(t *testing.T) {
 	t.Parallel()
-	doc := []byte(strings.Repeat("a document member ", 40))
 	tests := []struct {
-		name     string
-		scenario harness.Scenario
+		name string
+		char string
 	}{
-		{
-			name: "a skipped zip with an executable and one without",
-			scenario: harness.Scenario{
-				Plugins: map[string]map[string]any{"extract": nil},
-				Config:  harness.PathFilter([]string{`\.exe$`}, []string{`/tom/trusted/`}),
-				Files: []harness.File{
-					archive(t, "trusted/with.zip", zipOf,
-						harness.File{Path: "a.exe", Content: []byte(strings.Repeat("an executable member ", 40))},
-						harness.File{Path: "b.txt", Content: doc},
-					),
-					// c.txt does not reuse the bytes of a.exe: what the test flags is keyed by
-					// content, and the archive without a forbidden member must not count as malware.
-					archive(t, "trusted/without.zip", zipOf,
-						harness.File{Path: "b.txt", Content: doc},
-						harness.File{Path: "c.txt", Content: []byte(strings.Repeat("a document too, with other bytes ", 40))},
-					),
-				},
-				Want: map[string]harness.Outcome{
-					"trusted/with.zip":          {In: harness.Quarantine, Malware: datamodel.FilteredFilePath},
-					"trusted/without.zip":       {In: harness.Output, NotAnalyzed: datamodel.NotAnalyzedSkippedPath},
-					"trusted/without.zip/b.txt": {ServiceVerdict: harness.NotGiven},
-				},
-			},
-		},
+		{name: "a.exe<U+200B>", char: "\xe2\x80\x8b"},
+		{name: "a.exe<U+FE0F>", char: "\U0000fe0f"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			harness.Run(t, tt.scenario)
-		})
-	}
-}
-
-// A member whose name ends with a zero-width space does not escape
-// `\.exe$`: the archive is refused and the member is named in the report.
-func TestE2E_aZeroWidthSpaceAfterTheExtensionDoesNotEscapeAForbiddenPath(t *testing.T) {
-	t.Parallel()
-	const zeroWidthSpace = "\xe2\x80\x8b"
-	tests := []struct {
-		name     string
-		scenario harness.Scenario
-	}{
-		{
-			name: "a.exe<U+200B>",
-			scenario: harness.Scenario{
+			harness.Run(t, harness.Scenario{
 				Plugins: map[string]map[string]any{"extract": nil},
 				Config:  harness.PathFilter([]string{`\.exe$`}, nil),
 				Files: []harness.File{
 					archive(t, "a.zip", zipOf,
-						harness.File{Path: "a.exe" + zeroWidthSpace, Content: []byte(strings.Repeat("an executable that hides its extension ", 40))},
+						harness.File{Path: "a.exe" + tt.char, Content: []byte(strings.Repeat("an executable that hides its extension ", 40))},
 						harness.File{Path: "b.txt", Content: []byte(strings.Repeat("a harmless member ", 40))},
 					),
 				},
 				Want: map[string]harness.Outcome{
-					"a.zip": {In: harness.Quarantine, Malware: datamodel.FilteredFilePath, MaliciousMembers: map[string]datamodel.MalwareReason{"a.exe" + zeroWidthSpace: datamodel.FilteredFilePath}},
+					"a.zip": {In: harness.Quarantine, Malware: datamodel.FilteredFilePath, MaliciousMembers: map[string]datamodel.MalwareReason{"a.exe" + tt.char: datamodel.FilteredFilePath}},
 				},
-			},
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			harness.Run(t, tt.scenario)
-		})
-	}
-}
-
-// A variation selector after the extension does not escape `\.exe$`.
-func TestE2E_aVariationSelectorAfterTheExtensionDoesNotEscapeAForbiddenPath(t *testing.T) {
-	t.Parallel()
-	const variationSelector = "\U0000fe0f"
-	tests := []struct {
-		name     string
-		scenario harness.Scenario
-	}{
-		{
-			name: "a.exe<U+FE0F>",
-			scenario: harness.Scenario{
-				Plugins: map[string]map[string]any{"extract": nil},
-				Config:  harness.PathFilter([]string{`\.exe$`}, nil),
-				Files: []harness.File{
-					archive(t, "v.zip", zipOf,
-						harness.File{Path: "a.exe" + variationSelector, Content: []byte(strings.Repeat("an executable followed by a variation selector ", 40))},
-						harness.File{Path: "b.txt", Content: []byte(strings.Repeat("a harmless member next to it ", 40))},
-					),
-				},
-				Want: map[string]harness.Outcome{
-					"v.zip": {In: harness.Quarantine, Malware: datamodel.FilteredFilePath, MaliciousMembers: map[string]datamodel.MalwareReason{"a.exe" + variationSelector: datamodel.FilteredFilePath}},
-				},
-			},
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			harness.Run(t, tt.scenario)
+			})
 		})
 	}
 }
@@ -345,28 +242,6 @@ func TestE2E_aRestoredArchiveIsDeliveredWithoutBeingListed(t *testing.T) {
 	}
 }
 
-// encrypted7z builds a 7z with the embedded 7-Zip whose headers and content are
-// encrypted with the given password.
-func encrypted7z(t *testing.T, password string, members map[string]string) []byte {
-	t.Helper()
-	bin := sevenZip(t)
-	src := t.TempDir()
-	paths := make([]string, 0, len(members))
-	for name, content := range members {
-		harness.Write(t, filepath.Join(src, name), []byte(content))
-		paths = append(paths, name)
-	}
-	archive := filepath.Join(t.TempDir(), "enc.7z")
-	if out, err := harness.RunCommand(src, bin, append([]string{"a", "-t7z", "-mhe=on", "-p" + password, archive}, paths...)...); err != nil {
-		t.Fatalf("cannot build the archive: %v\n%s", err, out)
-	}
-	raw, err := os.ReadFile(filepath.Clean(archive))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return raw
-}
-
 // A restored 7z whose names cannot be listed (encrypted headers, no
 // known password), with forbidden_paths set, is delivered with the restored
 // mark: it is not listed, not submitted, and carries no error. The same archive
@@ -385,7 +260,7 @@ func TestE2E_aRestoredArchiveWhoseNamesCannotBeListedIsDeliveredRestored(t *test
 				"unanalyzable_policy": map[string]any{"encrypted": "mitigate"},
 				"monitoring":          map[string]any{"period": "2s"},
 			})})
-			archive := encrypted7z(t, tt.password, map[string]string{"a.txt": strings.Repeat("a secret member ", 40)})
+			archive := build7z(t, []string{"-t7z", "-mhe=on", "-p" + tt.password}, map[string]string{"a.txt": strings.Repeat("a secret member ", 40)})
 			in.Expect.Flag(archive)
 			path := in.Drop(t, "secret.7z", archive)
 			id := hcquarantine.ComputeCacheID(path, gmalware.SHA256Hex(archive))

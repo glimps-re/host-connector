@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -15,18 +14,13 @@ import (
 	"github.com/glimps-re/host-connector/test/internal/harness"
 )
 
-// chromePathDeprecated is the warning of the report plugin for a chrome_path
-// left in the configuration.
-const chromePathDeprecated = "chrome_path is deprecated and ignored: the report plugin renders PDFs without a browser; remove it from the configuration"
-
 // With the report plugin, the session report is a PDF that bears the
-// reserved name in the exports, not a JSON file. A chrome_path left in the
-// configuration is ignored with a warning.
+// reserved name in the exports, not a JSON file.
 func TestE2E_sessionReportIsAPDF(t *testing.T) {
 	gm := gmalware.New(t)
 	bad := []byte("a malware that makes a report")
 	gm.MarkMalicious(bad)
-	in := harness.Start(t, gm, harness.Options{Agent: true, Plugins: map[string]map[string]any{"report": {"chrome_path": "/nonexistent/chromium"}}})
+	in := harness.Start(t, gm, harness.Options{Agent: true, Plugins: map[string]map[string]any{"report": {}}})
 	in.Drop(t, "bad.txt", bad)
 	pattern := filepath.Join(in.Export, "tom", datamodel.SessionReportPrefix+"tom-*.pdf")
 	in.WaitFor(t, "the PDF report in the exports", func() bool { return len(harness.GlobOne(t, pattern)) > 0 })
@@ -42,11 +36,8 @@ func TestE2E_sessionReportIsAPDF(t *testing.T) {
 	if err != nil || !bytes.HasPrefix(raw, []byte("%PDF")) {
 		t.Errorf("the report is not a PDF: %v", err)
 	}
-	if slices.Contains(in.Console.ErrorTypes(), "session-report-fallback") {
+	if fallbackEvents(in) > 0 {
 		t.Error("the connector fell back to JSON although the renderer works")
-	}
-	if !in.LogHas(chromePathDeprecated) {
-		t.Error("the log does not warn that chrome_path is deprecated")
 	}
 }
 
@@ -70,26 +61,28 @@ func failingTemplate(t *testing.T) string {
 	return templ
 }
 
-// failedAttempt is logged by the session plugin for each failed generation of
-// a report.
-const failedAttempt = "failed to write the session report, it will be tried again"
-
 // Mirrors
 // TestReportGeneration_aGeneratorThatFailsNTimesGivesTheReportOrTheJSONFallback:
 // a generator that fails is tried again report_retries times, once per tick of
-// the session monitor; when it fails once more the report is not lost: the
+// the session monitor (counted by
+// TestSession_aFailingGeneratorIsRetriedThenTheJSONFallbackIsWritten); when it
+// fails once more the report is not lost: the
 // session writes the JSON fallback under the reserved name, the console is
 // told, and the delivered files are in that report. The template parses at
 // start and fails at every execution; the cases where a later attempt succeeds
 // are covered by the session plugin test above.
 func TestE2E_failingReportGeneratorFallsBackToJSON(t *testing.T) {
 	tests := []struct {
-		name         string
-		retries      int
-		wantAttempts int
+		name    string
+		users   []string
+		session map[string]any
 	}{
-		{name: "one retry", retries: 1, wantAttempts: 2},
-		{name: "3 retries", retries: 3, wantAttempts: 4},
+		{name: "one retry", users: []string{"tom"}, session: map[string]any{"report_retries": 1, "report_timeout": "30s"}},
+		{name: "3 retries", users: []string{"tom"}, session: map[string]any{"report_retries": 3, "report_timeout": "30s"}},
+		// From TestReportGeneration_theFallbackEventIsRaisedOnceForSeveralSessions: the
+		// sessions of several owners whose report cannot be generated each get their
+		// JSON report, and the console is told once. The default report_timeout.
+		{name: "three owners", users: []string{"tom", "jerry", "spike"}, session: map[string]any{"report_retries": 0}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -98,27 +91,29 @@ func TestE2E_failingReportGeneratorFallsBackToJSON(t *testing.T) {
 				Agent: true,
 				Plugins: map[string]map[string]any{
 					"report":  {"template_path": failingTemplate(t)},
-					"session": {"report_retries": tt.retries, "report_timeout": "30s"},
+					"session": tt.session,
 				},
 			})
-			content := []byte("a file whose report cannot be rendered")
-			in.Drop(t, "a.txt", content)
-			in.WaitFor(t, "the JSON fallback", func() bool {
-				return len(harness.GlobOne(t, filepath.Join(in.Export, "tom", datamodel.SessionReportPrefix+"*.json"))) == 1
-			})
-			in.WaitFor(t, "the console to be told", func() bool { return slices.Contains(in.Console.ErrorTypes(), "session-report-fallback") })
+			for _, user := range tt.users {
+				dropAs(t, in, user, "a.txt", []byte("a file of "+user))
+			}
+			for _, user := range tt.users {
+				in.WaitFor(t, "the JSON fallback of "+user, func() bool {
+					return len(harness.GlobOne(t, filepath.Join(in.Export, user, datamodel.SessionReportPrefix+"*.json"))) == 1
+				})
+			}
+			in.WaitFor(t, "the console to be told", func() bool { return fallbackEvents(in) > 0 })
 			in.WaitFor(t, "the delivery", func() bool { return in.InOutput("a.txt") })
-			if reports := harness.GlobOne(t, filepath.Join(in.Export, "tom", "*")); len(reports) != 1 {
-				t.Errorf("exports = %v, want the JSON report only", reports)
+			for _, user := range tt.users {
+				if reports := harness.GlobOne(t, filepath.Join(in.Export, user, "*")); len(reports) != 1 {
+					t.Errorf("exports of %s = %v, want the JSON report only", user, reports)
+				}
+				if got := in.ReportsOf(t, []byte("a file of "+user)); len(got) != 1 {
+					t.Errorf("entries for the file of %s in the fallback = %d, want 1", user, len(got))
+				}
 			}
 			if got := fallbackEvents(in); got != 1 {
 				t.Errorf("%d session-report-fallback events, want 1", got)
-			}
-			if got := in.ReportsOf(t, content); len(got) != 1 {
-				t.Errorf("entries for the file in the fallback = %d, want 1", len(got))
-			}
-			if got := strings.Count(in.Stderr.String(), failedAttempt); got != tt.wantAttempts {
-				t.Errorf("%d failed attempts, want %d: a failure is tried again report_retries times", got, tt.wantAttempts)
 			}
 		})
 	}

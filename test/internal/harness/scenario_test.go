@@ -52,6 +52,7 @@ type state struct {
 	moved       []File // dropped in INPUT, then moved to OUTPUT
 	quarantine  []File
 	zipped      []File // quarantined in a zip container
+	broken      []File // a container of 0 bytes
 	reports     []datamodel.Report
 	lockReports []datamodel.Report
 	consumed    map[string]int // entries an Await saw, by path
@@ -93,14 +94,29 @@ func newRun(t *testing.T, s Scenario, st state) *run {
 		}
 	}
 	for _, f := range st.quarantine {
-		write(t, r.lockPath(f.Path, f.Content), []byte("a tar container"))
+		lock(t, in.Quarantine, hcquarantine.FormatTar, filepath.Join(tom, f.Path), f.Content)
 	}
 	for _, f := range st.zipped {
-		write(t, r.lockPath(f.Path, f.Content), []byte("PK\x03\x04 a zip container"))
+		lock(t, in.Quarantine, hcquarantine.FormatZip, filepath.Join(tom, f.Path), f.Content)
 	}
+	for _, f := range st.broken {
+		write(t, r.lockPath(f.Path, f.Content), nil)
+	}
+	// An entry is of the content of its file, moved to its place in OUTPUT or
+	// quarantined under its ID, unless the case says otherwise.
 	absolute := func(entries []datamodel.Report) []datamodel.Report {
 		for i := range entries {
-			entries[i].Filename = filepath.Join(tom, entries[i].Filename)
+			key := entries[i].Filename
+			entries[i].Filename = filepath.Join(tom, key)
+			if entries[i].SHA256 == "" {
+				entries[i].SHA256 = gmalware.SHA256Hex(r.files[key].Content)
+			}
+			switch {
+			case entries[i].Malicious && entries[i].MitigationID == "":
+				entries[i].MitigationID = r.lockID(key)
+			case !entries[i].Malicious && entries[i].MovedTo == "":
+				entries[i].MovedTo = filepath.Join(in.Output, "tom", key)
+			}
 		}
 		return entries
 	}
@@ -131,6 +147,26 @@ func newRun(t *testing.T, s Scenario, st state) *run {
 		in.Console = console.New(t, nil)
 	}
 	return r
+}
+
+// lock writes the container of the file at path, as the connector does.
+func lock(t *testing.T, dir string, format hcquarantine.Format, path string, content []byte) {
+	t.Helper()
+	q, err := hcquarantine.NewQuarantineHandler(t.Context(), hcquarantine.Config{Location: dir, LockPassword: "infected", Format: format})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = q.Close() }()
+	src := filepath.Join(t.TempDir(), "src")
+	Write(t, src, content)
+	f, err := os.Open(filepath.Clean(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	if _, _, err = q.Quarantine(t.Context(), path, f, gmalware.SHA256Hex(content), []string{"Test.Malware"}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func mkdir(t *testing.T, dir string) {
@@ -233,7 +269,7 @@ func TestRows(t *testing.T) {
 			},
 			state: state{quarantine: []File{badFile}, reports: []datamodel.Report{entryOf("bad.txt", detected), entryOf("bad.txt", nil)}},
 			want: []row{
-				{name: "bad.txt", want: "quarantine / malware:malware-detected", got: "quarantine / malware:malware-detected, clean"},
+				{name: "bad.txt", want: "quarantine / malware:malware-detected", got: `quarantine / malware:malware-detected, clean [mitigation id ""]`},
 				{name: "containers", want: "1", got: "1", ok: true},
 			},
 		},
@@ -407,7 +443,7 @@ func TestRows(t *testing.T) {
 			},
 			want: []row{
 				{name: "clean.txt", want: "output / clean", got: "output / clean", ok: true},
-				{name: "bad.txt", want: "quarantine / malware:malware-detected", got: `quarantine / clean error="503"`},
+				{name: "bad.txt", want: "quarantine / malware:malware-detected", got: `quarantine / clean error="503" [mitigation id ""]`},
 				{name: "containers", want: "1", got: "1", ok: true},
 			},
 		},
@@ -529,6 +565,82 @@ func TestRows(t *testing.T) {
 			},
 		},
 		{
+			name: "a container that does not hold the file",
+			scenario: Scenario{
+				Files: []File{badFile},
+				Want:  map[string]Outcome{"bad.txt": {In: Quarantine, Malware: datamodel.MalwareDetected}},
+			},
+			state: state{broken: []File{badFile}, reports: []datamodel.Report{entryOf("bad.txt", detected)}},
+			want: []row{
+				{name: "bad.txt", want: "quarantine / malware:malware-detected", got: "quarantine (a container that does not name the file) / malware:malware-detected"},
+				{name: "containers", want: "1", got: "1", ok: true},
+			},
+		},
+		{
+			name: "entries about another file",
+			scenario: Scenario{
+				Files: []File{cleanFile, badFile, {Path: "kept.txt", Content: []byte("kept")}},
+				Want: map[string]Outcome{
+					"clean.txt": {In: Output},
+					"bad.txt":   {In: Quarantine, Malware: datamodel.MalwareDetected},
+					"kept.txt":  {In: Input},
+				},
+			},
+			state: state{
+				output: []File{cleanFile}, quarantine: []File{badFile}, input: []File{{Path: "kept.txt", Content: []byte("kept")}},
+				reports: []datamodel.Report{
+					entryOf("clean.txt", func(e *datamodel.Report) { e.MovedTo = "/elsewhere/clean.txt" }),
+					entryOf("bad.txt", func(e *datamodel.Report) { detected(e); e.MitigationID = "abc" }),
+					entryOf("kept.txt", func(e *datamodel.Report) { e.SHA256 = "0123456789abcdef" }),
+				},
+			},
+			want: []row{
+				{name: "clean.txt", want: "output / clean", got: `output / clean [moved to "/elsewhere/clean.txt"]`},
+				{name: "bad.txt", want: "quarantine / malware:malware-detected", got: `quarantine / malware:malware-detected [mitigation id "abc"]`},
+				{name: "kept.txt", want: "input / clean", got: "input / clean [sha256 0123456789ab]"},
+				{name: "containers", want: "1", got: "1", ok: true},
+			},
+		},
+		{
+			name: "a content never submitted",
+			scenario: Scenario{
+				Files: []File{cleanFile, badFile},
+				Want:  map[string]Outcome{"clean.txt": {NotSubmitted: true}, "bad.txt": {NotSubmitted: true}},
+			},
+			state: state{submitted: []File{cleanFile}},
+			want: []row{
+				{name: "clean.txt", want: "0 submission(s)", got: "1 submission(s)"},
+				{name: "bad.txt", want: "0 submission(s)", got: "0 submission(s)", ok: true},
+				{name: "containers", want: "0", got: "0", ok: true},
+			},
+		},
+		{
+			name: "a malicious member too many",
+			scenario: Scenario{
+				Files: []File{archive, cleanFile},
+				Want: map[string]Outcome{
+					"a.zip":     {MaliciousMembers: map[string]datamodel.MalwareReason{"a.exe": datamodel.MalwareDetected}},
+					"clean.txt": {MaliciousMembers: map[string]datamodel.MalwareReason{"in.zip": datamodel.MalwareDetected}},
+				},
+			},
+			state: state{reports: []datamodel.Report{
+				entryOf("a.zip", func(e *datamodel.Report) {
+					e.MaliciousExtractedFiles = []datamodel.ExtractedFile{
+						{FileName: "a.exe", MalwareReason: datamodel.MalwareDetected},
+						{FileName: "b.exe", MalwareReason: datamodel.MalwareDetected},
+					}
+				}),
+				entryOf("clean.txt", func(e *datamodel.Report) {
+					e.MaliciousExtractedFiles = []datamodel.ExtractedFile{{FileName: "in.zip", MalwareReason: datamodel.MalwareDetected, ExtractedFiles: []datamodel.ExtractedFile{{FileName: "in.zip/x.exe", MalwareReason: datamodel.MalwareDetected}}}}
+				}),
+			}},
+			want: []row{
+				{name: "a.zip", want: "malicious members a.exe:malware-detected", got: "malicious members a.exe:malware-detected b.exe:malware-detected"},
+				{name: "clean.txt", want: "malicious members in.zip:malware-detected", got: "malicious members in.zip:malware-detected in.zip/x.exe:malware-detected", ok: true},
+				{name: "containers", want: "0", got: "0", ok: true},
+			},
+		},
+		{
 			name: "a check of every entry",
 			scenario: Scenario{
 				Files: []File{cleanFile},
@@ -561,7 +673,7 @@ func TestRows(t *testing.T) {
 				{name: "clean.txt", ok: true},
 				{name: "containers", want: "0", got: "0", ok: true},
 				{name: "console mitigations", want: `["malware"]`, got: `[]`},
-				{name: "console errors", want: `["host-config-rejected"] among them`, got: `[]`},
+				{name: "console errors", want: `["host-config-rejected"]`, got: `[]`},
 				{name: "console resolutions", want: `[] among them`, got: `[]`, ok: true},
 				{name: "session reports", want: "2", got: "1"},
 				{name: "deep", want: "gone", got: "gone", ok: true},

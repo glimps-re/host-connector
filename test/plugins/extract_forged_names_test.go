@@ -6,7 +6,6 @@ import (
 	"archive/tar"
 	"archive/zip"
 	"bytes"
-	"compress/gzip"
 	"fmt"
 	"strings"
 	"testing"
@@ -51,98 +50,73 @@ func link(typ byte, name, target string) tarMember {
 // mitigateEncrypted quarantines what is taken for an encrypted archive.
 var mitigateEncrypted = map[string]any{"unanalyzable_policy": map[string]any{"encrypted": "mitigate"}}
 
-// From TestExtract_aLinkTargetCannotForgeARefusalOfThePassword: a link target that writes a "Wrong password" line does not make the tar an encrypted archive.
-func TestE2E_aLinkTargetCannotForgeARefusalOfThePassword(t *testing.T) {
+// From TestExtract_aLinkTargetCannotForgeARefusalOfThePassword,
+// TestExtract_aMemberNameCannotForgeARefusalOfThePassword and
+// TestExtract_aSymbolicLinkCannotForgeARefusalOfThePassword: a hard link target, a
+// zip member name that 7-Zip repeats, or a symbolic link target or name that writes
+// a "Wrong password" line does not make the archive an encrypted archive.
+func TestE2E_aForgedLineCannotForgeARefusalOfThePassword(t *testing.T) {
 	t.Parallel()
+	const forged = "\nERROR: Wrong password\nm"
+	var forgedZip bytes.Buffer
+	zw := zip.NewWriter(&forgedZip)
+	for _, m := range []struct{ name, content string }{
+		{"a", "a plain file"},
+		{"a/b\nERROR: Wrong password : z\nx", "payload"},
+		{"evil.exe", "MZ a malware"},
+	} {
+		w, err := zw.CreateHeader(&zip.FileHeader{Name: m.name, Method: zip.Store})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = w.Write([]byte(m.content)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
 	tests := []struct {
 		name    string
+		path    string
 		content []byte
 		want    harness.Outcome
 	}{
 		{
 			name: "a hard link to a missing target with a newline",
+			path: "h.tar",
 			content: tarOf(t,
 				tarMember{header: &tar.Header{Name: "f", Typeflag: tar.TypeReg, Mode: 0o600, Size: 3}, data: "abc"},
-				link(tar.TypeLink, "hl", "missing\nERROR: Wrong password\nm"),
+				link(tar.TypeLink, "hl", "missing"+forged),
 			),
 			want: harness.Outcome{In: harness.Input, Error: errDamagedText},
 		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			harness.Run(t, harness.Scenario{
-				Plugins: map[string]map[string]any{"extract": nil},
-				Config:  mitigateEncrypted,
-				Files:   []harness.File{{Path: "h.tar", Content: tt.content}},
-				Want:    map[string]harness.Outcome{"h.tar": tt.want},
-			})
-		})
-	}
-}
-
-// From TestExtract_aMemberNameCannotForgeARefusalOfThePassword: a member name that 7-Zip repeats with a "Wrong password" line does not make the zip an encrypted archive.
-func TestE2E_aMemberNameCannotForgeARefusalOfThePassword(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name    string
-		members []struct{ name, content string }
-		want    harness.Outcome
-	}{
 		{
-			name: "a member below a file, named with a forged line",
-			members: []struct{ name, content string }{
-				{"a", "a plain file"},
-				{"a/b\nERROR: Wrong password : z\nx", "payload"},
-				{"evil.exe", "MZ a malware"},
-			},
-			want: harness.Outcome{In: harness.Input, Error: errDamagedText},
+			name:    "a zip member below a file, named with a forged line",
+			path:    "forge.zip",
+			content: forgedZip.Bytes(),
+			want:    harness.Outcome{In: harness.Input, Error: errDamagedText},
+		},
+		{
+			name:    "a symbolic link with the line in its target",
+			path:    "h.tar",
+			content: tarOf(t, regular("f", 3), link(tar.TypeSymlink, "s", "../out"+forged)),
+			want:    harness.Outcome{In: harness.Input, Error: errDamagedText},
+		},
+		{
+			name:    "a symbolic link with the line in its name",
+			path:    "h.tar",
+			content: tarOf(t, regular("f", 3), link(tar.TypeSymlink, "s"+forged, "/etc/passwd")),
+			want:    harness.Outcome{In: harness.Input, Error: errDamagedText},
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var buf bytes.Buffer
-			zw := zip.NewWriter(&buf)
-			for _, m := range tt.members {
-				w, err := zw.CreateHeader(&zip.FileHeader{Name: m.name, Method: zip.Store})
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, err = w.Write([]byte(m.content)); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if err := zw.Close(); err != nil {
-				t.Fatal(err)
-			}
 			harness.Run(t, harness.Scenario{
 				Plugins: map[string]map[string]any{"extract": nil},
 				Config:  mitigateEncrypted,
-				Files:   []harness.File{{Path: "forge.zip", Content: buf.Bytes()}},
-				Want:    map[string]harness.Outcome{"forge.zip": tt.want},
-			})
-		})
-	}
-}
-
-// From TestExtract_aSymbolicLinkCannotForgeARefusalOfThePassword: a symbolic link whose target or name writes a "Wrong password" line does not make the tar an encrypted archive.
-func TestE2E_aSymbolicLinkCannotForgeARefusalOfThePassword(t *testing.T) {
-	t.Parallel()
-	const forged = "\nERROR: Wrong password\nm"
-	tests := []struct {
-		name string
-		link tarMember
-		want harness.Outcome
-	}{
-		{name: "in its target", link: link(tar.TypeSymlink, "s", "../out"+forged), want: harness.Outcome{In: harness.Input, Error: errDamagedText}},
-		{name: "in its name", link: link(tar.TypeSymlink, "s"+forged, "/etc/passwd"), want: harness.Outcome{In: harness.Input, Error: errDamagedText}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			harness.Run(t, harness.Scenario{
-				Plugins: map[string]map[string]any{"extract": nil},
-				Config:  mitigateEncrypted,
-				Files:   []harness.File{{Path: "h.tar", Content: tarOf(t, regular("f", 3), tt.link)}},
-				Want:    map[string]harness.Outcome{"h.tar": tt.want},
+				Files:   []harness.File{{Path: tt.path, Content: tt.content}},
+				Want:    map[string]harness.Outcome{tt.path: tt.want},
 			})
 		})
 	}
@@ -211,7 +185,9 @@ func TestE2E_aMemberThatTheArchiveMakesImpossibleIsAnAnomaly(t *testing.T) {
 func TestE2E_anArchiveNamedByTheDepositorIsRunUnderAName(t *testing.T) {
 	t.Parallel()
 	member := harness.File{Path: "a.txt", Content: []byte("a plain member")}
-	he := archive(t, "", headerEncrypted7z, member)
+	he := archive(t, "", func(t *testing.T, m map[string]string) []byte {
+		return build7z(t, []string{"-t7z", "-mhe=on", "-pinfected"}, m)
+	}, member)
 	type row struct {
 		name      string
 		passwords []string
@@ -234,45 +210,6 @@ func TestE2E_anArchiveNamedByTheDepositorIsRunUnderAName(t *testing.T) {
 				Config:  map[string]any{"unanalyzable_policy": map[string]any{"encrypted": "pass"}},
 				Files:   []harness.File{f},
 				Want:    map[string]harness.Outcome{tt.name: tt.want, tt.name + "/a.txt": tt.member},
-			})
-		})
-	}
-}
-
-// From TestExtract_aSingleFileCompressorKeepsTheNameOfItsMember: the member of a gzip is named after the archive.
-func TestE2E_aSingleFileCompressorKeepsTheNameOfItsMember(t *testing.T) {
-	t.Parallel()
-	gzipOf := func(t *testing.T, members map[string]string) []byte {
-		t.Helper()
-		var buf bytes.Buffer
-		zw := gzip.NewWriter(&buf)
-		if _, err := zw.Write([]byte(members["report.txt"])); err != nil {
-			t.Fatal(err)
-		}
-		if err := zw.Close(); err != nil {
-			t.Fatal(err)
-		}
-		return buf.Bytes()
-	}
-	tests := []struct {
-		name   string
-		file   harness.File
-		member string
-		want   harness.Outcome
-	}{
-		{
-			name:   "report.txt.gz",
-			file:   archive(t, "report.txt.gz", gzipOf, harness.File{Path: "report.txt", Content: []byte("the content of the member")}),
-			member: "report.txt.gz/report.txt",
-			want:   harness.Outcome{SubmittedAs: []string{"report.txt.gz/report.txt"}},
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			harness.Run(t, harness.Scenario{
-				Plugins: map[string]map[string]any{"extract": nil},
-				Files:   []harness.File{tt.file},
-				Want:    map[string]harness.Outcome{tt.file.Path: {In: harness.Output}, tt.member: tt.want},
 			})
 		})
 	}

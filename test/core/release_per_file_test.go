@@ -44,11 +44,12 @@ func restoredEntryAt(in *harness.Instance, path string, content []byte) bool {
 	})
 }
 
-// staysReleased checks that the released file at path is still there, intact,
-// over many rescans, and was never quarantined again.
-func staysReleased(t *testing.T, in *harness.Instance, path string, content []byte) {
+// staysReleased checks that the released file at path, once reported again
+// beyond the seen entries, is still there, intact, over many rescans, and was
+// never quarantined again.
+func staysReleased(t *testing.T, in *harness.Instance, path string, content []byte, seen int) {
 	t.Helper()
-	in.StaysInInput(t, path, content)
+	in.StaysInInput(t, path, content, seen)
 	if !in.Gone(in.LockOf(path, content)) {
 		t.Errorf("%s was quarantined again after its release", path)
 	}
@@ -88,6 +89,7 @@ func TestE2E_tomsReleaseDoesNotFreeJerrysCopy(t *testing.T) {
 				in.WaitFor(t, "Tom's file delivered", func() bool { return in.InOutput("bad.txt") })
 			}
 
+			seen := in.EntriesAt(tom, bad)
 			harness.DropAt(t, jerry, bad)
 			in.AwaitQuarantine(t, jerry, bad)
 			if restoredEntryAt(in, jerry, bad) {
@@ -102,7 +104,7 @@ func TestE2E_tomsReleaseDoesNotFreeJerrysCopy(t *testing.T) {
 				}
 				return
 			}
-			staysReleased(t, in, tom, bad)
+			staysReleased(t, in, tom, bad, seen)
 		})
 	}
 }
@@ -138,8 +140,9 @@ func TestE2E_aReleaseHoldsUnderAnotherSpellingOfItsFolder(t *testing.T) {
 			release(t, in, tom, bad)
 			awaitRestoredEntry(t, in, tom, bad)
 
+			seen := in.EntriesAt(tom, bad)
 			in.Restart(t, map[string]any{"paths": []string{tt.spell(in.Input)}})
-			staysReleased(t, in, tom, bad)
+			staysReleased(t, in, tom, bad, seen)
 
 			upper := filepath.Join(in.Input, "Tom", "bad.txt")
 			harness.DropAt(t, upper, bad)
@@ -174,6 +177,7 @@ func TestE2E_aLinkToAReleasedFileReleasesNothing(t *testing.T) {
 			release(t, in, tom, bad)
 			awaitRestoredEntry(t, in, tom, bad)
 
+			seen := in.EntriesAt(tom, bad)
 			link := filepath.Join(in.Input, "tom", "other", "link.txt")
 			if err := os.MkdirAll(filepath.Dir(link), 0o750); err != nil {
 				t.Fatal(err)
@@ -184,10 +188,16 @@ func TestE2E_aLinkToAReleasedFileReleasesNothing(t *testing.T) {
 			if tt.follow {
 				lock := in.LockOf(link, bad)
 				in.WaitFor(t, "the quarantine of the link", func() bool { return !in.Gone(lock) })
+			} else {
+				// The link is ignored without a word: the report of a file beside it
+				// shows the walk reached its folder.
+				probe := filepath.Join(filepath.Dir(link), "probe.txt")
+				content := []byte("a clean file beside the link " + tt.name)
+				harness.DropAt(t, probe, content)
+				in.WaitFor(t, "the report of the file beside the link", func() bool { return in.EntriesAt(probe, content) > 0 })
 			}
-			// Without follow_symlinks the link is ignored without a word: the window
-			// of staysReleased covers many rescans of it.
-			staysReleased(t, in, tom, bad)
+			// The window of staysReleased covers many rescans of the link.
+			staysReleased(t, in, tom, bad, seen)
 			if !tt.follow && !in.Gone(in.LockOf(link, bad)) {
 				t.Error("the link was followed although follow_symlinks is off")
 			}
@@ -244,8 +254,9 @@ func TestE2E_aReleasedFileChangedInPlaceIsANewFile(t *testing.T) {
 			harness.DropAt(t, path, tt.changed)
 			in.AwaitQuarantine(t, path, tt.changed)
 
+			seen := in.EntriesAt(path, released)
 			harness.DropAt(t, path, released)
-			staysReleased(t, in, path, released)
+			staysReleased(t, in, path, released, seen)
 		})
 	}
 }

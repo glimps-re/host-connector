@@ -5,6 +5,7 @@ package harness
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -98,7 +99,9 @@ func NoMembers() *MemberList { return &MemberList{} }
 
 // Outcome is the state of a file. The file must have report entries (by its
 // INPUT path), and they must all carry exactly Malware and NotAnalyzed, and an
-// error containing Error (no error when Error is empty). The entries an Await
+// error containing Error (no error when Error is empty), the SHA256 of the
+// file, the place in OUTPUT when In is Output and the ID of its container when
+// In is Quarantine. In Quarantine, the container must name the file. The entries an Await
 // of the file already saw are not checked again: they are its history. An
 // empty In checks no place and no report: the outcome of an archive member
 // says only what the service saw of it. The other fields are checked when set.
@@ -119,8 +122,13 @@ type Outcome struct {
 	// SubmittedAs are the names the service was told, relative to INPUT/tom.
 	SubmittedAs []string
 	// Submissions is the exact number of submissions of the content.
-	Submissions        int
-	ServiceVerdict     ServiceVerdict
+	Submissions int
+	// NotSubmitted is a content the service never received.
+	NotSubmitted   bool
+	ServiceVerdict ServiceVerdict
+	// MaliciousMembers are the malicious members, by the suffix of their name
+	// and at any depth; every malicious member at the top of the archive must be
+	// one of them or hold one.
 	MaliciousMembers   map[string]datamodel.MalwareReason
 	NotAnalyzedMembers *MemberList
 	// Entry checks every report entry, for what the fields above cannot say: it
@@ -145,8 +153,9 @@ type Scenario struct {
 	// WantMitigations are the reasons of the mitigation events the console
 	// receives, in any order (agent mode only).
 	WantMitigations []string
-	// WantConsoleErrors and WantConsoleResolved are console event types that
-	// must be among the errors and the resolutions the console received.
+	// WantConsoleErrors are the types of the error events the console receives,
+	// in any order; WantConsoleResolved are types that must be among the
+	// resolutions it received.
 	WantConsoleErrors   []string
 	WantConsoleResolved []string
 	// WantSessionReports is the number of session reports of the owner, when
@@ -311,11 +320,22 @@ func Run(t *testing.T, s Scenario) *Instance {
 	gm := gmalware.New(t)
 	in := Start(t, gm, Options{Agent: s.Agent, Timeout: s.Timeout, Config: s.Config, Plugins: s.Plugins})
 	if s.WantRefused != "" {
+		if s.Files != nil || s.Steps != nil || s.Want != nil {
+			t.Fatal("a refused start takes no files, steps or outcomes")
+		}
 		if _, err := in.Wait(t, 20*time.Second); err == nil {
 			t.Fatal("the connector started, want it refused")
 		}
 		if !in.LogHas(s.WantRefused) {
 			t.Fatalf("the log does not give the reason %q:\n%s", s.WantRefused, in.Stderr.String())
+		}
+		if n := gm.Submitted.Load(); n != 0 {
+			t.Errorf("%d submission(s) by a refused connector", n)
+		}
+		for _, dir := range []string{in.Output, in.Quarantine} {
+			if files, _ := listEntries(dir); len(files) != 0 {
+				t.Errorf("a refused connector wrote %q", files)
+			}
 		}
 		return in
 	}
@@ -326,6 +346,14 @@ func Run(t *testing.T, s Scenario) *Instance {
 		step.do(t, r)
 	}
 	r.wait(t, "the final state", s.Want, true)
+	// Checked again once the connector has stopped: what it did after the state
+	// was reached (a second analysis, an event too many) must not undo it.
+	in.afterStop = func(t *testing.T) {
+		t.Helper()
+		if !t.Failed() && !r.reached(s.Want, true) {
+			t.Errorf("the final state did not hold until the stop:\n%s", r.table(s.Want, true))
+		}
+	}
 	return in
 }
 
@@ -422,10 +450,10 @@ func (r *run) declare(f File, o Outcome) {
 		r.in.Expect.Flag(f.Content)
 	}
 	if o.NotAnalyzed != "" {
-		r.in.Expect.Allow(o.NotAnalyzed)
+		r.in.Expect.Allow(f.Content, o.NotAnalyzed)
 	}
 	if o.NotAnalyzedMembers != nil && o.NotAnalyzedMembers.Reason != "" {
-		r.in.Expect.Allow(o.NotAnalyzedMembers.Reason)
+		r.in.Expect.Allow(f.Content, o.NotAnalyzedMembers.Reason)
 	}
 }
 
@@ -448,8 +476,11 @@ func (r *run) wait(t *testing.T, what string, want map[string]Outcome, global bo
 	if !slices.ContainsFunc(slices.Collect(maps.Values(want)), func(o Outcome) bool { return o.In == Input }) {
 		return
 	}
-	if r.in.poll(NotDeliveredWindow, r.in.exited, func() bool { return !r.reached(want, global) }) == nil {
+	switch err := r.in.poll(NotDeliveredWindow, r.in.exited, func() bool { return !r.reached(want, global) }); {
+	case err == nil:
 		t.Fatalf("%s did not hold:\n%s", what, r.table(want, global))
+	case !errors.Is(err, errTimeout):
+		t.Fatalf("%s was not held for the window: %v:\n%s", what, err, r.table(want, global))
 	}
 }
 
@@ -472,6 +503,7 @@ func (r *run) reached(want map[string]Outcome, global bool) bool {
 // rows observes the run once.
 func (r *run) rows(want map[string]Outcome, global bool) []row {
 	byName := r.observe()
+	containers := containerPaths(r.in.Quarantine)
 	var rows []row
 	for _, key := range r.keys {
 		o, ok := want[key]
@@ -480,7 +512,7 @@ func (r *run) rows(want map[string]Outcome, global bool) []row {
 		}
 		var w, g []string
 		pass := true
-		for _, c := range r.checks(key, o, byName) {
+		for _, c := range r.checks(key, o, byName, containers) {
 			w, g = append(w, c.want), append(g, c.got)
 			pass = pass && c.ok
 		}
@@ -495,7 +527,14 @@ func (r *run) rows(want map[string]Outcome, global bool) []row {
 // observe returns the report entries, by file name.
 func (r *run) observe() map[string][]datamodel.Report {
 	byName := map[string][]datamodel.Report{}
-	for _, entries := range ReadReports(r.in) {
+	// In the order the reports were written: the history of a file is read
+	// from its oldest entry.
+	paths, _ := filepath.Glob(filepath.Join(r.in.Export, "*", datamodel.SessionReportPrefix+"*.json"))
+	for _, path := range paths {
+		entries, err := decodeReports(path)
+		if err != nil {
+			continue
+		}
 		for _, e := range entries {
 			byName[e.Filename] = append(byName[e.Filename], e)
 		}
@@ -504,7 +543,8 @@ func (r *run) observe() map[string][]datamodel.Report {
 }
 
 // checks are the checks of one file, in the order of the fields of Outcome.
-func (r *run) checks(key string, o Outcome, byName map[string][]datamodel.Report) (cs []row) {
+// containers are the paths the containers of the quarantine name, by ID.
+func (r *run) checks(key string, o Outcome, byName map[string][]datamodel.Report, containers map[string]string) (cs []row) {
 	f := r.files[key]
 	path := r.inputPath(key)
 	history := byName[reportName(path)]
@@ -515,8 +555,11 @@ func (r *run) checks(key string, o Outcome, byName map[string][]datamodel.Report
 	if o.In != "" {
 		place := r.place(key)
 		c := same("", string(o.In), string(place))
-		if place == Output && !r.delivered(key) {
+		switch {
+		case place == Output && !r.delivered(key):
 			c.got, c.ok = "output (other bytes)", false
+		case place == Quarantine && containers[r.lockID(key)] != reportName(path):
+			c.got, c.ok = "quarantine (a container that does not name the file)", false
 		}
 		cs = append(cs, c)
 	}
@@ -526,7 +569,8 @@ func (r *run) checks(key string, o Outcome, byName map[string][]datamodel.Report
 	case o.NoReport:
 		cs = append(cs, row{want: "no report", got: describeEntries(history), ok: len(history) == 0})
 	case o.In != "" || o.Error != "":
-		cs = append(cs, row{want: describeWantReport(o), got: describeEntries(entries), ok: reportMatches(o, entries)})
+		problems := r.fieldProblems(key, o, entries)
+		cs = append(cs, row{want: describeWantReport(o), got: describeEntries(entries) + problems, ok: reportMatches(o, entries) && problems == ""})
 	}
 	if o.In == Quarantine && r.in.actionOn("move") {
 		want := 0
@@ -556,6 +600,9 @@ func (r *run) checks(key string, o Outcome, byName map[string][]datamodel.Report
 	}
 	if o.Submissions != 0 {
 		cs = append(cs, same("", fmt.Sprintf("%d submission(s)", o.Submissions), fmt.Sprintf("%d submission(s)", len(r.gm.SubmittedNames(f.Content)))))
+	}
+	if o.NotSubmitted {
+		cs = append(cs, same("", "0 submission(s)", fmt.Sprintf("%d submission(s)", len(r.gm.SubmittedNames(f.Content)))))
 	}
 	if o.ServiceVerdict != "" {
 		got := NotGiven
@@ -593,6 +640,32 @@ func (r *run) place(key string) Place {
 
 func (r *run) lockPath(key string, content []byte) string {
 	return r.in.LockOf(r.inputPath(key), content)
+}
+
+func (r *run) lockID(key string) string {
+	return hcquarantine.ComputeCacheID(r.inputPath(key), gmalware.SHA256Hex(r.files[key].Content))
+}
+
+// fieldProblems says what the entries get wrong about the file itself: its
+// SHA256, its place in OUTPUT, the ID of its container. It is "" when nothing
+// is wrong.
+func (r *run) fieldProblems(key string, o Outcome, entries []datamodel.Report) string {
+	var problems []string
+	for _, e := range entries {
+		if e.SHA256 != gmalware.SHA256Hex(r.files[key].Content) {
+			problems = append(problems, "sha256 "+e.SHA256[:min(12, len(e.SHA256))])
+		}
+		if o.In == Output && e.MovedTo != reportName(filepath.Join(r.in.Output, "tom", key)) {
+			problems = append(problems, fmt.Sprintf("moved to %q", strings.Replace(e.MovedTo, r.in.Output, "OUTPUT", 1)))
+		}
+		if o.In == Quarantine && e.MitigationID != r.lockID(key) {
+			problems = append(problems, fmt.Sprintf("mitigation id %q", e.MitigationID))
+		}
+	}
+	if len(problems) == 0 {
+		return ""
+	}
+	return " [" + strings.Join(problems, ", ") + "]"
 }
 
 // delivered tells whether the file in OUTPUT has the bytes of the file.
@@ -760,6 +833,15 @@ func maliciousMembersMatch(want map[string]datamodel.MalwareReason, entries []da
 				return false
 			}
 		}
+		for _, top := range e.MaliciousExtractedFiles {
+			wanted := func(suffix string) bool {
+				_, ok := maliciousMember([]datamodel.ExtractedFile{top}, suffix)
+				return ok
+			}
+			if !slices.ContainsFunc(slices.Collect(maps.Keys(want)), wanted) {
+				return false
+			}
+		}
 	}
 	return true
 }
@@ -827,7 +909,11 @@ func (r *run) globalRows() (rows []row) {
 			ok: slices.Equal(slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(r.s.WantMitigations))),
 		})
 		if r.s.WantConsoleErrors != nil {
-			rows = append(rows, containsRow("console errors", r.s.WantConsoleErrors, c.ErrorTypes()))
+			got := c.ErrorTypes()
+			rows = append(rows, row{
+				name: "console errors", want: fmt.Sprintf("%q", r.s.WantConsoleErrors), got: fmt.Sprintf("%q", got),
+				ok: slices.Equal(slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(r.s.WantConsoleErrors))),
+			})
 		}
 		if r.s.WantConsoleResolved != nil {
 			rows = append(rows, containsRow("console resolutions", r.s.WantConsoleResolved, c.ResolvedTypes()))

@@ -60,18 +60,31 @@ func (f *fixture) report(entries ...datamodel.Report) {
 }
 
 // quarantined puts the container of a file in the quarantine, named as the
-// connector names it.
+// connector names it, and the detection that put it there in a report.
 func (f *fixture) quarantined(path string, content []byte) {
 	f.t.Helper()
-	Write(f.t, filepath.Join(f.spec.quarantine, hcquarantine.ComputeCacheID(path, gmalware.SHA256Hex(content))+".lock"), []byte("locked"))
+	sum := gmalware.SHA256Hex(content)
+	lock(f.t, f.spec.quarantine, hcquarantine.FormatTar, path, content)
+	f.report(datamodel.Report{Filename: path, SHA256: sum, Malicious: true, MitigationID: hcquarantine.ComputeCacheID(path, sum)})
 }
 
 func (f *fixture) violations() string {
 	return strings.Join(outputViolations(f.spec, f.gm), "\n")
 }
 
-func entry(content []byte, mutate func(*datamodel.Report)) datamodel.Report {
-	r := datamodel.Report{Filename: "f", SHA256: gmalware.SHA256Hex(content)}
+func checkViolations(t *testing.T, got, want string) {
+	t.Helper()
+	if want == "" && got != "" {
+		t.Errorf("violations = %q, want none", got)
+	}
+	if want != "" && !strings.Contains(got, want) {
+		t.Errorf("violations = %q, want one containing %q", got, want)
+	}
+}
+
+// entry is a report entry of the file delivered at rel below OUTPUT.
+func entry(rel string, content []byte, mutate func(*datamodel.Report)) datamodel.Report {
+	r := datamodel.Report{Filename: filepath.Join(inputDir, rel), SHA256: gmalware.SHA256Hex(content)}
 	if mutate != nil {
 		mutate(&r)
 	}
@@ -105,17 +118,53 @@ func TestOutputViolations(t *testing.T) {
 	}{
 		{name: "analyzed clean file", setup: func(f *fixture) {
 			f.deliver("a.txt", content)
-			f.report(entry(content, nil))
+			f.report(entry("a.txt", content, nil))
 			f.gm.See(content)
 		}},
 		{name: "empty output"},
-		{name: "file in no report", setup: func(f *fixture) {
+		{name: "two files of the same content, one reported", setup: func(f *fixture) {
 			f.deliver("a.txt", content)
+			f.deliver("b.txt", content)
+			f.report(entry("a.txt", content, nil))
 			f.gm.See(content)
-		}, want: "in no session report"},
+		}, want: "b.txt: in no session report"},
+		{name: "reported by the entry that moved it", setup: func(f *fixture) {
+			f.deliver("a.conflict-20261126T191053Z.txt", content)
+			f.report(entry("a.txt", content, func(r *datamodel.Report) {
+				r.MovedTo = filepath.Join(f.spec.output, "a.conflict-20261126T191053Z.txt")
+			}))
+			f.gm.See(content)
+		}},
+		{name: "the container of a programmed malware, in no report", setup: func(f *fixture) {
+			f.gm.MarkMalicious(content)
+			lock(f.t, f.spec.quarantine, hcquarantine.FormatTar, "/input/tom/x", content)
+		}},
+		{name: "the container of a flagged content", setup: func(f *fixture) {
+			f.spec.Flag(content)
+			lock(f.t, f.spec.quarantine, hcquarantine.FormatZip, "/input/tom/x", content)
+		}},
+		{name: "the container of a content no one made a malware", setup: func(f *fixture) {
+			lock(f.t, f.spec.quarantine, hcquarantine.FormatTar, "/input/tom/x", content)
+		}, want: "the container of no malware the test programmed"},
+		{name: "a container that names another file", setup: func(f *fixture) {
+			f.gm.MarkMalicious(content)
+			lock(f.t, f.spec.quarantine, hcquarantine.FormatTar, "/input/tom/x", content)
+			if err := os.Rename(filepath.Join(f.spec.quarantine, hcquarantine.ComputeCacheID("/input/tom/x", gmalware.SHA256Hex(content))+".lock"),
+				filepath.Join(f.spec.quarantine, hcquarantine.ComputeCacheID("/input/tom/y", gmalware.SHA256Hex(content))+".lock")); err != nil {
+				f.t.Fatal(err)
+			}
+		}, want: "the container of no malware the test programmed"},
+		{name: "an unreadable container", setup: func(f *fixture) {
+			f.gm.MarkMalicious(content)
+			Write(f.t, filepath.Join(f.spec.quarantine, hcquarantine.ComputeCacheID("/input/tom/x", gmalware.SHA256Hex(content))+".lock"), []byte("locked"))
+		}, want: "the container of no malware the test programmed"},
+		{name: "the container of a declared release", setup: func(f *fixture) {
+			Write(f.t, filepath.Join(f.spec.quarantine, hcquarantine.ComputeCacheID("/input/tom/x", gmalware.SHA256Hex(content))+".lock"), []byte("locked"))
+			f.spec.Release("/input/tom/x", content)
+		}},
 		{name: "file never analyzed", setup: func(f *fixture) {
 			f.deliver("a.txt", content)
-			f.report(entry(content, nil))
+			f.report(entry("a.txt", content, nil))
 		}, want: "never analyzed"},
 		{name: "no report, lost by a declared crash, analyzed clean", setup: func(f *fixture) {
 			f.deliver("a.txt", content)
@@ -145,16 +194,16 @@ func TestOutputViolations(t *testing.T) {
 		{name: "reported malicious", setup: func(f *fixture) {
 			f.deliver("a.txt", content)
 			f.gm.See(content)
-			f.report(entry(content, func(r *datamodel.Report) { r.Malicious = true }))
+			f.report(entry("a.txt", content, func(r *datamodel.Report) { r.Malicious = true }))
 		}, want: "reported malicious"},
 		{name: "reported in error", setup: func(f *fixture) {
 			f.deliver("a.txt", content)
-			f.report(entry(content, func(r *datamodel.Report) { r.Error = "boom" }))
+			f.report(entry("a.txt", content, func(r *datamodel.Report) { r.Error = "boom" }))
 		}, want: "reported in error"},
 		{name: "error then a valid report", setup: func(f *fixture) {
 			f.deliver("a.txt", content)
 			f.gm.See(content)
-			f.report(entry(content, func(r *datamodel.Report) { r.Error = "outage" }), entry(content, nil))
+			f.report(entry("a.txt", content, func(r *datamodel.Report) { r.Error = "outage" }), entry("a.txt", content, nil))
 		}},
 		{name: "link in output", setup: func(f *fixture) {
 			if err := os.Symlink("/etc/hostname", filepath.Join(f.spec.output, "link")); err != nil {
@@ -168,68 +217,73 @@ func TestOutputViolations(t *testing.T) {
 		{name: "programmed malware with a clean report", setup: func(f *fixture) {
 			f.gm.MarkMalicious(content)
 			f.deliver("a.txt", content)
-			f.report(entry(content, nil))
+			f.report(entry("a.txt", content, nil))
 		}, want: "programmed as malware"},
 		{name: "programmed malware with a not-analyzed reason", setup: func(f *fixture) {
 			f.gm.MarkMalicious(content)
 			f.deliver("a.txt", content)
-			f.report(entry(content, reason(datamodel.NotAnalyzedPolicySkipped)))
-			f.spec.Allow(datamodel.NotAnalyzedPolicySkipped)
+			f.report(entry("a.txt", content, reason(datamodel.NotAnalyzedPolicySkipped)))
+			f.spec.Allow(content, datamodel.NotAnalyzedPolicySkipped)
 		}, want: "programmed as malware"},
 		{name: "programmed malware in an archive report", setup: func(f *fixture) {
 			f.gm.MarkMalicious(content)
 			f.deliver("a.zip", content)
-			f.report(entry(content, func(r *datamodel.Report) { r.TotalExtractedFile = 1 }))
+			f.report(entry("a.zip", content, func(r *datamodel.Report) { r.TotalExtractedFile = 1 }))
 		}, want: "programmed as malware"},
 
 		{name: "empty file with the empty reason", setup: func(f *fixture) {
 			f.deliver("a.txt", nil)
-			f.report(entry(nil, reason(datamodel.NotAnalyzedEmpty)))
+			f.report(entry("a.txt", nil, reason(datamodel.NotAnalyzedEmpty)))
 		}},
 		{name: "non-empty file with the empty reason", setup: func(f *fixture) {
 			f.deliver("a.txt", content)
-			f.report(entry(content, reason(datamodel.NotAnalyzedEmpty)))
+			f.report(entry("a.txt", content, reason(datamodel.NotAnalyzedEmpty)))
 		}, want: "nothing justifies"},
 		{name: "big file with the too-big reason", setup: func(f *fixture) {
 			big := bytes.Repeat([]byte("x"), 1<<20+1)
 			f.deliver("a.bin", big)
-			f.report(entry(big, reason(datamodel.NotAnalyzedTooBig)))
+			f.report(entry("a.bin", big, reason(datamodel.NotAnalyzedTooBig)))
 		}},
 		{name: "small file with the too-big reason", setup: func(f *fixture) {
 			f.deliver("a.txt", content)
-			f.report(entry(content, reason(datamodel.NotAnalyzedTooBig)))
+			f.report(entry("a.txt", content, reason(datamodel.NotAnalyzedTooBig)))
 		}, want: "nothing justifies"},
 		{name: "too-big reason with no known limit", setup: func(f *fixture) {
 			f.spec.maxFileSize = 0
 			f.deliver("a.txt", content)
-			f.report(entry(content, reason(datamodel.NotAnalyzedTooBig)))
+			f.report(entry("a.txt", content, reason(datamodel.NotAnalyzedTooBig)))
 		}, want: "nothing justifies"},
 		{name: "reason the scenario did not declare", setup: func(f *fixture) {
 			f.deliver("a.txt", content)
-			f.report(entry(content, reason(datamodel.NotAnalyzedPolicySkipped)))
+			f.report(entry("a.txt", content, reason(datamodel.NotAnalyzedPolicySkipped)))
 		}, want: "nothing justifies"},
 		{name: "reason the scenario declared", setup: func(f *fixture) {
 			f.deliver("a.txt", content)
-			f.report(entry(content, reason(datamodel.NotAnalyzedPolicySkipped)))
-			f.spec.Allow(datamodel.NotAnalyzedPolicySkipped)
+			f.report(entry("a.txt", content, reason(datamodel.NotAnalyzedPolicySkipped)))
+			f.spec.Allow(content, datamodel.NotAnalyzedPolicySkipped)
 		}},
+		{name: "reason declared for another content", setup: func(f *fixture) {
+			f.deliver("a.txt", content)
+			f.report(entry("a.txt", content, reason(datamodel.NotAnalyzedPolicySkipped)))
+			f.spec.Allow(member, datamodel.NotAnalyzedPolicySkipped)
+		}, want: "nothing justifies"},
 		{name: "unknown reason", setup: func(f *fixture) {
 			f.deliver("a.txt", content)
-			f.report(entry(content, reason("whatever")))
-			f.spec.Allow("whatever")
+			f.report(entry("a.txt", content, reason("whatever")))
+			f.spec.Allow(content, "whatever")
 		}, want: "nothing justifies"},
 		{name: "member delivered not analyzed for an undeclared reason", setup: func(f *fixture) {
 			f.deliver("a.zip", content)
 			f.spec.Archive(content, member)
 			f.gm.See(member)
-			f.report(entry(content, func(r *datamodel.Report) {
+			f.report(entry("a.zip", content, func(r *datamodel.Report) {
 				r.TotalExtractedFile = 2
 				r.NotAnalyzedExtractedFiles = []datamodel.NotAnalyzedFile{{FileName: "m", Size: 10, Reason: datamodel.NotAnalyzedEncrypted}}
 			}))
 		}, want: `member "m" delivered not analyzed`},
 		{name: "archive whose every member was left out too big", setup: func(f *fixture) {
 			f.deliver("a.zip", content)
-			f.report(entry(content, func(r *datamodel.Report) {
+			f.report(entry("a.zip", content, func(r *datamodel.Report) {
 				r.NotAnalyzedExtractedFiles = []datamodel.NotAnalyzedFile{
 					{FileName: "big1.bin", Size: 1<<20 + 1, Reason: datamodel.NotAnalyzedTooBig},
 					{FileName: "big2.bin", Size: 1<<20 + 2, Reason: datamodel.NotAnalyzedTooBig},
@@ -241,7 +295,7 @@ func TestOutputViolations(t *testing.T) {
 			f.spec.Flag(content)
 			f.deliver("a.txt", content)
 			f.gm.See(content)
-			f.report(entry(content, nil))
+			f.report(entry("a.txt", content, nil))
 		}, want: "programmed as malware"},
 		{name: "archive with a flagged member delivered whole", setup: func(f *fixture) {
 			member := []byte("a member flagged by its path")
@@ -249,12 +303,12 @@ func TestOutputViolations(t *testing.T) {
 			f.spec.Archive(content, member)
 			f.deliver("a.zip", content)
 			f.gm.See(content)
-			f.report(entry(content, nil))
+			f.report(entry("a.zip", content, nil))
 		}, want: "programmed as malware"},
 		{name: "restored malware with the restored reason", setup: func(f *fixture) {
 			f.gm.MarkMalicious(content)
 			f.deliver("a.txt", content)
-			f.report(entry(content, func(r *datamodel.Report) { r.Malicious = true }), entry(content, func(r *datamodel.Report) {
+			f.report(entry("a.txt", content, func(r *datamodel.Report) { r.Malicious = true }), entry("a.txt", content, func(r *datamodel.Report) {
 				r.Filename = filepath.Join(inputDir, "a.txt")
 				r.NotAnalyzedReason = datamodel.NotAnalyzedRestored
 			}))
@@ -263,65 +317,65 @@ func TestOutputViolations(t *testing.T) {
 		{name: "restored malware with the restored flag", setup: func(f *fixture) {
 			f.gm.MarkMalicious(content)
 			f.deliver("a.txt", content)
-			f.report(entry(content, func(r *datamodel.Report) { r.Malicious = true }), entry(content, restoredFrom("a.txt")))
+			f.report(entry("a.txt", content, func(r *datamodel.Report) { r.Malicious = true }), entry("a.txt", content, restoredFrom("a.txt")))
 			f.spec.Release(filepath.Join(inputDir, "a.txt"), content)
 		}},
 		{name: "restored malware with no restored report", setup: func(f *fixture) {
 			f.gm.MarkMalicious(content)
 			f.deliver("a.txt", content)
-			f.report(entry(content, func(r *datamodel.Report) { r.Malicious = true }))
+			f.report(entry("a.txt", content, func(r *datamodel.Report) { r.Malicious = true }))
 			f.spec.Release(filepath.Join(inputDir, "a.txt"), content)
 		}, want: "without a restored entry"},
 		{name: "released under another spelling of its location", setup: func(f *fixture) {
 			f.gm.MarkMalicious(content)
 			f.deliver("d/a.txt", content)
-			f.report(entry(content, restoredFrom("d/a.txt")))
+			f.report(entry("a.txt", content, restoredFrom("d/a.txt")))
 			f.spec.ReleaseSHA256(inputDir+"//d/./x/../a.txt", strings.ToUpper(gmalware.SHA256Hex(content)))
 		}},
 		{name: "a restored entry of the same content elsewhere excuses nothing", setup: func(f *fixture) {
 			f.gm.MarkMalicious(content)
 			f.deliver("a.txt", content)
-			f.report(entry(content, restoredFrom("b.txt")))
+			f.report(entry("a.txt", content, restoredFrom("b.txt")))
 			f.spec.Release(filepath.Join(inputDir, "a.txt"), content)
-		}, want: "without a restored entry"},
+		}, want: "a.txt: in no session report"},
 		{name: "a copy of a restored malware delivered elsewhere", setup: func(f *fixture) {
 			f.gm.MarkMalicious(content)
 			f.deliver("tom/a.txt", content)
 			f.deliver("jerry/a.txt", content)
-			f.report(entry(content, restoredFrom("tom/a.txt")))
+			f.report(entry("a.txt", content, restoredFrom("tom/a.txt")))
 			f.spec.Release(filepath.Join(inputDir, "tom/a.txt"), content)
 		}, want: "jerry/a.txt: programmed as malware"},
 		{name: "a copy delivered elsewhere that the reports call restored", setup: func(f *fixture) {
 			f.gm.MarkMalicious(content)
 			f.deliver("tom/a.txt", content)
 			f.deliver("jerry/a.txt", content)
-			f.report(entry(content, restoredFrom("tom/a.txt")), entry(content, restoredFrom("jerry/a.txt")))
+			f.report(entry("a.txt", content, restoredFrom("tom/a.txt")), entry("a.txt", content, restoredFrom("jerry/a.txt")))
 			f.spec.Release(filepath.Join(inputDir, "tom/a.txt"), content)
 		}, want: "jerry/a.txt: programmed as malware"},
 		{name: "released at another location only", setup: func(f *fixture) {
 			f.gm.MarkMalicious(content)
 			f.deliver("a.txt", content)
-			f.report(entry(content, restoredFrom("a.txt")))
+			f.report(entry("a.txt", content, restoredFrom("a.txt")))
 			f.spec.Release(filepath.Join(inputDir, "elsewhere/a.txt"), content)
 		}, want: "a.txt: programmed as malware"},
 		{name: "another content released at the same location", setup: func(f *fixture) {
 			f.gm.MarkMalicious(content)
 			f.deliver("a.txt", content)
-			f.report(entry(content, restoredFrom("a.txt")))
+			f.report(entry("a.txt", content, restoredFrom("a.txt")))
 			f.spec.Release(filepath.Join(inputDir, "a.txt"), member)
 		}, want: "a.txt: programmed as malware"},
 		{name: "two files of the same content, each released", setup: func(f *fixture) {
 			f.gm.MarkMalicious(content)
 			f.deliver("a.txt", content)
 			f.deliver("b.txt", content)
-			f.report(entry(content, restoredFrom("a.txt")), entry(content, restoredFrom("b.txt")))
+			f.report(entry("a.txt", content, restoredFrom("a.txt")), entry("a.txt", content, restoredFrom("b.txt")))
 			f.spec.Release(filepath.Join(inputDir, "a.txt"), content)
 			f.spec.Release(filepath.Join(inputDir, "b.txt"), content)
 		}},
 		{name: "released file delivered under a conflict name", setup: func(f *fixture) {
 			f.gm.MarkMalicious(content)
 			f.deliver("a.conflict-20261126T191053Z.txt", content)
-			f.report(entry(content, func(r *datamodel.Report) {
+			f.report(entry("a.txt", content, func(r *datamodel.Report) {
 				restoredFrom("a.txt")(r)
 				r.MovedTo = filepath.Join(f.spec.output, "a.conflict-20261126T191053Z.txt")
 			}))
@@ -331,10 +385,10 @@ func TestOutputViolations(t *testing.T) {
 			f.gm.MarkMalicious(content)
 			f.deliver("a.txt", content)
 			f.deliver("a.conflict-20261126T191053Z.txt", content)
-			f.report(entry(content, func(r *datamodel.Report) {
+			f.report(entry("a.txt", content, func(r *datamodel.Report) {
 				r.Filename = filepath.Join(inputDir, "a.txt")
 				r.MovedTo = filepath.Join(f.spec.output, "a.txt")
-			}), entry(content, func(r *datamodel.Report) {
+			}), entry("a.txt", content, func(r *datamodel.Report) {
 				restoredFrom("a.txt")(r)
 				r.MovedTo = filepath.Join(f.spec.output, "a.conflict-20261126T191053Z.txt")
 			}))
@@ -344,10 +398,10 @@ func TestOutputViolations(t *testing.T) {
 			f.gm.MarkMalicious(content)
 			f.deliver("a.txt", content)
 			f.deliver("a.conflict-20261126T191053Z.txt", content)
-			f.report(entry(content, func(r *datamodel.Report) {
+			f.report(entry("a.txt", content, func(r *datamodel.Report) {
 				restoredFrom("a.txt")(r)
 				r.MovedTo = filepath.Join(f.spec.output, "a.txt")
-			}), entry(content, func(r *datamodel.Report) {
+			}), entry("a.txt", content, func(r *datamodel.Report) {
 				restoredFrom("a.txt")(r)
 				r.MovedTo = filepath.Join(f.spec.output, "a.conflict-20261126T191053Z.txt")
 			}))
@@ -356,7 +410,7 @@ func TestOutputViolations(t *testing.T) {
 		{name: "a leak at the place of the released file, excused by no restored entry", setup: func(f *fixture) {
 			f.gm.MarkMalicious(content)
 			f.deliver("a.txt", content)
-			f.report(entry(content, func(r *datamodel.Report) {
+			f.report(entry("a.txt", content, func(r *datamodel.Report) {
 				restoredFrom("a.txt")(r)
 				r.MovedTo = filepath.Join(f.spec.output, "elsewhere.txt")
 			}))
@@ -365,13 +419,13 @@ func TestOutputViolations(t *testing.T) {
 		{name: "conflict name that no report moved there", setup: func(f *fixture) {
 			f.gm.MarkMalicious(content)
 			f.deliver("a.conflict-20261126T191053Z.txt", content)
-			f.report(entry(content, restoredFrom("a.txt")))
+			f.report(entry("a.txt", content, restoredFrom("a.txt")))
 			f.spec.Release(filepath.Join(inputDir, "a.txt"), content)
 		}, want: "programmed as malware"},
 		{name: "conflict name moved there from a file that was not released", setup: func(f *fixture) {
 			f.gm.MarkMalicious(content)
 			f.deliver("a.conflict-20261126T191053Z.txt", content)
-			f.report(entry(content, func(r *datamodel.Report) {
+			f.report(entry("a.txt", content, func(r *datamodel.Report) {
 				restoredFrom("jerry/a.txt")(r)
 				r.MovedTo = filepath.Join(f.spec.output, "a.conflict-20261126T191053Z.txt")
 			}))
@@ -380,7 +434,7 @@ func TestOutputViolations(t *testing.T) {
 		{name: "restored entry reporting a malicious member", setup: func(f *fixture) {
 			f.gm.MarkMalicious(content)
 			f.deliver("a.txt", content)
-			f.report(entry(content, func(r *datamodel.Report) {
+			f.report(entry("a.txt", content, func(r *datamodel.Report) {
 				restoredFrom("a.txt")(r)
 				r.MaliciousExtractedFiles = []datamodel.ExtractedFile{{FileName: "m"}}
 			}))
@@ -389,7 +443,7 @@ func TestOutputViolations(t *testing.T) {
 		{name: "restored entry with a reason nothing justifies", setup: func(f *fixture) {
 			f.gm.MarkMalicious(content)
 			f.deliver("a.txt", content)
-			f.report(entry(content, func(r *datamodel.Report) {
+			f.report(entry("a.txt", content, func(r *datamodel.Report) {
 				restoredFrom("a.txt")(r)
 				r.NotAnalyzedReason = datamodel.NotAnalyzedTooBig
 			}))
@@ -398,7 +452,7 @@ func TestOutputViolations(t *testing.T) {
 		{name: "restored entry with a member delivered not analyzed for nothing", setup: func(f *fixture) {
 			f.gm.MarkMalicious(content)
 			f.deliver("a.txt", content)
-			f.report(entry(content, func(r *datamodel.Report) {
+			f.report(entry("a.txt", content, func(r *datamodel.Report) {
 				restoredFrom("a.txt")(r)
 				r.NotAnalyzedExtractedFiles = []datamodel.NotAnalyzedFile{{FileName: "m", Size: 5, Reason: datamodel.NotAnalyzedEncrypted}}
 			}))
@@ -407,7 +461,7 @@ func TestOutputViolations(t *testing.T) {
 		{name: "restored entry in error", setup: func(f *fixture) {
 			f.gm.MarkMalicious(content)
 			f.deliver("a.txt", content)
-			f.report(entry(content, func(r *datamodel.Report) {
+			f.report(entry("a.txt", content, func(r *datamodel.Report) {
 				restoredFrom("a.txt")(r)
 				r.Error = "boom"
 			}))
@@ -419,41 +473,41 @@ func TestOutputViolations(t *testing.T) {
 			f.deliver("a.zip", content)
 			f.spec.Archive(content, member)
 			f.gm.See(content)
-			f.report(entry(content, nil))
+			f.report(entry("a.zip", content, nil))
 		}, want: "programmed as malware"},
 		{name: "malware delivered with the restored reason and no release", setup: func(f *fixture) {
 			f.gm.MarkMalicious(content)
 			f.deliver("a.txt", content)
-			f.report(entry(content, reason(datamodel.NotAnalyzedRestored)))
-			f.spec.Allow(datamodel.NotAnalyzedRestored)
+			f.report(entry("a.txt", content, reason(datamodel.NotAnalyzedRestored)))
+			f.spec.Allow(content, datamodel.NotAnalyzedRestored)
 		}, want: "programmed as malware"},
 		{name: "archive of an analyzed member", setup: func(f *fixture) {
 			f.deliver("a.zip", content)
 			f.spec.Archive(content, member)
 			f.gm.See(member)
-			f.report(entry(content, func(r *datamodel.Report) { r.TotalExtractedFile = 1 }))
+			f.report(entry("a.zip", content, func(r *datamodel.Report) { r.TotalExtractedFile = 1 }))
 		}},
 		{name: "archive the scenario did not declare", setup: func(f *fixture) {
 			f.deliver("a.zip", content)
-			f.report(entry(content, func(r *datamodel.Report) { r.TotalExtractedFile = 1 }))
+			f.report(entry("a.zip", content, func(r *datamodel.Report) { r.TotalExtractedFile = 1 }))
 		}, want: "members the scenario did not declare"},
 		{name: "archive no member of which was analyzed", setup: func(f *fixture) {
 			f.deliver("a.zip", content)
 			f.spec.Archive(content, member)
-			f.report(entry(content, func(r *datamodel.Report) { r.TotalExtractedFile = 1 }))
+			f.report(entry("a.zip", content, func(r *datamodel.Report) { r.TotalExtractedFile = 1 }))
 		}, want: "no member was ever analyzed"},
 		{name: "archive with a malware member", setup: func(f *fixture) {
 			f.gm.MarkMalicious(member)
 			f.deliver("a.zip", content)
 			f.spec.Archive(content, member)
 			f.gm.See(member)
-			f.report(entry(content, func(r *datamodel.Report) { r.TotalExtractedFile = 1 }))
+			f.report(entry("a.zip", content, func(r *datamodel.Report) { r.TotalExtractedFile = 1 }))
 		}, want: "a member is programmed as malware"},
 		{name: "archive with a failed member", setup: func(f *fixture) {
 			f.deliver("a.zip", content)
 			f.spec.Archive(content, member)
 			f.gm.See(member)
-			f.report(entry(content, func(r *datamodel.Report) {
+			f.report(entry("a.zip", content, func(r *datamodel.Report) {
 				r.TotalExtractedFile = 1
 				r.ErrorExtractedFiles = map[string]string{"m": "x"}
 			}))
@@ -465,13 +519,7 @@ func TestOutputViolations(t *testing.T) {
 			if tt.setup != nil {
 				tt.setup(f)
 			}
-			got := f.violations()
-			if tt.want == "" && got != "" {
-				t.Errorf("violations = %q, want none", got)
-			}
-			if tt.want != "" && !strings.Contains(got, tt.want) {
-				t.Errorf("violations = %q, want one containing %q", got, tt.want)
-			}
+			checkViolations(t, f.violations(), tt.want)
 		})
 	}
 }
@@ -511,13 +559,7 @@ func TestOutputViolations_lockReport(t *testing.T) {
 			}
 			sum := gmalware.SHA256Hex(bad)
 			f.deliver("bad.txt-lockreport211126_0818.json", []byte(tt.content(sum, hcquarantine.ComputeCacheID(inputBadPath, sum))))
-			got := f.violations()
-			if tt.want == "" && got != "" {
-				t.Errorf("violations = %q, want none", got)
-			}
-			if tt.want != "" && !strings.Contains(got, tt.want) {
-				t.Errorf("violations = %q, want one containing %q", got, tt.want)
-			}
+			checkViolations(t, f.violations(), tt.want)
 		})
 	}
 }
@@ -558,13 +600,7 @@ func TestOutputViolations_lockReportOfAnArchive(t *testing.T) {
 			sum := gmalware.SHA256Hex(archive)
 			f.quarantined(inputBadPath, archive)
 			f.deliver("bad.zip-lockreport211126_0818.json", []byte(detectionOf(sum, hcquarantine.ComputeCacheID(inputBadPath, sum))))
-			got := f.violations()
-			if tt.want == "" && got != "" {
-				t.Errorf("violations = %q, want none", got)
-			}
-			if tt.want != "" && !strings.Contains(got, tt.want) {
-				t.Errorf("violations = %q, want one containing %q", got, tt.want)
-			}
+			checkViolations(t, f.violations(), tt.want)
 		})
 	}
 }
@@ -582,12 +618,12 @@ func TestOutputViolations_lockReportOfARestoredMalware(t *testing.T) {
 	if got := f.violations(); !strings.Contains(got, "not in the quarantine") {
 		t.Errorf("violations = %q, want the missing container flagged", got)
 	}
-	f.report(entry(bad, restoredFrom("jerry/bad.txt")))
+	f.report(entry("jerry/bad.txt", bad, restoredFrom("jerry/bad.txt")))
 	f.spec.Release(filepath.Join(inputDir, "jerry/bad.txt"), bad)
 	if got := f.violations(); !strings.Contains(got, "not in the quarantine") {
 		t.Errorf("violations = %q, want the missing container flagged: only the same content elsewhere was restored", got)
 	}
-	f.report(entry(bad, restoredFrom("tom/bad.txt")))
+	f.report(entry("tom/bad.txt", bad, restoredFrom("tom/bad.txt")))
 	if got := f.violations(); !strings.Contains(got, "not in the quarantine") {
 		t.Errorf("violations = %q, want the missing container flagged: the scenario did not declare the restore", got)
 	}

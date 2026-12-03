@@ -28,7 +28,7 @@ func TestPrepare_moveDestinationHostileLayouts(t *testing.T) {
 		return p
 	}
 	openDest := mk("open", 0o777)
-	stickyDest := mk("sticky", 0o1777)
+	stickyDest := mk("sticky", 0o777|os.ModeSticky)
 	groupAncestor := mk("g", 0o775)
 	worldAncestor := mk("w", 0o777)
 	mk(filepath.Join("w", "inner"), 0o700)

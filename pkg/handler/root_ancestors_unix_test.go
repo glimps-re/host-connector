@@ -15,7 +15,7 @@ import (
 
 // groupSharedMode is a setgid share its group writes (/srv/share). A constant:
 // gosec flags a literal mode above 0600.
-const groupSharedMode os.FileMode = 0o2775
+const groupSharedMode = 0o775 | os.ModeSetgid
 
 func TestRootUnderUnsafeAncestorRefused(t *testing.T) {
 	base := trustedtest.Base(t, pathutil.CheckRootAncestors)

@@ -29,7 +29,7 @@ func TestCheckTrustedAncestors(t *testing.T) {
 	private := mk("private", 0o750)
 	shared := mk("shared", 0o770)
 	open := mk("open", 0o777)
-	sticky := mk("sticky", 0o1777)
+	sticky := mk("sticky", 0o777|os.ModeSticky)
 	link := filepath.Join(base, "link")
 	if err := os.Symlink(private, link); err != nil {
 		t.Fatal(err)

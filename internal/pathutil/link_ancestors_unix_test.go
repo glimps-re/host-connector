@@ -136,6 +136,9 @@ func TestAncestorChecksSystemLinkUnderShareAsRoot(t *testing.T) {
 			if err := os.Chmod(filepath.Join(share, "cur"), systemDir); err != nil {
 				t.Fatal(err)
 			}
+			if err := c.base(path); err != nil {
+				t.Fatalf("below a root link in a root folder of a private share: %v", err)
+			}
 			if err := os.Chmod(share, openToAll); err != nil {
 				t.Fatal(err)
 			}

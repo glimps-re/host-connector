@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,11 +27,11 @@ func TestCheckRootAncestors(t *testing.T) {
 		}
 		return p
 	}
-	share := mk(0o2775, "share")
+	share := mk(groupWritable|os.ModeSetgid, "share")
 	mk(privateMode, "share", "in")
 	mk(0o777, "share", "dept")
 	mk(privateMode, "share", "dept", "in")
-	sticky := mk(0o1777, "sticky")
+	sticky := mk(openToAll|os.ModeSticky, "sticky")
 	mk(privateMode, "sticky", "alice", "in")
 	link := filepath.Join(base, "link")
 	if err := os.Symlink(share, link); err != nil {
@@ -89,10 +90,14 @@ func TestCheckRootAncestorsStickyParentOwner(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("chown needs root")
 	}
-	if err := os.Chown(own, 65534, 65534); err != nil {
+	if err := os.Chown(own, foreignUID, foreignUID); err != nil {
 		t.Fatal(err)
 	}
-	if err := CheckRootAncestors(filepath.Join(own, "in")); !errors.Is(err, ErrUnsafeAncestor) {
+	err := CheckRootAncestors(filepath.Join(own, "in"))
+	if !errors.Is(err, ErrUnsafeAncestor) {
 		t.Fatalf("a parent of another account in /tmp = %v, want ErrUnsafeAncestor", err)
+	}
+	if msg := err.Error(); !strings.Contains(msg, "sticky folder its owner can rename it out of") || strings.Contains(msg, "placed directly") {
+		t.Errorf("error %q: want the sticky-parent refusal, without the watched-path fix", msg)
 	}
 }

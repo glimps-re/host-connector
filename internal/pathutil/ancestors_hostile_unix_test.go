@@ -81,14 +81,14 @@ func TestCheckTrustedAncestors_hostileLayouts(t *testing.T) {
 			t.Skip("as root the folder is root's")
 		}
 		base := privateBase(t)
-		wantUnsafe(t, filepath.Join(mkdirMode(t, filepath.Join(base, "s"), 0o1777), "dest"))
+		wantUnsafe(t, filepath.Join(mkdirMode(t, filepath.Join(base, "s"), 0o777|os.ModeSticky), "dest"))
 	})
 	t.Run("sticky but group-writable folder of the account (1770)", func(t *testing.T) {
 		if os.Geteuid() == 0 {
 			t.Skip("as root the folder is root's")
 		}
 		base := privateBase(t)
-		wantUnsafe(t, filepath.Join(mkdirMode(t, filepath.Join(base, "s"), 0o1770), "a", "dest"))
+		wantUnsafe(t, filepath.Join(mkdirMode(t, filepath.Join(base, "s"), 0o770|os.ModeSticky), "a", "dest"))
 	})
 	t.Run("the destination is a dangling link", func(t *testing.T) {
 		base := privateBase(t)
@@ -122,11 +122,11 @@ func TestCheckTrustedAncestors_hostileLayouts(t *testing.T) {
 	t.Run("the destination itself open to its consumers (0777, sticky)", func(t *testing.T) {
 		base := privateBase(t)
 		wantSafe(t, mkdirMode(t, filepath.Join(base, "d1"), 0o777))
-		wantSafe(t, mkdirMode(t, filepath.Join(base, "d2"), 0o1777))
+		wantSafe(t, mkdirMode(t, filepath.Join(base, "d2"), 0o777|os.ModeSticky))
 	})
 	t.Run("the destination itself owned by another group and group-writable", func(t *testing.T) {
 		base := privateBase(t)
-		wantSafe(t, mkdirMode(t, filepath.Join(base, "d"), 0o2775))
+		wantSafe(t, mkdirMode(t, filepath.Join(base, "d"), 0o775|os.ModeSetgid))
 	})
 	t.Run("deep missing tree below a private folder", func(t *testing.T) {
 		base := privateBase(t)
@@ -188,7 +188,7 @@ func TestCheckTrustedAncestors_ancestorOfAnotherAccount(t *testing.T) {
 	}
 	base := privateBase(t)
 	other := mkdirMode(t, filepath.Join(base, "other"), 0o755)
-	if err := os.Lchown(other, 65534, 65534); err != nil {
+	if err := os.Lchown(other, foreignUID, foreignUID); err != nil {
 		t.Fatal(err)
 	}
 	wantUnsafe(t, filepath.Join(other, "dest"))

@@ -216,13 +216,36 @@ func (sze *sevenZipExtract) recoverableAnomaly(anomalies *[]string, step string,
 // sevenZipSignature starts every 7z archive.
 var sevenZipSignature = []byte{'7', 'z', 0xBC, 0xAF, 0x27, 0x1C}
 
+// szddSignature starts every SZDD (MsLZ) file.
+var szddSignature = []byte{'S', 'Z', 'D', 'D', 0x88, 0xF0, 0x27, 0x33}
+
+// errRefusedSZDD is an SZDD file that 7z refuses to open. 7-Zip 26.06 refuses one
+// whose header announces more than 2^31 bytes, even with -tMsLZ; handled as no
+// archive, a size forged past that bound would have its content analyzed
+// compressed, so it is damaged, as when 7-Zip opened it and failed on its data.
+// An SZDD whose header is cut or has another mode byte than 'A' is refused, so
+// damaged, as well.
+var errRefusedSZDD = fmt.Errorf("%w: 7z refuses to open the SZDD file", plugins.ErrArchiveAnomaly)
+
 // listRun runs one listing into a fresh sink. A file that 7z calls no archive but
 // that starts with the 7z signature is listed again as a 7z, so that a renamed
-// 7z that is cut shows its damage.
+// 7z that is cut shows its damage; one that starts with the SZDD signature is
+// errRefusedSZDD. When the head of the file cannot be read, that failure is
+// returned (the host's: retried), never ErrUnsupportedFormat: a file made
+// unreadable after the refusal must not pass as no archive.
 func (sze *sevenZipExtract) listRun(ctx context.Context, pwd string, args []string, archivePath string, sink *listSink) error {
 	sink.reset()
 	_, err := sze.runStream(ctx, pwd, args, sink.scan, archivePath)
-	if !errors.Is(err, ErrUnsupportedFormat) || !isSevenZipFile(archivePath, sze.logger) {
+	if !errors.Is(err, ErrUnsupportedFormat) {
+		return err
+	}
+	head, headErr := fileHead(archivePath, max(len(szddSignature), len(sevenZipSignature)), sze.logger)
+	switch {
+	case headErr != nil:
+		return headErr
+	case bytes.HasPrefix(head, szddSignature):
+		return errRefusedSZDD
+	case !bytes.HasPrefix(head, sevenZipSignature):
 		return err
 	}
 	sink.reset()
@@ -230,23 +253,43 @@ func (sze *sevenZipExtract) listRun(ctx context.Context, pwd string, args []stri
 	return err
 }
 
-// isSevenZipFile tells whether the file at path starts with the 7z signature; a
-// file that cannot be read does not.
-func isSevenZipFile(path string, logger *slog.Logger) bool {
-	f, err := os.Open(filepath.Clean(path)) //nolint:gosec // G703: path is the link the plugin made (stage) in its private work directory, toward the file 7z reads; os.OpenRoot cannot follow it
+// openStat opens the file at path for reading, followed if it is a link, and
+// gives its information. O_NONBLOCK: a FIFO put in place of the file must not
+// hang the open; whoever reads must check that the file is regular.
+func openStat(path string) (*os.File, os.FileInfo, error) {
+	f, err := os.OpenFile(filepath.Clean(path), os.O_RDONLY|syscall.O_NONBLOCK, 0) //nolint:gosec // G703: path is the plugin's link (stage) in its private work directory; os.OpenRoot cannot follow it
 	if err != nil {
-		return false
+		return nil, nil, fmt.Errorf("cannot open the archive: %w", err)
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, nil, errors.Join(fmt.Errorf("cannot read the archive: %w", err), f.Close())
+	}
+	return f, fi, nil
+}
+
+// fileHead gives the first n bytes of the file at path, fewer for a shorter file.
+// Any other failure to open or read it is an error, and so is a file that is not
+// regular: a FIFO with a writer would block the read for ever.
+func fileHead(path string, n int, logger *slog.Logger) ([]byte, error) {
+	f, fi, err := openStat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, errors.Join(fmt.Errorf("the archive is not a regular file (%s)", fi.Mode().Type()), f.Close())
 	}
 	defer func() {
 		if e := f.Close(); e != nil {
 			logger.Warn("cannot close an archive after reading its signature", slog.String("error", e.Error()))
 		}
 	}()
-	head := make([]byte, len(sevenZipSignature))
-	if _, err = io.ReadFull(f, head); err != nil {
-		return false
+	head := make([]byte, n)
+	read, err := io.ReadFull(f, head)
+	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("cannot read the signature of the archive: %w", err)
 	}
-	return bytes.Equal(head, sevenZipSignature)
+	return head[:read], nil
 }
 
 // list streams the listing of the archive into sink, trying each password in

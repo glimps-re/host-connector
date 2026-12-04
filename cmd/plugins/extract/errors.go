@@ -67,7 +67,7 @@ var (
 	// the archive, when the headers themselves are encrypted (the second spelling
 	// is p7zip 16.02's). encryptionHintLabels only suggest an encryption: 7z uses
 	// them for a corrupted member as well, or for a compression it does not know.
-	// Both lists rely on 7-Zip 25.01 printing a newline of a member name as "_" in
+	// Both lists rely on 7-Zip 26.06 printing a newline of a member name as "_" in
 	// these lines (pinned by a test on the real binary): a name cannot write a line.
 	wrongPasswordLabels = []string{"Wrong password"}
 	encryptedOpenLines  = []string{

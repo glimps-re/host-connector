@@ -171,7 +171,7 @@ func TestProve_realBinaryAnswersTheKnownAnswer(t *testing.T) {
 
 // refListing is the listing of the reference archive as a supported 7z prints it.
 const refListing = `
-7-Zip (z) 25.01 (x64)
+7-Zip (z) 26.06 (x64)
 
 Listing archive: %ARCHIVE%
 
@@ -198,7 +198,7 @@ Warnings: 1
 // refTechnical is the technical listing (-slt) of the reference archive as a
 // supported 7z prints it.
 const refTechnical = `
-7-Zip (z) 25.01 (x64)
+7-Zip (z) 26.06 (x64)
 
 Listing archive: %ARCHIVE%
 
@@ -265,21 +265,23 @@ func TestProve_fakeBinaries(t *testing.T) {
 		wantErr     string
 		wantUnavail bool
 	}{
-		{name: "behaves like a supported version", banner: "7-Zip (z) 25.01 (x64)", listing: refListing, extract: goodExtract},
+		{name: "behaves like a supported version", banner: "7-Zip (z) 26.06 (x64)", listing: refListing, extract: goodExtract},
 		{name: "no banner", banner: "hello", listing: refListing, extract: goodExtract, wantErr: "banner"},
-		{name: "older 7-Zip with the same listing", banner: "7-Zip (z) 24.09 (x64)", listing: refListing, extract: goodExtract, wantErr: "25.01"},
-		{name: "7-Zip 25.00", banner: "7-Zip (z) 25.00 (x64)", listing: refListing, extract: goodExtract, wantErr: "25.01"},
-		{name: "newer 7-Zip", banner: "7-Zip (z) 26.02 (x64)", listing: refListing, extract: goodExtract},
-		{name: "no Tail Size", banner: "7-Zip (z) 25.01 (x64)", listing: strings.NewReplacer("Tail Size = 28\n", "", "WARNINGS:\nThere are data after the end of archive\n", "", "Warnings: 1\n", "").Replace(refListing), extract: goodExtract, wantErr: "Tail Size"},
-		{name: "names not sanitized", banner: "7-Zip (z) 25.01 (x64)", listing: refListing, extract: goodExtract + `; printf H > "$out/evil_1.exe"`, wantErr: "sanitize"},
-		{name: "shifted columns", banner: "7-Zip (z) 25.01 (x64)", listing: strings.ReplaceAll(refListing, "....A            1", "....A  x         1"), extract: goodExtract, wantErr: "not supported"},
-		{name: "no separator line", banner: "7-Zip (z) 25.01 (x64)", listing: strings.Replace(refListing, "------------------- ----- ------------ ------------  ------------------------\n2026", "2026", 1), extract: goodExtract, wantErr: "not supported"},
-		{name: "technical listing without Tail Size", banner: "7-Zip (z) 25.01 (x64)", listing: refListing, extract: goodExtract, technical: strings.NewReplacer("Tail Size = 28\n", "", "WARNINGS:\nThere are data after the end of archive\n", "").Replace(refTechnical), wantErr: "does not report data attached"},
-		{name: "technical listing without Encrypted lines", banner: "7-Zip (z) 25.01 (x64)", listing: refListing, extract: goodExtract, technical: strings.ReplaceAll(refTechnical, "Encrypted = -\n", ""), wantErr: "Encrypted = -"},
-		{name: "technical listing that says a member is encrypted", banner: "7-Zip (z) 25.01 (x64)", listing: refListing, extract: goodExtract, technical: strings.Replace(refTechnical, "Encrypted = -", "Encrypted = +", 1), wantErr: "Encrypted = -"},
-		{name: "technical listing with another member count", banner: "7-Zip (z) 25.01 (x64)", listing: refListing, extract: goodExtract, technical: strings.Replace(refTechnical, "Path = evil_.exe\nSize = 1\nEncrypted = -\n", "", 1), wantErr: "technical listing"},
-		{name: "technical listing without members", banner: "7-Zip (z) 25.01 (x64)", listing: refListing, extract: goodExtract, technical: "Path = reference.7z\nType = 7z\nTail Size = 28\n", wantErr: "technical listing"},
-		{name: "wrong member count", banner: "7-Zip (z) 25.01 (x64)", listing: strings.Replace(refListing, "2026-11-20 10:07:18 ....A            1            1  evil_.exe\n", "", 1), extract: goodExtract, wantErr: "not supported"},
+		{name: "older 7-Zip with the same listing", banner: "7-Zip (z) 24.09 (x64)", listing: refListing, extract: goodExtract, wantErr: "26.00"},
+		{name: "7-Zip 25.01", banner: "7-Zip (z) 25.01 (x64)", listing: refListing, extract: goodExtract, wantErr: "26.00"},
+		{name: "7-Zip 25.99", banner: "7-Zip (z) 25.99 (x64)", listing: refListing, extract: goodExtract, wantErr: "26.00"},
+		{name: "7-Zip 26.00", banner: "7-Zip (z) 26.00 (x64)", listing: refListing, extract: goodExtract},
+		{name: "newer 7-Zip", banner: "7-Zip (z) 27.01 (x64)", listing: refListing, extract: goodExtract},
+		{name: "no Tail Size", banner: "7-Zip (z) 26.06 (x64)", listing: strings.NewReplacer("Tail Size = 28\n", "", "WARNINGS:\nThere are data after the end of archive\n", "", "Warnings: 1\n", "").Replace(refListing), extract: goodExtract, wantErr: "Tail Size"},
+		{name: "names not sanitized", banner: "7-Zip (z) 26.06 (x64)", listing: refListing, extract: goodExtract + `; printf H > "$out/evil_1.exe"`, wantErr: "sanitize"},
+		{name: "shifted columns", banner: "7-Zip (z) 26.06 (x64)", listing: strings.ReplaceAll(refListing, "....A            1", "....A  x         1"), extract: goodExtract, wantErr: "not supported"},
+		{name: "no separator line", banner: "7-Zip (z) 26.06 (x64)", listing: strings.Replace(refListing, "------------------- ----- ------------ ------------  ------------------------\n2026", "2026", 1), extract: goodExtract, wantErr: "not supported"},
+		{name: "technical listing without Tail Size", banner: "7-Zip (z) 26.06 (x64)", listing: refListing, extract: goodExtract, technical: strings.NewReplacer("Tail Size = 28\n", "", "WARNINGS:\nThere are data after the end of archive\n", "").Replace(refTechnical), wantErr: "does not report data attached"},
+		{name: "technical listing without Encrypted lines", banner: "7-Zip (z) 26.06 (x64)", listing: refListing, extract: goodExtract, technical: strings.ReplaceAll(refTechnical, "Encrypted = -\n", ""), wantErr: "Encrypted = -"},
+		{name: "technical listing that says a member is encrypted", banner: "7-Zip (z) 26.06 (x64)", listing: refListing, extract: goodExtract, technical: strings.Replace(refTechnical, "Encrypted = -", "Encrypted = +", 1), wantErr: "Encrypted = -"},
+		{name: "technical listing with another member count", banner: "7-Zip (z) 26.06 (x64)", listing: refListing, extract: goodExtract, technical: strings.Replace(refTechnical, "Path = evil_.exe\nSize = 1\nEncrypted = -\n", "", 1), wantErr: "technical listing"},
+		{name: "technical listing without members", banner: "7-Zip (z) 26.06 (x64)", listing: refListing, extract: goodExtract, technical: "Path = reference.7z\nType = 7z\nTail Size = 28\n", wantErr: "technical listing"},
+		{name: "wrong member count", banner: "7-Zip (z) 26.06 (x64)", listing: strings.Replace(refListing, "2026-11-20 10:07:18 ....A            1            1  evil_.exe\n", "", 1), extract: goodExtract, wantErr: "not supported"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -447,13 +449,18 @@ func TestStartRetryingBusy(t *testing.T) {
 
 func TestCheckBanner(t *testing.T) {
 	tests := map[string]bool{
-		"7-Zip (z) 25.01 (x64) : Copyright": true,
-		"7-Zip 25.01 (x64)":                 true,
+		"7-Zip (z) 26.06 (x64) : Copyright": true,
+		"7-Zip 26.06 (x64)":                 true,
 		"7-Zip (a) 26.00":                   true,
+		"7-Zip (z) 27.00":                   true,
+		"7-Zip (z) 27.13 (arm64)":           true,
+		"7-Zip (z) 25.99 (x64)":             false,
+		"7-Zip (z) 25.01 (x64) : Copyright": false,
 		"7-Zip (z) 24.09 (x64)":             false,
-		"7-Zip (z) 25.00":                   false,
 		"7-Zip (z) 9.20":                    false,
 		"p7zip 16.02":                       false,
+		"7-Zip (z) 99999999999999999999.00": false,
+		"7-Zip (z) 26.99999999999999999999": false,
 		"":                                  false,
 	}
 	for banner, ok := range tests {

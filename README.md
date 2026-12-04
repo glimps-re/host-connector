@@ -593,7 +593,7 @@ extract:
 ```
 
 Behavior that can block files or the start:
-- 7-Zip is checked at every start and configuration. The connector refuses to start if the binary is missing, unsafe (not owned by root or the connector account, or writable by others), older than 25.01, or cannot run (for example `work_dir` on a `noexec` file system). A `7zzs` found in `PATH` is never used.
+- 7-Zip is checked at every start and configuration. The connector refuses to start if the binary is missing, unsafe (not owned by root or the connector account, or writable by others), older than 26.00, or cannot run (for example `work_dir` on a `noexec` file system). A `7zzs` found in `PATH` is never used.
 - Malformed or suspicious archives are refused and stay in INPUT (by default, see `extract_error`):
   - zips with junk before them, gaps or inconsistent headers, and self-extracting zips
   - archives with data after their end

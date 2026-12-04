@@ -16,7 +16,7 @@ const maxArchiveLevels = 8
 // szLevelStart is the line that starts a level of the header of a listing.
 const szLevelStart = "--"
 
-// virtualDiskFormats are the types 7-Zip 25.01 reports for a container that
+// virtualDiskFormats are the types 7-Zip 26.06 reports for a container that
 // exposes one virtual disk, which 7-Zip then opens as a nested level.
 var virtualDiskFormats = []string{"QCOW", "VDI", "VHD", "VHDX", "VMDK"}
 

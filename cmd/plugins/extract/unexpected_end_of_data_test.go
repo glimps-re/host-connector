@@ -106,7 +106,7 @@ func TestExtractFile_aCompressedStreamCutShortIsDamaged(t *testing.T) {
 	}
 }
 
-// The member name of a gzip is the depositor's: 7-Zip 25.01 prints its newline as
+// The member name of a gzip is the depositor's: 7-Zip 26.06 prints its newline as
 // "_" on the line of the label, which is what lets the label be believed without
 // sealing the output.
 func TestSevenZip_aNewlineOfAGzipNameIsPrintedAsAnUnderscoreAfterUnexpectedEndOfData(t *testing.T) {

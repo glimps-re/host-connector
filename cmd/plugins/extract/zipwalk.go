@@ -210,7 +210,7 @@ func (w *zipWalk) walk(parent context.Context, entries, folders int) error {
 // found. With records before the first entry (what it calls a stub) it lists each
 // record that the directory does not list as an entry of its own, those before the
 // first entry, between entries and after the last included; without them it lists
-// none (observed with 7-Zip 25.01). Any other difference is an anomaly: a listing
+// none (observed with 7-Zip 26.06). Any other difference is an anomaly: a listing
 // that is not the directory.
 func (w *zipWalk) listedAs(entries int, stub bool) error {
 	want := w.total

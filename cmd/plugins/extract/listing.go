@@ -347,7 +347,7 @@ func (s *listSink) noteOffset(line string) {
 
 // readWarningBlock reads the two lines that follow "WARNINGS:", and tells whether
 // the line is the block's own. The block says only the tail when its line is
-// szTailWarning and the next one the Physical Size that 7-Zip 25.01 prints after
+// szTailWarning and the next one the Physical Size that 7-Zip 26.06 prints after
 // it: any other line there, a property included, is one more warning.
 func (s *listSink) readWarningBlock(line string) bool {
 	w := &s.warnings
@@ -404,7 +404,7 @@ const (
 )
 
 // imageFormats are the types 7-Zip reports (the Type line of its listing, exact
-// names of 7-Zip 25.01, as `7zzs i` prints them) for the file systems and disk
+// names of 7-Zip 26.06, as `7zzs i` prints them) for the file systems and disk
 // images, whose folders may have the size of their own records: that is not hidden
 // content. Every other type, an unknown or an empty one included, is held to the
 // rule that a folder holds nothing: a new format is covered, not let by.
@@ -418,11 +418,11 @@ func imageFormat(archiveType string) bool {
 	return slices.Contains(imageFormats, archiveType)
 }
 
-// streamFormats are the types 7-Zip 25.01 opens as one compressed stream, whose
-// listed Size, when given, is a claim of a header the decoder does not hold the
-// output to (gzip ISIZE, the xz index, the lzma header, SWFc, SZDD): 7z writes the
-// real bytes, then reports a CRC or data error. The 7-Zip version is pinned by the
-// self-test, so the list is exact for it.
+// streamFormats are the types, as 7-Zip 26.06 names them, that 7-Zip opens as
+// one compressed stream, whose listed Size, when given, is a claim of a header
+// the decoder does not hold the output to (gzip ISIZE, the xz index, the lzma
+// header, SWFc, SZDD): 7z writes the real bytes, then reports a CRC or data
+// error. An SZDD that 7z refuses to open is errRefusedSZDD.
 var streamFormats = []string{"gzip", "xz", "lzma", "lzma86", "SWFc", "MsLZ", "bzip2", "zstd", "Z", "Ppmd"}
 
 func streamFormat(archiveType string) bool {

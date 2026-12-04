@@ -66,7 +66,7 @@ func TestCheckOnly_aHeaderEncryptedSevenZipIsEncrypted(t *testing.T) {
 	}
 }
 
-// 7-Zip 25.01 refuses an archive with encrypted headers on one line when it lists
+// 7-Zip 26.06 refuses an archive with encrypted headers on one line when it lists
 // it and on two when it extracts it. Both are a wrong password; the second counts
 // only right after the line of the archive's path.
 func TestClassifyStderr_aRefusalOfAnArchiveWithEncryptedHeaders(t *testing.T) {
@@ -525,7 +525,7 @@ func TestExtract_aMemberNameCannotForgeARefusalOfThePassword(t *testing.T) {
 
 const forgedLine = "ERROR: Wrong password : z"
 
-// 7-Zip 25.01 prints a newline of a member name as "_" in the lines of the labels
+// 7-Zip 26.06 prints a newline of a member name as "_" in the lines of the labels
 // that carry a name: the refusals of the password and the hints of encryption rely on
 // it. A member named with a forged line must not put that line on a line of its own.
 func TestSevenZip_aNewlineOfAMemberNameIsPrintedAsAnUnderscoreByTheKnownLabels(t *testing.T) {

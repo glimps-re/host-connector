@@ -830,7 +830,7 @@ func countListed(entries []rawEntry) int {
 
 // The entries 7-Zip lists beyond those of the directory are the records the
 // directory does not list, all of them when one comes first and none otherwise
-// (counted with 7-Zip 25.01). Any other count is a listing that is not the
+// (counted with 7-Zip 26.06). Any other count is a listing that is not the
 // directory.
 func TestWalkZip_theExtraEntriesAreTheUnlistedRecords(t *testing.T) {
 	a, b := fileEntry("a.txt", "0123456789"), fileEntry("b.txt", "bb")

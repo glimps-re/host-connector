@@ -122,12 +122,13 @@ func TestSevenZipExtractPlugin_configuredRealBinaryIsDeclaredAndNotDeployed(t *t
 }
 
 func TestProve_olderVersionBannerIsRefused(t *testing.T) {
-	// A binary that prints the expected listing but announces 7-Zip 24.09: the
-	// protections of the analysis are only established for 25.01.
+	// A binary that prints the expected listing but announces an older 7-Zip: the
+	// protections of the analysis are only established for 26.00 and later.
 	tests := []struct {
 		name, banner string
 	}{
 		{name: "7-Zip 24.09", banner: "7-Zip (z) 24.09 (x64) : Copyright (c) 1999-2024 Igor Pavlov"},
+		{name: "7-Zip 25.01", banner: "7-Zip (z) 25.01 (x64) : Copyright (c) 1999-2025 Igor Pavlov : 2025-08-03"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

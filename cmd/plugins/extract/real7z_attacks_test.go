@@ -608,7 +608,7 @@ func TestRealSevenZip_aTarDirectoryThatHoldsDataIsAnAnomalyWithEncryptionPossibl
 	}
 }
 
-// The exclusion list names formats of 7-Zip 25.01 exactly: a renamed or removed
+// The exclusion list names formats of 7-Zip 26.06 exactly: a renamed or removed
 // one is caught here, not silently held to the rule of the folders.
 func TestImageFormats_everyNameIsAFormatOf7Zip(t *testing.T) {
 	var out strings.Builder

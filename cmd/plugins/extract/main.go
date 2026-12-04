@@ -16,7 +16,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 
 	"github.com/glimps-re/host-connector/internal/extractrule"
 	"github.com/glimps-re/host-connector/pkg/datamodel"
@@ -190,14 +189,9 @@ const sniffHeadSize = 512
 // verified descriptor: followed) and tells its reader. A failure to read is a
 // plain error (the host's: retried).
 func sniffContent(path string) (kind contentKind, f *os.File, size int64, err error) {
-	// O_NONBLOCK: a FIFO put in place of the file must not hang the open.
-	f, err = os.OpenFile(filepath.Clean(path), os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	f, fi, err := openStat(path)
 	if err != nil {
-		return kindSevenZip, nil, 0, fmt.Errorf("cannot open the archive: %w", err)
-	}
-	fi, err := f.Stat()
-	if err != nil {
-		return kindSevenZip, nil, 0, errors.Join(fmt.Errorf("cannot read the archive: %w", err), f.Close())
+		return kindSevenZip, nil, 0, err
 	}
 	if !fi.Mode().IsRegular() {
 		return kindSevenZip, f, fi.Size(), nil

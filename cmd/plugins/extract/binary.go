@@ -149,17 +149,21 @@ func prepareBinary(configured string, vc plugins.ValidationContext, config extra
 // need a real one.
 var proveBinary = prove
 
-// bannerVersion matches "7-Zip (z) 25.01 (x64)" and the variants of the name.
+// bannerVersion matches "7-Zip (z) 26.06 (x64)" and the variants of the name.
 var bannerVersion = regexp.MustCompile(`7-Zip(?: \([a-z]\))? (\d+)\.(\d+)`)
 
 // minMajor and minMinor are the oldest 7-Zip accepted: the protections of the
-// extraction against links and traversal rely on the fixes of 25.x.
+// extraction against links and traversal rely on the fixes of 25.x, and the
+// outputs the analysis reads are verified with 26.06; 26.00 or later is accepted.
 const (
-	minMajor = 25
-	minMinor = 1
+	minMajor = 26
+	minMinor = 0
 )
 
-// checkBanner accepts the banner of 7-Zip 25.01 or later.
+// minVersion is minMajor.minMinor as the messages print it.
+var minVersion = fmt.Sprintf("%d.%02d", minMajor, minMinor)
+
+// checkBanner accepts the banner of 7-Zip minMajor.minMinor or later.
 func checkBanner(banner string) error {
 	m := bannerVersion.FindStringSubmatch(banner)
 	if m == nil {
@@ -171,7 +175,7 @@ func checkBanner(banner string) error {
 		return errors.New("its banner version cannot be read")
 	}
 	if major < minMajor || (major == minMajor && minor < minMinor) {
-		return fmt.Errorf("it is 7-Zip %d.%02d, 25.01 or later is required", major, minor)
+		return fmt.Errorf("it is 7-Zip %d.%02d, %s or later is required", major, minor, minVersion)
 	}
 	return nil
 }
@@ -288,7 +292,7 @@ func checkKnownAnswer(path string, res extractResult) error {
 // unsupportedVersion is the error of a 7-Zip whose output the analysis cannot
 // rely on, in the format of the configuration errors: what, cause, remedy.
 func unsupportedVersion(path, cause string) error {
-	return fmt.Errorf("7-Zip %s: version not supported: %s (remedy: use the embedded 7-Zip by leaving seven_zip_path empty, or a 7-Zip 25.01 or compatible)", path, cause)
+	return fmt.Errorf("7-Zip %s: version not supported: %s (remedy: use the embedded 7-Zip by leaving seven_zip_path empty, or a 7-Zip %s or later)", path, cause, minVersion)
 }
 
 // cannotRun is the error of a 7-Zip that does not run.

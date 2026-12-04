@@ -297,30 +297,6 @@ func TestFileTable_sinkOrder(t *testing.T) {
 			t.Errorf("record = %+v", r)
 		}
 	})
-	t.Run("giving up stores a final outcome", func(t *testing.T) {
-		sink := newLogSink()
-		tab := newStateTable(1<<20, sink, 0)
-		p := tp("a", 1)
-		at := now
-		var gaveUp bool
-		for i := range maxAttempts {
-			if i > 0 {
-				if got := tab.Touch(p, at); got != touchReopened {
-					t.Fatalf("attempt %d: Touch = %d", i, got)
-				}
-			}
-			trackAndSubmit(t, tab, p, ident(1), at)
-			gaveUp, _ = finishAt(tab, p, ident(1), at, true)
-			at = at.Add(2 * time.Hour)
-		}
-		if !gaveUp {
-			t.Fatal("not given up after maxAttempts failures")
-		}
-		last := sink.rows[p]
-		if last.RetryAt != 0 || last.Attempts != maxAttempts {
-			t.Errorf("record = %+v", last)
-		}
-	})
 	t.Run("forget deletes the row of a tracked outcome only", func(t *testing.T) {
 		sink := newLogSink()
 		tab := newStateTable(1<<20, sink, 0)
@@ -1082,4 +1058,170 @@ func TestFileTable_recalledDoneIsEvictedFirstAndNotCounted(t *testing.T) {
 		t.Errorf("events = %+v", sink.events)
 	}
 	checkConsistency(t, tab)
+}
+
+// failUntilGivenUp submits path and fails it until the table gives up; it
+// returns the time of the last failure.
+func failUntilGivenUp(t *testing.T, tab *fileTable, path string, id scanner.FileIdentity, start time.Time) time.Time {
+	t.Helper()
+	at := start
+	for i := range maxAttempts {
+		if _, tracked := tab.Get(path); tracked {
+			if got := tab.Touch(path, at); got != touchReopened {
+				t.Fatalf("attempt %d: Touch = %d", i, got)
+			}
+		}
+		trackAndSubmit(t, tab, path, id, at)
+		gaveUp, _ := finishAt(tab, path, id, at, true)
+		if gaveUp != (i == maxAttempts-1) {
+			t.Fatalf("attempt %d: gaveUp = %t", i, gaveUp)
+		}
+		if i < maxAttempts-1 {
+			at = at.Add(2 * time.Hour)
+		}
+	}
+	return at
+}
+
+func TestFileTable_givenUpIsNotStored(t *testing.T) {
+	now := time.Unix(5000, 0)
+	p := tp("a", 1)
+	t.Run("no row survives and a restart tracks the file again", func(t *testing.T) {
+		sink := newLogSink()
+		tab := newStateTable(1<<20, sink, 0)
+		at := failUntilGivenUp(t, tab, p, ident(1), now)
+		if n := sink.count("put", p); n != maxAttempts-1 {
+			t.Errorf("puts = %d, want %d (the non-final failures only)", n, maxAttempts-1)
+		}
+		if last := sink.events[len(sink.events)-1]; last.op != "delete" || last.path != p {
+			t.Errorf("last event = %+v, want a delete", last)
+		}
+		if _, ok := sink.rows[p]; ok {
+			t.Fatalf("row left in the store: %+v", sink.rows[p])
+		}
+		if f, ok := tab.Get(p); !ok || f.phase != phaseDone || !f.retryAt.IsZero() || f.attempts != maxAttempts {
+			t.Errorf("in memory the abandon stays a final done entry: %+v, %t", f, ok)
+		}
+		checkConsistency(t, tab)
+
+		restarted := newStateTable(1<<20, sink, 0)
+		later := at.Add(time.Hour)
+		if !restarted.Track(p, ident(1), later, later) {
+			t.Fatal("Track refused")
+		}
+		got, _, ok := restarted.PopDue(later)
+		if !ok || got != p {
+			t.Fatalf("PopDue() = %q, %t: the file must be retried", got, ok)
+		}
+		if f, _ := restarted.Get(p); f.attempts != 0 {
+			t.Errorf("attempts = %d, want a fresh start", f.attempts)
+		}
+	})
+	t.Run("a give-up with no earlier row sends one delete", func(t *testing.T) {
+		sink := newLogSink()
+		tab := newStateTable(1<<20, sink, 0)
+		if !tab.Track(p, ident(1), now, now) {
+			t.Fatal("Track refused")
+		}
+		if got, _, ok := tab.PopDue(now); !ok || got != p {
+			t.Fatalf("PopDue() = %q, %t", got, ok)
+		}
+		tab.mu.Lock()
+		tab.files[p].attempts = maxAttempts - 1
+		tab.mu.Unlock()
+		if gaveUp, _ := finishAt(tab, p, ident(1), now, true); !gaveUp {
+			t.Fatal("setup: must give up")
+		}
+		if len(sink.events) != 1 || sink.events[0].op != "delete" || len(sink.rows) != 0 {
+			t.Errorf("events = %+v", sink.events)
+		}
+	})
+	t.Run("a resumed entry gives up: the failure row of the previous run goes", func(t *testing.T) {
+		sink := newLogSink()
+		row, _ := recordOf(ident(1), now, now.Add(time.Hour), maxAttempts-1, 0)
+		sink.rows[p] = row
+		resumed := newStateTable(1<<20, sink, 0)
+		later := now.Add(2 * time.Hour)
+		if !resumed.Resume(p, ident(1), later, later, false, row.Attempts, row.Resource) {
+			t.Fatal("Resume refused")
+		}
+		if got, _, ok := resumed.PopDue(later); !ok || got != p {
+			t.Fatalf("PopDue() = %q, %t", got, ok)
+		}
+		if gaveUp, _ := finishAt(resumed, p, ident(1), later, true); !gaveUp {
+			t.Fatal("must give up")
+		}
+		if r, ok := sink.rows[p]; ok {
+			t.Fatalf("row left in the store: %+v", r)
+		}
+		restarted := newStateTable(1<<20, sink, 0)
+		if !restarted.Track(p, ident(1), later, later) {
+			t.Fatal("Track refused")
+		}
+		if f, _ := restarted.Get(p); f.attempts != 0 {
+			t.Errorf("attempts = %d, want a fresh start", f.attempts)
+		}
+	})
+	t.Run("Resume never takes a success for a give-up", func(t *testing.T) {
+		sink := newLogSink()
+		tab := newStateTable(1<<20, sink, 0)
+		if !tab.Resume(p, ident(1), now, now, false, 200, 0) {
+			t.Fatal("Resume refused")
+		}
+		if f, _ := tab.Get(p); f.attempts != maxAttempts-1 {
+			t.Errorf("attempts = %d", f.attempts)
+		}
+		if got, _, ok := tab.PopDue(now); !ok || got != p {
+			t.Fatalf("PopDue() = %q, %t", got, ok)
+		}
+		if gaveUp, _ := finishAt(tab, p, ident(1), now, false); gaveUp {
+			t.Fatal("a success is not a give-up")
+		}
+		if r, ok := sink.rows[p]; !ok || r.RetryAt != 0 || sink.count("delete", p) != 0 {
+			t.Errorf("row = %+v, %t, events = %+v", r, ok, sink.events)
+		}
+	})
+	t.Run("Recall never takes a forged row for a give-up", func(t *testing.T) {
+		tab := newStateTable(1<<20, newLogSink(), 0)
+		r, _ := recordOf(ident(1), now, now.Add(time.Hour), 255, 0)
+		if !tab.Recall(p, ident(1), r) {
+			t.Fatal("Recall refused")
+		}
+		if f, _ := tab.Get(p); f.attempts != maxAttempts-1 {
+			t.Errorf("attempts = %d", f.attempts)
+		}
+	})
+	t.Run("an abandon replacing an analysed row removes it", func(t *testing.T) {
+		sink := newLogSink()
+		tab := newStateTable(1<<20, sink, time.Hour)
+		completeFinal(t, tab, p, ident(1), now)
+		row := sink.rows[p]
+		if !recordMatches(row, ident(1)) {
+			t.Fatal("setup: the analysed row must match")
+		}
+		failUntilGivenUp(t, tab, p, ident(1), now.Add(2*time.Hour))
+		if r, ok := sink.rows[p]; ok {
+			t.Fatalf("the analysed row is still stored: %+v", r)
+		}
+	})
+	t.Run("a success and a non-final failure still write", func(t *testing.T) {
+		sink := newLogSink()
+		tab := newStateTable(1<<20, sink, 0)
+		trackAndSubmit(t, tab, p, ident(1), now)
+		finishAt(tab, p, ident(1), now, true)
+		if r := sink.rows[p]; r.Attempts != 1 || r.RetryAt == 0 {
+			t.Errorf("failure row = %+v", r)
+		}
+		if got := tab.Touch(p, now.Add(2*time.Hour)); got != touchReopened {
+			t.Fatalf("Touch = %d", got)
+		}
+		trackAndSubmit(t, tab, p, ident(1), now.Add(2*time.Hour))
+		finishAt(tab, p, ident(1), now.Add(2*time.Hour), false)
+		if r := sink.rows[p]; r.RetryAt != 0 || r.Analyzed != now.Add(2*time.Hour).Unix() {
+			t.Errorf("success row = %+v", r)
+		}
+		if sink.count("delete", p) != 0 {
+			t.Errorf("events = %+v", sink.events)
+		}
+	})
 }

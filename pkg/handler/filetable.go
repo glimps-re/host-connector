@@ -52,7 +52,7 @@ type trackedFile struct {
 	modified   bool  // an event showed a different identity while it was submitted
 	missed     uint8 // consecutive rescans that could not read its folder
 	rSide      uint8 // which of the two rescan lists holds the file
-	stored     bool  // set with a done outcome: the store holds a record of it; a reopened entry keeps it until its next outcome
+	stored     bool  // set with a done outcome other than a give-up: the store holds a record of it; a reopened entry keeps it until its next outcome
 }
 
 // immediateReopens is how many reopenings in a row Finish gives without delay
@@ -742,8 +742,10 @@ func (t *fileTable) TrackWalked(path string, stamp scanner.FileIdentity, seen, d
 }
 
 // Resume is Track (walk: TrackWalked) for a file whose failure the store
-// remembers: the new entry keeps attempts and resource.
+// remembers: the new entry keeps attempts (at most maxAttempts-1, so that a
+// success is never taken for a give-up) and resource.
 func (t *fileTable) Resume(path string, stamp scanner.FileIdentity, seen, deadline time.Time, walk bool, attempts, resource uint8) (admitted bool) {
+	attempts = min(attempts, maxAttempts-1)
 	return t.track(path, stamp, seen, deadline, walk, attempts, resource)
 }
 
@@ -873,7 +875,7 @@ func (t *fileTable) Recall(path string, stamp scanner.FileIdentity, r monitorsta
 	analyzed := min(r.Analyzed, time.Now().Unix())
 	f := &trackedFile{
 		path: path, owner: owner, phase: phaseDone, stamp: stamp, seen: time.Unix(analyzed, 0),
-		attempts: r.Attempts, resource: r.Resource, analyzed: analyzed, stored: t.sink != nil, heapIdx: -1,
+		attempts: min(r.Attempts, maxAttempts-1), resource: r.Resource, analyzed: analyzed, stored: t.sink != nil, heapIdx: -1,
 	}
 	if r.RetryAt != 0 {
 		f.retryAt = time.Unix(r.RetryAt, 0)
@@ -1042,7 +1044,9 @@ func (t *fileTable) Finish(path string, a finishArgs) (gaveUp, reopened bool) {
 // refusal. In database mode the oldest done entry of the table goes first,
 // whatever its owner; the decision table applies when none is left. With walk
 // (TrackWalked), a waiting entry it evicts is recorded as a lost turn of its
-// owner; Track passes false and never touches the cursors.
+// owner; Track passes false and never touches the cursors. A given-up entry is
+// not in the store, so it is not a done entry of this kind: it goes through the
+// decision table and counts in DoneEvicted.
 func (t *fileTable) makeRoom(incoming *ownerState, walk bool, now time.Time) bool {
 	if t.doneAll.head != nil {
 		// The store remembers the done entries: losing one costs a lookup, not
@@ -1294,7 +1298,8 @@ func (t *fileTable) Stall() stallInfo {
 
 // Done records the outcome of a submitted file: retryAt zero is a final
 // outcome, otherwise the file is retried at retryAt. A path no longer tracked
-// (evicted or purged meanwhile) is ignored.
+// (evicted or purged meanwhile) is ignored. attempts is below maxAttempts for a
+// success.
 func (t *fileTable) Done(path string, retryAt time.Time, attempts uint8) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -1307,20 +1312,33 @@ func (t *fileTable) Done(path string, retryAt time.Time, attempts uint8) {
 }
 
 // complete records the outcome of a submitted entry at now: retryAt zero is
-// final. In database mode the outcome is also queued to the store.
+// final. In database mode the outcome is also queued to the store, except a
+// final give-up, which is not stored and deletes any earlier row (a Delete lost
+// to a full queue leaves the old row: accepted).
 func (t *fileTable) complete(f *trackedFile, retryAt, now time.Time) {
 	f.phase, f.retryAt, f.analyzed = phaseDone, retryAt, now.Unix()
 	f.owner.submitted--
 	var r monitorstate.Record
+	giveUp := false
 	if t.sink != nil {
-		var ok bool
-		r, ok = recordOf(f.stamp, now, retryAt, f.attempts, f.resource)
-		f.stored = ok && monitorstate.Storable(f.path, r)
+		if retryAt.IsZero() && f.attempts >= maxAttempts {
+			// After a restart a given-up file is tried again, as in memory mode.
+			// Unconditional: a resumed or refused-recall entry has f.stored
+			// false while the store holds its earlier failure row.
+			f.stored, giveUp = false, true
+		} else {
+			var ok bool
+			r, ok = recordOf(f.stamp, now, retryAt, f.attempts, f.resource)
+			f.stored = ok && monitorstate.Storable(f.path, r)
+		}
 	}
 	t.doneAdd(f)
 	f.owner.doneList(!retryAt.IsZero()).pushBack(f)
-	if f.stored {
+	switch {
+	case f.stored:
 		t.sink.Put(f.path, r)
+	case giveUp:
+		t.sink.Delete(f.path)
 	}
 }
 

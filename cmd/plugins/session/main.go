@@ -86,15 +86,16 @@ type SessionPlugin struct {
 	// it starts to wait for a monitor that has not ended.
 	onMonitorWait func()
 	known         map[string]string
-	fallback      atomic.Bool
-	backlog       atomic.Bool
+	fallback      eventGate
+	backlog       eventGate
+	lost          eventGate
 
 	// maxSpool is max_spool_size in bytes (0: no limit, only in tests that do not
-	// go through Init). errBudget is shared by all the sessions. spoolFailing is
-	// set while the last write to a spool failed, for the console event.
+	// go through Init). errBudget is shared by all the sessions. spoolFailing
+	// gates the console event of the spool write failures.
 	maxSpool     int64
 	errBudget    errorBudget
-	spoolFailing atomic.Bool
+	spoolFailing eventGate
 
 	// now and tickEvery are replaced in tests.
 	now       func() time.Time
@@ -402,6 +403,7 @@ func (p *SessionPlugin) Init(rawConfig any, hcc plugins.HCContext) error {
 	p.sessions = make(map[string]*Session)
 	p.mutex.Unlock()
 	p.hcc = hcc
+	p.armEvents()
 	p.resetRun()
 	p.logger = hcc.GetLogger().With(slog.String("plugin", "session"))
 	p.consoleLogger = hcc.GetConsoleLogger()
@@ -504,7 +506,7 @@ func (p *SessionPlugin) attach(file string, ensure bool, op func(s *Session, pro
 		if session == nil {
 			return session, created
 		}
-		if ok, st := op(session, p.spoolFailing.Load()); ok {
+		if ok, st := op(session, p.spoolFailing.pending()); ok {
 			p.afterWrite(session, st)
 			return session, created
 		}
@@ -526,10 +528,8 @@ func (p *SessionPlugin) afterWrite(s *Session, st sessionStatus) {
 			slog.String(sessionIDLogKey, s.ID), slog.Int("budget_bytes", maxPendingErrors))
 	}
 	if st.forced == "" {
-		if st.works && p.spoolFailing.Load() && p.spoolFailing.CompareAndSwap(true, false) && p.hcc != nil {
-			ctx, cancel := context.WithTimeout(context.Background(), eventBound)
-			defer cancel()
-			p.hcc.NotifyResolution(ctx, spoolEvent, "the session reports are written again")
+		if st.works {
+			p.resolveEvent(context.Background(), &p.spoolFailing, spoolEvent, "the session reports are written again")
 		}
 		return
 	}
@@ -544,7 +544,7 @@ func (p *SessionPlugin) afterWrite(s *Session, st sessionStatus) {
 	msg := fmt.Sprintf("session %q: its reports cannot be written to the spool (%v): the session is closed and reported with what it holds", s.ID, st.spoolErr)
 	p.logger.Error(msg, slog.String(sessionIDLogKey, s.ID))
 	p.consoleLogger.Error(msg)
-	if p.spoolFailing.CompareAndSwap(false, true) && p.hcc != nil {
+	if p.spoolFailing.raise() && p.hcc != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), eventBound)
 		defer cancel()
 		p.hcc.NotifyError(ctx, spoolEvent, errors.New(msg))
@@ -798,6 +798,30 @@ func (p *SessionPlugin) resetRun() {
 	p.closed = make(chan struct{})
 	p.cleanupQueue, p.cleanupDone = nil, nil
 	p.runCtx, p.cancelRun = context.WithCancel(context.Background())
+}
+
+// armEvents makes the four console events "maybe raised": the plugin cannot tell
+// what the console holds after a restart, and the SDK drops a resolution of an
+// event that is not unresolved, so each gets one resolution at its first healthy
+// occurrence of the run.
+func (p *SessionPlugin) armEvents() {
+	p.fallback.arm()
+	p.backlog.arm()
+	p.lost.arm()
+	p.spoolFailing.arm()
+}
+
+// resolveEvent tells the console that an event is resolved, once: the gate is
+// left pending when ctx has ended (the stop) or there is no connector, so that
+// the next live call sends it. The wait is bounded by eventBound because the SDK
+// holds its lock during the network call.
+func (p *SessionPlugin) resolveEvent(ctx context.Context, g *eventGate, key, message string) {
+	if p.hcc == nil || ctx.Err() != nil || !g.resolve() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, eventBound)
+	defer cancel()
+	p.hcc.NotifyResolution(ctx, key, message)
 }
 
 // previousRunWait bounds how long Init waits for the goroutines of a previous
@@ -1281,7 +1305,7 @@ func (p *SessionPlugin) fallbackOrLose(ctx context.Context, cs *closingSession, 
 	err := p.writeFallback(ctx, cs)
 	if err == nil {
 		p.reported(cs.session)
-		if p.fallback.CompareAndSwap(false, true) {
+		if p.fallback.raise() {
 			p.hcc.NotifyError(ctx, fallbackEvent, fmt.Errorf("session reports could not be generated, JSON reports are written instead: %w", cause))
 		}
 		return true
@@ -1350,6 +1374,8 @@ func (p *SessionPlugin) notifyLost(ctx context.Context, lost lostSessions) {
 		return
 	}
 	msg := fmt.Sprintf("the report of %d session(s) is lost, first: %s", lost.count, strings.Join(lost.ids, ", "))
+	// Armed before the notification: a report written meanwhile must resolve it.
+	p.lost.raise()
 	notify, cancel := context.WithTimeout(context.WithoutCancel(ctx), lostEventBound)
 	defer cancel()
 	p.hcc.NotifyError(notify, lostEvent, errors.New(msg))
@@ -1406,8 +1432,8 @@ func (p *SessionPlugin) checkSessions(ctx context.Context, gen uint64) {
 		still = slices.Concat(left, still[n:])
 	}
 	left := p.putBack(ctx, hb, still)
-	if left <= maxClosing && p.backlog.CompareAndSwap(true, false) {
-		p.hcc.NotifyResolution(ctx, backlogEvent, "the sessions no longer wait for their report")
+	if left <= maxClosing {
+		p.resolveEvent(ctx, &p.backlog, backlogEvent, "the sessions no longer wait for their report")
 	}
 }
 
@@ -1511,7 +1537,7 @@ func (p *SessionPlugin) lateLoss(ctx context.Context, sessions []*closingSession
 func (p *SessionPlugin) relieve(parent context.Context, sessions []*closingSession) (left []*closingSession) {
 	ctx, cancel := context.WithTimeout(parent, fallbackBound)
 	defer cancel()
-	if p.backlog.CompareAndSwap(false, true) {
+	if p.backlog.raise() {
 		p.hcc.NotifyError(ctx, backlogEvent, fmt.Errorf("%d session reports wait to be written: the oldest are written as JSON", len(sessions)))
 	}
 	for _, cs := range sessions {
@@ -1686,9 +1712,10 @@ func (p *SessionPlugin) writeSessionReport(ctx context.Context, cs *closingSessi
 	if err := errors.Join(errs...); err != nil {
 		return err
 	}
-	if src == viaGenerator && p.fallback.CompareAndSwap(true, false) {
-		p.hcc.NotifyResolution(ctx, fallbackEvent, "session reports are generated again")
+	if src == viaGenerator {
+		p.resolveEvent(ctx, &p.fallback, fallbackEvent, "session reports are generated again")
 	}
+	p.resolveEvent(ctx, &p.lost, lostEvent, "session reports are written again")
 	return nil
 }
 

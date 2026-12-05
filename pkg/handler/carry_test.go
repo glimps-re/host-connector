@@ -118,6 +118,12 @@ func (a *cutAnalyses) waitClean(t *testing.T, shas ...string) {
 	}
 }
 
+func (a *cutAnalyses) cleanCount(sha string) int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.clean[sha]
+}
+
 func shaOfFile(t *testing.T, path string) string {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Clean(path))

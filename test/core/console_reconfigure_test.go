@@ -148,13 +148,12 @@ func pushAcked(t *testing.T, in *harness.Instance, action string) {
 // per session behind a slow service, pushes update-config and checks what a
 // bounded reconfiguration owes: an acknowledgement within shutdown_timeout +
 // 3 s, every session written or counted lost and logged, no fallback event for
-// what the stop cut, and every cut file analyzed again without pre_scan.
+// what the stop cut, and every cut file analyzed again without prescan.
 //
 // The files it drops are declared lost by crash: a session the stop could not
 // report leaves its delivered files with no report, which is counted and logged.
-// Dropped files are only analyzed again if the old monitor saw them before the
-// reconfiguration (T168: a file it has not seen is never found without
-// pre_scan), which the test makes sure of by waiting for the analyses in flight.
+// Every dropped file is analyzed again: the next monitor takes over the watcher,
+// so even a file the old monitor had not seen yet is found.
 func reconfigureUnderLoad(t *testing.T, gm *gmalware.GMalware, in *harness.Instance) {
 	t.Helper()
 

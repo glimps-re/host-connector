@@ -28,26 +28,6 @@ func configureRunning(t *testing.T, h *Handler) {
 	}
 }
 
-// waitTracked waits until the running monitor of h tracks n files: a file the
-// monitor has not seen yet is not carried, and nothing else would find it
-// without pre_scan (T168).
-func waitTracked(t *testing.T, h *Handler, n int) {
-	t.Helper()
-	deadline := time.Now().Add(15 * time.Second)
-	for {
-		h.mu.RLock()
-		mon, _ := h.monitor.(*Monitor)
-		h.mu.RUnlock()
-		if mon != nil && mon.table.Len() >= n {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the monitor does not track %d files", n)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-}
-
 func TestConsoleStopLoad_fiftyQueuedFilesAreCutInBoundAndAnalyzedAfter(t *testing.T) {
 	for mode, confOf := range carryModes() {
 		t.Run(mode, func(t *testing.T) {
@@ -58,11 +38,8 @@ func TestConsoleStopLoad_fiftyQueuedFilesAreCutInBoundAndAnalyzedAfter(t *testin
 			analyses := cutAllAnalyses(t, h)
 			deposit(t, watched, loadFiles)
 			analyses.waitStart(t)
-			waitTracked(t, h, loadFiles)
 
-			pushed := confOf(t, watched)
-			pushed.Workers = 2
-			reconfigure(t, h, pushed)
+			reconfigure(t, h, conf)
 			analyses.releaseAll()
 			analyses.waitClean(t, depositedSHAs(t, watched)...)
 		})
@@ -195,12 +172,12 @@ func TestConsoleStopLoad_twentyReconfigurationsLeakNothingAndLoseNothing(t *test
 	for mode, confOf := range carryModes() {
 		t.Run(mode, func(t *testing.T) {
 			watched := t.TempDir()
-			h := newRunningHandler(t, confOf(t, watched))
+			conf := confOf(t, watched)
+			h := newRunningHandler(t, conf)
 			analyses := cutAllAnalyses(t, h)
 			deposit(t, watched, 5)
 			analyses.waitStart(t)
-			waitTracked(t, h, 5)
-			reconfigure(t, h, confOf(t, watched))
+			reconfigure(t, h, conf)
 			analyses.waitStart(t)
 			before := runtime.NumGoroutine()
 
@@ -208,7 +185,7 @@ func TestConsoleStopLoad_twentyReconfigurationsLeakNothingAndLoseNothing(t *test
 				for len(analyses.started) > 0 {
 					<-analyses.started
 				}
-				reconfigure(t, h, confOf(t, watched))
+				reconfigure(t, h, conf)
 				analyses.waitStart(t)
 			}
 			if h.Status() != sdk.Started {

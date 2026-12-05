@@ -1096,7 +1096,7 @@ func (p *SessionPlugin) finish(genCtx, fbCtx context.Context, cs *closingSession
 	if err == nil {
 		return true
 	}
-	return p.fallbackOrLose(fbCtx, cs, err, onLost)
+	return p.fallbackOrLose(fbCtx, cs, err, genCtx.Err() != nil, onLost)
 }
 
 // tryReport makes one attempt, bounded by report_timeout, at the report of a
@@ -1299,13 +1299,24 @@ func (p *SessionPlugin) cleanup(parent context.Context, id string) cleanupStats 
 
 // fallbackOrLose writes the JSON report of a session after cause made the normal
 // one fail. When that fails too the report is lost: said loudly, never retried.
-func (p *SessionPlugin) fallbackOrLose(ctx context.Context, cs *closingSession, cause error, onLost lostFunc) bool {
-	p.logger.Error("the session report failed, a JSON fallback is written",
-		slog.String(sessionIDLogKey, cs.session.ID), slog.String("error", cause.Error()))
+// cutByStop tells that the stop deadline or the cancellation of the stop ended
+// the generation, not a generator failure: the JSON is then an expected outcome
+// of the stop, logged as a warning and not raised as a console error event. It
+// is time-based: a failure that returns after that point counts as a cut.
+func (p *SessionPlugin) fallbackOrLose(ctx context.Context, cs *closingSession, cause error, cutByStop bool, onLost lostFunc) bool {
+	if cutByStop {
+		p.logger.Warn("the stop left no time to generate the session report, a JSON fallback is written",
+			slog.String(sessionIDLogKey, cs.session.ID), slog.String("error", cause.Error()))
+	} else {
+		p.logger.Error("the session report failed, a JSON fallback is written",
+			slog.String(sessionIDLogKey, cs.session.ID), slog.String("error", cause.Error()))
+	}
 	err := p.writeFallback(ctx, cs)
 	if err == nil {
 		p.reported(cs.session)
-		if p.fallback.raise() {
+		if cutByStop {
+			p.consoleLogger.Warn(fmt.Sprintf("session %q reported as JSON: the stop left no time to generate its report", cs.session.ID))
+		} else if p.fallback.raise() {
 			p.hcc.NotifyError(ctx, fallbackEvent, fmt.Errorf("session reports could not be generated, JSON reports are written instead: %w", cause))
 		}
 		return true
@@ -1575,7 +1586,7 @@ func (p *SessionPlugin) attempt(ctx context.Context, cs *closingSession) bool {
 	defer cancel()
 	// A fallback cut by the stop is not a loss: Close writes the report.
 	lostHere := false
-	written := p.fallbackOrLose(fbCtx, cs, err, func(cs *closingSession, cause error) {
+	written := p.fallbackOrLose(fbCtx, cs, err, false, func(cs *closingSession, cause error) {
 		if ctx.Err() == nil {
 			lostHere = true
 			p.loseReport(fbCtx, cs, cause)

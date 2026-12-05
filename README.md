@@ -661,10 +661,21 @@ session:
 Watch `root_folder` itself (`paths: [/srv/samples]`): a deeper watched path such as `/srv/samples/user_a/batch1` is refused when depositors can write `/srv/samples` (see [Watched folder permissions](#watched-folder-permissions)).
 
 - A report is named `report-session-<id>-<start>.<ext>`. It is written atomically and never replaces an existing file. A console message gives its path and SHA256.
-- If a report cannot be generated (PDF failure, timeout), a JSON report is written instead (console error `session-report-fallback`). If nothing can be written, the console error `session-report-lost` names the session.
+- If a report cannot be generated (PDF failure, timeout), a JSON report is written instead (console error `session-report-fallback`). If nothing can be written, the console error `session-report-lost` names the session. A stop (restart or configuration push) that leaves no time to generate the reports of the open sessions writes them as JSON too, with one console warning per session (`session "x" reported as JSON: the stop left no time to generate its report`) and no `session-report-fallback`. A generator that fails, or a `report_timeout` that expires, still raises that error, during a stop as well. The sessions whose report cannot be written, or that the stop did not reach in time, are lost.
 - Pending reports are kept on disk in `<work_dir>/session`. Size the work directory for `max_spool_size` × the number of sessions open at once. On a full disk, the session is closed at once (console error `session-spool-error`).
 - `root_folder` must not be the base of the work directory.
 - Reports of sessions still open when the process is killed (`SIGKILL`, crash) are lost.
+
+##### Console errors of the session plugin
+
+The console errors `session-report-fallback`, `session-report-lost`, `session-report-backlog` and `session-spool-error` clear on their own once the cause is gone:
+
+- `session-report-backlog` clears at the first check (at most 5 s) where no session waits for its report.
+- `session-spool-error` clears at the first successful write to the spool.
+- `session-report-fallback` clears at the first report generated as PDF.
+- `session-report-lost` clears at the first session report written, in any format. It means "reports are written again", not "the lost report was recovered": the loss stays in the logs and in the console log (`the report of session ... is lost`). It covers a report that could not be written, a session still held by the monitor at stop, and a session the stop did not reach before its time ran out. It can be raised again later, and so can the others, if the failure comes back.
+
+To clear them, drop one file in a session folder and wait for `delay`.
 
 #### Report Plugin
 

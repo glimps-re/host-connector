@@ -266,6 +266,9 @@ func (h *Handler) apply(ctx context.Context, conf *config.Config, start bool) (e
 		h.reportRemovedPlugins(ctx, p.removedPlugins, newRemovedContext(conf))
 		return nil
 	}
+	if ctx.Err() != nil {
+		return h.interrupted(ctx, conf, err)
+	}
 	if !h.configured || conf == h.conf {
 		h.conf = conf
 		h.failSetup(ctx, err)
@@ -283,6 +286,9 @@ func (h *Handler) apply(ctx context.Context, conf *config.Config, start bool) (e
 	rerr := h.replay(ctx, h.conf, start)
 	if rerr != nil {
 		err = errors.Join(err, fmt.Errorf("rollback failed: %w", rerr))
+		if ctx.Err() != nil {
+			return h.interrupted(ctx, h.conf, err)
+		}
 		h.failSetup(ctx, err)
 		h.notifyRejected(ctx, err, rejectedStopped)
 		return err
@@ -303,6 +309,31 @@ func (h *Handler) replay(ctx context.Context, old *config.Config, start bool) er
 	h.commit(ctx, old)
 	h.reportRemovedPlugins(ctx, p.removedPlugins, newRemovedContext(old))
 	return nil
+}
+
+// errStopping is returned by an application cut because the process stops.
+var errStopping = errors.New("the connector is stopping: the configuration was not applied")
+
+// interrupted handles an application whose ctx ended while it, or the replay of
+// the previous configuration, was installed:
+// the process stops, so a replay, a rejection or host-bad-config would be
+// false. What may still run is closed (install can fail before it closes the
+// previous connector); the next Start applies the running configuration again.
+func (h *Handler) interrupted(ctx context.Context, conf *config.Config, err error) error {
+	if !h.configured {
+		h.conf = conf
+	}
+	h.closeRunning(ctx)
+	h.stopped = true
+	h.needSetup = true
+	level := slog.LevelWarn
+	if errors.Is(err, quarantine.ErrRollbackIncomplete) {
+		// Lock files or entries may be left in the wrong place: an operator must
+		// check the quarantine before the next start.
+		level = slog.LevelError
+	}
+	logger.Log(ctx, level, "configuration interrupted by the stop of the connector", slog.String("error", err.Error()))
+	return fmt.Errorf("%w: %w", errStopping, err)
 }
 
 // refuse handles a configuration that failed validation.
@@ -359,16 +390,31 @@ func (h *Handler) failSetup(ctx context.Context, err error) {
 	}
 }
 
-// closeRunning closes what is running: the monitor first, so it stops feeding
-// a closing Connector, then the Connector, then the report destination, which
-// ongoing analyses write to until Connector.Close returns.
+// closeRunning closes what is running within the bounds of stopBounds: the
+// submissions of the monitor and the monitor first, so it stops feeding a
+// closing Connector, then the Connector, then the report destination, which
+// ongoing analyses write to until Connector.Shutdown returns.
 func (h *Handler) closeRunning(ctx context.Context) {
-	h.shutdownRunning(ctx, context.WithoutCancel(ctx))
+	drain, closing, cancel := h.stopBounds(ctx)
+	defer cancel()
+	h.shutdownRunning(drain, closing)
+}
+
+// cancelSubmits makes a monitor goroutine waiting in SubmitFile return at once:
+// the file is not accepted and stays unfinished in the monitor.
+func (h *Handler) cancelSubmits() {
+	if h.stopSubmits != nil {
+		h.stopSubmits()
+		h.stopSubmits = nil
+	}
 }
 
 // shutdownRunning is closeRunning with the two bounds of Connector.Shutdown.
 func (h *Handler) shutdownRunning(drain, closing context.Context) (summary scanner.ShutdownSummary) {
+	h.cancelSubmits()
+	var closed *Monitor
 	if h.monitor != nil {
+		closed, _ = h.monitor.(*Monitor)
 		if e := h.monitor.Close(); e != nil {
 			logger.Error("could not close monitor", slog.String("error", e.Error()))
 		}
@@ -377,6 +423,10 @@ func (h *Handler) shutdownRunning(drain, closing context.Context) (summary scann
 	if h.Conn != nil {
 		summary = h.Conn.Shutdown(drain, closing)
 		h.Conn = nil
+	}
+	if closed != nil {
+		// After Connector.Shutdown: the outcomes of the files it cut are in.
+		h.keepCarried(closed.unfinished(h.carriedRoom()))
 	}
 	if h.informDest != nil {
 		if e := h.informDest.Close(); e != nil {
@@ -418,13 +468,16 @@ func (h *Handler) install(ctx context.Context, conf *config.Config, p *prepared,
 		if done {
 			return
 		}
+		h.cancelSubmits()
 		if mon != nil {
 			if e := mon.Close(); e != nil {
 				logger.Error("could not close monitor", slog.String("error", e.Error()))
 			}
 		}
 		if conn != nil {
-			conn.Close(ctx)
+			drain, closing, cancel := h.stopBounds(ctx)
+			conn.Shutdown(drain, closing)
+			cancel()
 		}
 		h.closeRunning(ctx)
 	}()
@@ -475,7 +528,8 @@ func (h *Handler) install(ctx context.Context, conf *config.Config, p *prepared,
 	}
 	h.Conn = conn
 
-	mon, err = NewMonitor(h.OnNewFile(ctx), Config{
+	submitCtx, stopSubmits := context.WithCancel(ctx)
+	mon, err = NewMonitor(h.OnNewFile(submitCtx), Config{
 		DisableWatcher: conf.Monitoring.DisableFSWatcher,
 		Skip:           conn.IsInternalPath,
 		PreScan:        conf.Monitoring.PreScan,
@@ -495,10 +549,12 @@ func (h *Handler) install(ctx context.Context, conf *config.Config, p *prepared,
 		Context:         ctx,
 	})
 	if err != nil {
+		stopSubmits()
 		mon = nil
 		return fmt.Errorf("could not init monitoring: %w", err)
 	}
 	h.monitor = mon
+	h.stopSubmits = stopSubmits
 	monitorLink.Store(mon)
 	if start {
 		if err = addWatches(mon, conf.Paths); err != nil {
@@ -518,11 +574,60 @@ func (h *Handler) install(ctx context.Context, conf *config.Config, p *prepared,
 		if err = startConnector(conn); err != nil {
 			return fmt.Errorf("could not start host connector workers, error: %w", err)
 		}
-		mon.Start()
+		h.startMonitor(mon)
 		h.stopped = false
 	}
 	done = true
 	return nil
+}
+
+// maxCarriedBytes bounds the memory of carried (carriedCost): past it, the
+// files are dropped with a warning.
+const maxCarriedBytes = 4 << 20
+
+// carriedRoom returns what is left of maxCarriedBytes.
+func (h *Handler) carriedRoom() int64 {
+	room := int64(maxCarriedBytes)
+	for _, f := range h.carried {
+		room -= carriedCost(f.path)
+	}
+	return max(room, 0)
+}
+
+// keepCarried adds files to h.carried once per path; dropped is the number of
+// files the room left out. Merging keeps what a failed install or a console
+// Stop left for the next monitor that starts.
+func (h *Handler) keepCarried(files []carriedFile, dropped int) {
+	if dropped > 0 {
+		logger.Warn("files left unfinished by the stop are not analyzed again until they change or a rescan finds them: too many to carry to the next monitor",
+			slog.Int("files", dropped), slog.Int("max_bytes", maxCarriedBytes))
+	}
+	if len(files) == 0 {
+		return
+	}
+	kept := make(map[string]struct{}, len(h.carried))
+	for _, f := range h.carried {
+		kept[f.path] = struct{}{}
+	}
+	for _, f := range files {
+		if _, ok := kept[f.path]; !ok {
+			kept[f.path] = struct{}{}
+			h.carried = append(h.carried, f)
+		}
+	}
+}
+
+// startMonitor starts mon with the files a previous stop left unfinished.
+func (h *Handler) startMonitor(mon Monitorer) {
+	if m, ok := mon.(*Monitor); ok && len(h.carried) > 0 {
+		logger.Info("analyzing again the files left unfinished by the previous stop", slog.Int("files", len(h.carried)))
+		if refused := m.carry(h.carried); refused > 0 {
+			logger.Warn("the monitoring table has no room for files left unfinished by the previous stop: they are analyzed again only when they change or a rescan finds them",
+				slog.Int("files", refused))
+		}
+		h.carried = nil
+	}
+	mon.Start()
 }
 
 // startConnector starts the workers of conn. A variable so tests can inject a

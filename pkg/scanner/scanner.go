@@ -1199,7 +1199,13 @@ func (c *Connector) finishRun(location string, run *ongoing) {
 			c.onFileScanned(location, sha, datamodel.Result{Filename: location, Location: location, SHA256: sha, Error: errAbandoned})
 		}
 		if c.config.OnFileDone != nil {
-			c.config.OnFileDone(e.outcome(location))
+			out := e.outcome(location)
+			if out.Kind == OutcomeRetry && c.workContext().Err() != nil {
+				// Cut by the stop: not counted as a failure of the file, or a file
+				// cut by a few reconfigurations would be given up.
+				out.Kind = OutcomeResource
+			}
+			c.config.OnFileDone(out)
 		}
 	}
 	c.scansWg.Done()
@@ -1345,7 +1351,7 @@ func (c *Connector) processFile(input fileToAnalyze) {
 		return
 	}
 
-	if result.Error != nil {
+	if result.Error != nil && !c.cutByStop(result.Error) {
 		inputLogger.Error("could not analyze file", slog.Any(logErrorKey, result.Error.Error()))
 		ConsoleLogger.Error(fmt.Sprintf("could not analyze file %s: %s", input.location, result.Error.Error()))
 	}
@@ -2448,11 +2454,12 @@ func (c *Connector) analyze(input fileToAnalyze, tooBig *bool) (result datamodel
 	// files filtered via plugins or too big to be analyzed
 	// count as neither processed nor error.
 	defer func() {
-		if result.Error != nil {
+		switch {
+		case result.Error == nil:
+			MetricCollecter.AddItemProcessed(input.size)
+		case !c.cutByStop(result.Error):
 			MetricCollecter.AddErrorItem()
-			return
 		}
-		MetricCollecter.AddItemProcessed(input.size)
 	}()
 
 	location := input.location
@@ -2475,6 +2482,11 @@ func (c *Connector) analyze(input fileToAnalyze, tooBig *bool) (result datamodel
 	httpError := new(gdetect.HTTPError)
 	urlError := new(url.Error)
 	switch {
+
+	case c.cutByStop(err):
+		// The file is analyzed again by the next run. An event could not reach
+		// the console anyway: it would be sent with the cancelled ctx.
+		fileLogger.Debug("analysis cut by the stop of the connector")
 
 	case err == nil:
 		if errEvent := EventHandler.NotifyResolution(ctx, "last analysis succeeded", events.GMalwareConfigError, events.GMalwareError); errEvent != nil {
@@ -2602,6 +2614,13 @@ func (c *Connector) abortAnalysis(input fileToAnalyze, result datamodel.Result, 
 
 func (c *Connector) addReport(report *datamodel.Report) {
 	c.onReport(report)
+}
+
+// cutByStop tells whether err comes from the cancellation of the work context:
+// the stop of the connector cut the processing, the file is not at fault. A cut
+// during the wait for the result ends with gdetect.ErrTimeout, not Canceled.
+func (c *Connector) cutByStop(err error) bool {
+	return c.workContext().Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, gdetect.ErrTimeout))
 }
 
 func (c *Connector) workContext() context.Context {

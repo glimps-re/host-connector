@@ -1124,6 +1124,11 @@ func (m *Monitor) processDue() {
 		}
 		accepted, err := m.cb(path, stamp)
 		switch {
+		case errors.Is(err, context.Canceled):
+			// The submissions were stopped because the monitor closes: the entry
+			// stays submitted without an outcome, so that it is carried to the
+			// next monitor (unfinished).
+			return
 		case errors.Is(err, scanner.ErrRefused):
 			// Refused without failure (empty file, link): asking again at every
 			// rescan would be refused again, until the file changes.
@@ -1426,6 +1431,12 @@ func (m *Monitor) nextWalk() (string, bool) {
 // changes, or until a failure is due for another attempt. It never blocks on
 // the pipeline: one stat outside any lock, then a short critical section.
 func (m *Monitor) FileDone(o scanner.FileOutcome) {
+	if o.Kind == scanner.OutcomeResource && m.liveCtx.Err() != nil {
+		// Closed: the stop of the Connector cut the file. It stays in flight,
+		// its counters untouched, and the next monitor takes it at once
+		// (unfinished, carry).
+		return
+	}
 	info, err := m.stat(o.Location)
 	if err != nil {
 		m.table.Forget(o.Location)
@@ -1465,4 +1476,81 @@ func (m *Monitor) retryBase() time.Duration {
 // [-0.2, 0.2) that depends on the path.
 func (m *Monitor) jitter(path string) float64 {
 	return float64(maphash.String(m.seed, path)%1000)/1000*0.4 - 0.2
+}
+
+// carriedFile is a file the previous monitor had not finished.
+type carriedFile struct {
+	path               string
+	stamp              scanner.FileIdentity
+	due                time.Time // when it may be submitted again; zero: at once
+	attempts, resource uint8
+}
+
+// carriedOverhead is what a carriedFile takes in memory besides its path.
+const carriedOverhead = 128
+
+func carriedCost(path string) int64 { return int64(len(path)) + carriedOverhead }
+
+// unfinished returns the files of the table that are not done: waiting for
+// stability, due, in flight, or due for a retry, within room bytes
+// (carriedCost); dropped counts the others. Call it after Close and after the
+// Connector shut down, so that every outcome is in.
+func (m *Monitor) unfinished(room int64) (files []carriedFile, dropped int) {
+	t := m.table
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	var used int64
+	for _, f := range t.files {
+		c := carriedFile{path: f.path, stamp: f.stamp, attempts: f.attempts, resource: f.resource}
+		switch {
+		case f.phase == phaseWaiting:
+			c.due = f.deadline
+		case f.phase == phaseDone && f.retryAt.IsZero():
+			continue
+		case f.phase == phaseDone:
+			c.due = f.retryAt
+		}
+		if cost := carriedCost(f.path); used+cost <= room {
+			used += cost
+			files = append(files, c)
+		} else {
+			dropped++
+		}
+	}
+	return files, dropped
+}
+
+// carry tracks files of a previous monitor in this one, before Start, with
+// their counters (fileTable.Resume): due at once, or at their retry. A file no
+// longer under a watched path, or internal to the connector, is dropped. It
+// returns how many the table refused (admission bounds).
+func (m *Monitor) carry(files []carriedFile) (refused int) {
+	now := m.now()
+	for _, f := range files {
+		if !m.watches(f.path) {
+			continue
+		}
+		due := now
+		if f.due.After(now) {
+			due = f.due
+		}
+		if !m.table.Resume(f.path, f.stamp, now, due, false, f.attempts, f.resource) {
+			refused++
+		}
+	}
+	return refused
+}
+
+// watches tells whether path lies under a watched path and is not internal to
+// the connector.
+func (m *Monitor) watches(path string) bool {
+	if m.skip != nil && m.skip(path) {
+		return false
+	}
+	for _, root := range m.table.watched {
+		if pathutil.Under(root, path) {
+			return true
+		}
+	}
+	return false
 }

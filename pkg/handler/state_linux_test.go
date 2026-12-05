@@ -27,18 +27,6 @@ func stateConfAt(t *testing.T, root, state string) *config.Config {
 	return conf
 }
 
-// privateDir is t.TempDir() without the group and others rights a umask of
-// 002 leaves, which the store refuses.
-func privateDir(t *testing.T) string {
-	t.Helper()
-	dir := t.TempDir()
-	private := os.FileMode(0o700)
-	if err := os.Chmod(dir, private); err != nil {
-		t.Fatal(err)
-	}
-	return dir
-}
-
 func TestCheckStateLocation(t *testing.T) {
 	refused := map[string]func(t *testing.T) *config.Config{
 		"relative": func(t *testing.T) *config.Config { return stateConf(t, "state/monitor.db") },

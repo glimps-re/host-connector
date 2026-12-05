@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"sync"
+	"time"
 
 	"github.com/glimps-re/connector-integration/sdk"
 	"github.com/glimps-re/connector-integration/sdk/events"
@@ -35,6 +36,12 @@ type Handler struct {
 	monitor     Monitorer
 	Quarantiner quarantine.Quarantiner
 	informDest  io.WriteCloser
+	// stopSubmits cancels the submissions of the running monitor: a monitor
+	// goroutine blocked in SubmitFile on a full queue would hold Monitor.Close.
+	stopSubmits context.CancelFunc
+	// carried are the files a stop left unfinished, given to the next monitor
+	// that starts: without pre_scan or period nothing else finds them again.
+	carried []carriedFile
 
 	mu          sync.RWMutex
 	stopped     bool
@@ -211,16 +218,50 @@ func (h *Handler) activate(ctx context.Context) (err error) {
 		h.failSetup(ctx, err)
 		return
 	}
-	h.monitor.Start()
+	h.startMonitor(h.monitor)
 	h.stopped = false
 	return
 }
 
-// Stop is the order of the console: the files being processed get ctx to
-// finish, the plugins are closed with a context that stays alive.
+// Stop is the order of the console: it is bounded by the shutdown_timeout of
+// the running configuration, counted from now (see stopBounds).
 func (h *Handler) Stop(ctx context.Context) (err error) {
-	_, err = h.Shutdown(ctx, context.WithoutCancel(ctx))
+	start := time.Now()
+	logStopReceived()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	drain, closing, cancel := h.stopBounds(ctx)
+	defer cancel()
+	_, err = h.shutdownLocked(drain, closing, start)
 	return err
+}
+
+// stopBounds returns the two bounds of a stop the console orders (a
+// reconfiguration, the Stop action), counted from now from the shutdown_timeout
+// of h.conf: drain also ends with ctx, so that a signal cuts it at once; closing
+// is detached from ctx and has a real deadline, which the plugins anchor their
+// fallbacks on. cancel releases both.
+func (h *Handler) stopBounds(ctx context.Context) (drain, closing context.Context, cancel context.CancelFunc) {
+	var conf config.Config
+	if h.conf != nil {
+		conf.ShutdownTimeout = h.conf.ShutdownTimeout
+	}
+	total, drainFor, err := conf.ShutdownDurations()
+	if err != nil {
+		// Commands that cmd/cli does not validate can build a Handler.
+		logger.Warn("invalid shutdown_timeout, the stop uses the default", slog.String("error", err.Error()), slog.Duration("default", config.DefaultShutdownTimeout))
+		total, drainFor, _ = new(config.Config).ShutdownDurations()
+	}
+	drain, cancelDrain := context.WithTimeout(ctx, drainFor)
+	closing, cancelClosing := context.WithTimeout(context.WithoutCancel(ctx), total)
+	return drain, closing, func() {
+		cancelDrain()
+		cancelClosing()
+	}
+}
+
+func logStopReceived() {
+	logger.Debug("received Stop action from connector-manager", slog.String("phase", "stopping"))
 }
 
 // Shutdown stops the connector: files accepted may finish until drain ends,
@@ -229,18 +270,23 @@ func (h *Handler) Stop(ctx context.Context) (err error) {
 // a bound: a stop or a configuration already in progress delays it, and only the
 // guard of the process (cmd/cli) bounds the whole.
 func (h *Handler) Shutdown(drain, closing context.Context) (summary scanner.ShutdownSummary, err error) {
-	logger := logger.With(slog.String("phase", "stopping"))
+	start := time.Now()
+	logStopReceived()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.shutdownLocked(drain, closing, start)
+}
 
-	logger.Debug("received Stop action from connector-manager")
+// shutdownLocked is Shutdown with h.mu held; start is when the order came.
+func (h *Handler) shutdownLocked(drain, closing context.Context, start time.Time) (summary scanner.ShutdownSummary, err error) {
+	logger := logger.With(slog.String("phase", "stopping"))
 	defer func() {
 		if err != nil {
-			logger.Error("Stop action failed", slog.String("error", err.Error()))
+			logger.Error("Stop action failed", slog.String("error", err.Error()), slog.Duration("duration", time.Since(start)))
 			return
 		}
 		logger.Debug("Stop action completed")
 	}()
-	h.mu.Lock()
-	defer h.mu.Unlock()
 
 	h.wantStopped = true
 	if h.stopped && h.Quarantiner == nil {
@@ -261,18 +307,22 @@ func (h *Handler) Shutdown(drain, closing context.Context) (summary scanner.Shut
 		h.Quarantiner = nil
 		h.qConf = quarantine.Config{}
 	}
-	logger.Info("connector stopped")
+	logger.Info("connector stopped", slog.Duration("duration", time.Since(start)))
 	return
 }
 
+// Configure applies a configuration of the console. Closing the running
+// connector is bounded by the local shutdown_timeout (see stopBounds), which a
+// value sent by the console does not replace.
 func (h *Handler) Configure(ctx context.Context, rawConfig json.RawMessage) (err error) {
-	logger.Debug("received Configure action from connector-manager")
+	start := time.Now()
+	logger.Info("received Configure action from connector-manager")
 	defer func() {
 		if err != nil {
-			logger.Error("Configure action failed", slog.String("error", err.Error()))
+			logger.Error("Configure action failed", slog.String("error", err.Error()), slog.Duration("duration", time.Since(start)))
 			return
 		}
-		logger.Debug("Configure action completed")
+		logger.Info("Configure action completed", slog.Duration("duration", time.Since(start)))
 	}()
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -281,6 +331,9 @@ func (h *Handler) Configure(ctx context.Context, rawConfig json.RawMessage) (err
 	if err = json.Unmarshal(rawConfig, conf); err != nil {
 		h.notifyRejected(ctx, fmt.Errorf("undecodable configuration: %w", err), h.consequence())
 		return
+	}
+	if h.conf != nil {
+		conf.ShutdownTimeout = h.conf.ShutdownTimeout
 	}
 
 	if err = h.apply(ctx, conf, !h.wantStopped); err != nil {

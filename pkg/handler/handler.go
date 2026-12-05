@@ -42,6 +42,9 @@ type Handler struct {
 	// carried are the files a stop left unfinished, given to the next monitor
 	// that starts: without pre_scan or period nothing else finds them again.
 	carried []carriedFile
+	// handoff is the watcher of the last closed monitor, bridged until the
+	// next install takes it or a stop drops it.
+	handoff *watchHandoff
 
 	mu          sync.RWMutex
 	stopped     bool
@@ -224,7 +227,8 @@ func (h *Handler) activate(ctx context.Context) (err error) {
 }
 
 // Stop is the order of the console: it is bounded by the shutdown_timeout of
-// the running configuration, counted from now (see stopBounds).
+// the running configuration, counted from now (see stopBounds). It stops
+// watching: files written while stopped are found only by prescan or period.
 func (h *Handler) Stop(ctx context.Context) (err error) {
 	start := time.Now()
 	logStopReceived()
@@ -233,6 +237,7 @@ func (h *Handler) Stop(ctx context.Context) (err error) {
 	drain, closing, cancel := h.stopBounds(ctx)
 	defer cancel()
 	_, err = h.shutdownLocked(drain, closing, start)
+	h.dropHandoff()
 	return err
 }
 
@@ -276,6 +281,8 @@ func (h *Handler) Shutdown(drain, closing context.Context) (summary scanner.Shut
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	summary, err = h.shutdownLocked(drain, closing, start)
+	// Before the warning, which counts the paths the bridge noted too.
+	h.dropHandoff()
 	h.warnUnresumable()
 	return summary, err
 }

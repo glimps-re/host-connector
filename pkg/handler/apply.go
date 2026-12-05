@@ -324,6 +324,7 @@ func (h *Handler) interrupted(ctx context.Context, conf *config.Config, err erro
 		h.conf = conf
 	}
 	h.closeRunning(ctx)
+	h.dropHandoff()
 	h.stopped = true
 	h.needSetup = true
 	level := slog.LevelWarn
@@ -378,6 +379,8 @@ func (h *Handler) commit(ctx context.Context, conf *config.Config) {
 // configuration again.
 func (h *Handler) failSetup(ctx context.Context, err error) {
 	h.closeRunning(ctx)
+	// A stopped connector watches nothing, as after a console Stop.
+	h.dropHandoff()
 	h.stopped = true
 	h.needSetup = true
 	key := HostConfigError
@@ -415,7 +418,14 @@ func (h *Handler) shutdownRunning(drain, closing context.Context) (summary scann
 	var closed *Monitor
 	if h.monitor != nil {
 		closed, _ = h.monitor.(*Monitor)
-		if e := h.monitor.Close(); e != nil {
+		var e error
+		if closed != nil {
+			h.dropHandoff()
+			h.handoff, e = closed.handOff()
+		} else {
+			e = h.monitor.Close()
+		}
+		if e != nil {
 			logger.Error("could not close monitor", slog.String("error", e.Error()))
 		}
 		h.monitor = nil
@@ -461,7 +471,6 @@ func (h *Handler) install(ctx context.Context, conf *config.Config, p *prepared,
 
 	var (
 		conn *scanner.Connector
-		mon  *Monitor
 		done bool
 	)
 	defer func() {
@@ -469,11 +478,8 @@ func (h *Handler) install(ctx context.Context, conf *config.Config, p *prepared,
 			return
 		}
 		h.cancelSubmits()
-		if mon != nil {
-			if e := mon.Close(); e != nil {
-				logger.Error("could not close monitor", slog.String("error", e.Error()))
-			}
-		}
+		// The new monitor, never started, is h.monitor: closeRunning hands its
+		// watcher over, so that the replay keeps watching.
 		if conn != nil {
 			drain, closing, cancel := h.stopBounds(ctx)
 			conn.Shutdown(drain, closing)
@@ -528,8 +534,16 @@ func (h *Handler) install(ctx context.Context, conf *config.Config, p *prepared,
 	}
 	h.Conn = conn
 
+	var handoff *watchTakeover
+	if start {
+		handoff = h.takeHandoff()
+	} else {
+		// A monitor that does not start would leave the events piling up
+		// unread in the watcher.
+		h.dropHandoff()
+	}
 	submitCtx, stopSubmits := context.WithCancel(ctx)
-	mon, err = NewMonitor(h.OnNewFile(submitCtx), Config{
+	mon, err := NewMonitor(h.OnNewFile(submitCtx), Config{
 		DisableWatcher: conf.Monitoring.DisableFSWatcher,
 		Skip:           conn.IsInternalPath,
 		PreScan:        conf.Monitoring.PreScan,
@@ -547,10 +561,10 @@ func (h *Handler) install(ctx context.Context, conf *config.Config, p *prepared,
 		Owners:          conn.TrackingOwners(),
 		Watched:         conf.Paths,
 		Context:         ctx,
+		handoff:         handoff,
 	})
 	if err != nil {
 		stopSubmits()
-		mon = nil
 		return fmt.Errorf("could not init monitoring: %w", err)
 	}
 	h.monitor = mon
@@ -615,6 +629,29 @@ func (h *Handler) keepCarried(files []carriedFile, dropped int) {
 			h.carried = append(h.carried, f)
 		}
 	}
+}
+
+// takeHandoff takes the watcher a closed monitor handed over, nil when none,
+// and keeps the paths its bridge noted for the next monitor.
+func (h *Handler) takeHandoff() *watchTakeover {
+	if h.handoff == nil {
+		return nil
+	}
+	t, files, _ := h.handoff.take(h.carriedRoom())
+	h.handoff = nil
+	// take already warned about the dropped paths.
+	h.keepCarried(files, 0)
+	return t
+}
+
+// dropHandoff is takeHandoff closing the watcher.
+func (h *Handler) dropHandoff() {
+	if h.handoff == nil {
+		return
+	}
+	files, _ := h.handoff.drop(h.carriedRoom())
+	h.handoff = nil
+	h.keepCarried(files, 0)
 }
 
 // startMonitor starts mon with the files a previous stop left unfinished.

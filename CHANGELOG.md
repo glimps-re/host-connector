@@ -179,7 +179,7 @@
 
 - `follow_symlinks` / `--follow-symlinks`: README and flag help said it scanned linked directories. With the option on, a link to a file is analyzed; a link to a folder found while walking a folder is never entered (monitor, rescan and `scan`), `scan` walks a link to a folder given as its argument, and a watched path that is itself a link or junction is refused. Monitor the target folder
 - README: the GLIMPS Malware service must answer `GET /api/lite/v2/status` (`/api/v1/status` with `gmalware_syndetect`) with HTTP 200; with go-gdetect v1.6.6 a `404` makes the configuration hang, and the connector applies no further configuration
-- files cut or left waiting by a stop on `SIGTERM`/`SIGINT` are analyzed again at the next start only with `prescan` (or at the first rescan with `period`), not in every case as the README said.
+- files cut or left waiting by a stop on `SIGTERM`/`SIGINT` are analyzed again at the next start only with `prescan` (or at the first rescan with `period`), not in every case as the README said; without either, their number is logged at `WARN` at the stop
 
 ## [v1.5.6]
 

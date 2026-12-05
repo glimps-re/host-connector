@@ -268,13 +268,28 @@ func logStopReceived() {
 // then the plugins are closed and the work directory removed within closing.
 // See scanner.Connector.Shutdown. It waits for the lock of the handler without
 // a bound: a stop or a configuration already in progress delays it, and only the
-// guard of the process (cmd/cli) bounds the whole.
+// guard of the process (cmd/cli) bounds the whole. It logs a WARN when the stop
+// leaves files that nothing will resume at the next start.
 func (h *Handler) Shutdown(drain, closing context.Context) (summary scanner.ShutdownSummary, err error) {
 	start := time.Now()
 	logStopReceived()
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.shutdownLocked(drain, closing, start)
+	summary, err = h.shutdownLocked(drain, closing, start)
+	h.warnUnresumable()
+	return summary, err
+}
+
+// warnUnresumable logs the files a stop on a signal left unfinished when
+// nothing will find them again at the next start. The console Stop does not
+// call it: its files are resumed by the next Start of the same process.
+func (h *Handler) warnUnresumable() {
+	if h.conf == nil || len(h.carried) == 0 || h.conf.Monitoring.PreScan || time.Duration(h.conf.Monitoring.Period) != 0 {
+		return
+	}
+	logger.Warn("files left unfinished by the stop are not remembered: they are analyzed again only when they are written to again; enable prescan or a period to analyze them at the next start",
+		slog.Int("files", len(h.carried)),
+		slog.Int("max_bytes", maxCarriedBytes))
 }
 
 // shutdownLocked is Shutdown with h.mu held; start is when the order came.

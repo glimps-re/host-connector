@@ -351,6 +351,7 @@ type attrLog struct {
 	level slog.Level
 	msg   string
 	keys  map[string]bool
+	vals  map[string]string
 }
 
 type attrCapture struct {
@@ -370,12 +371,14 @@ func (c *attrCapture) Handle(_ context.Context, r slog.Record) error {
 }
 
 func (c *attrCapture) record(r slog.Record, with []slog.Attr) error {
-	row := attrLog{level: r.Level, msg: r.Message, keys: map[string]bool{}}
+	row := attrLog{level: r.Level, msg: r.Message, keys: map[string]bool{}, vals: map[string]string{}}
 	for _, a := range with {
 		row.keys[a.Key] = true
+		row.vals[a.Key] = a.Value.String()
 	}
 	r.Attrs(func(a slog.Attr) bool {
 		row.keys[a.Key] = true
+		row.vals[a.Key] = a.Value.String()
 		return true
 	})
 	c.mu.Lock()

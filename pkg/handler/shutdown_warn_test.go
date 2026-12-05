@@ -105,12 +105,17 @@ func TestHandler_stopWarnsOfTheFilesTheStopCut(t *testing.T) {
 			logs.mu.Lock()
 			logs.rows = nil
 			logs.mu.Unlock()
-			drained, cancel := context.WithCancel(context.Background())
-			cancel()
-			if _, err := h.Shutdown(drained, t.Context()); err != nil {
-				t.Fatalf("Shutdown() error = %v", err)
-			}
+			signalStop(t, h)
 			checkUnresumableWarn(t, logs, tt.wantWarn)
 		})
+	}
+}
+
+func signalStop(t *testing.T, h *Handler) {
+	t.Helper()
+	drained, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := h.Shutdown(drained, t.Context()); err != nil {
+		t.Fatalf("Shutdown() error = %v", err)
 	}
 }

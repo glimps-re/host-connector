@@ -699,6 +699,7 @@ report:
 - The fonts are embedded in the plugin (Liberation Sans, DejaVu Sans; licences in [LICENSES.md](LICENSES.md)): nothing to install on the host.
 - The renderer is checked on an empty page at every start and configuration; a failure refuses the start.
 - One PDF renders in at most 60 s and 64 MiB, with at most 2 renderings at a time; the renderer limits (boxes, styles, work) are bounded below the htmltopdf defaults. A report over a limit falls back to the JSON report.
+- A custom template that does not finish (a loop or a wait that writes nothing) is abandoned at `report_timeout` or at the stop, and the report falls back to JSON. The console error `report template did not stop at the end of its time, render abandoned…` names the template, if it has still not returned 2 s later: fix it. The abandoned template keeps running, and keeps its render slot, until it returns or the process restarts (an `INFO` log tells when a reported template frees the slot). While both slots are held this way, every PDF report falls back to JSON at once.
 - No JavaScript, network or file access. A custom template must inline its styles (`<style>`); `<img>` is accepted only with a `data:` base64 PNG or JPEG URL (nothing is downloaded; the htmltopdf caps apply); `url()`, `<script>` and `@font-face` are removed.
 
 **Template data:**

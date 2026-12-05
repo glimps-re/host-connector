@@ -75,17 +75,17 @@ func (p *ReportPlugin) Validate(rawConfig any, vc plugins.ValidationContext) err
 	if _, err := parseTemplate(config.TemplatePath); err != nil {
 		return err
 	}
-	_, err := startRenderer(context.Background(), config, vc.GetLogger())
+	_, err := startRenderer(context.Background(), config, vc.GetLogger(), vc.GetConsoleLogger())
 	return err
 }
 
 // startRenderer warns when the deprecated chrome_path is set, then builds the
 // PDF renderer and proves it renders a PDF.
-func startRenderer(ctx context.Context, config *Config, logger *slog.Logger) (*renderer, error) {
+func startRenderer(ctx context.Context, config *Config, logger, console *slog.Logger) (*renderer, error) {
 	if config.ChromePath != "" {
 		logger.WarnContext(ctx, chromePathDeprecated, slog.String("chrome_path", config.ChromePath))
 	}
-	return newRenderer(ctx, logger)
+	return newRenderer(ctx, logger, console)
 }
 
 // parseTemplate parses the template at path, or the embedded one when path is
@@ -128,7 +128,7 @@ func (p *ReportPlugin) Init(rawConfig any, hcc plugins.HCContext) error {
 	if err != nil {
 		return err
 	}
-	pdf, err := startRenderer(context.Background(), config, hcc.GetLogger())
+	pdf, err := startRenderer(context.Background(), config, hcc.GetLogger(), hcc.GetConsoleLogger())
 	if err != nil {
 		return err
 	}

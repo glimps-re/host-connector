@@ -7,10 +7,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"html/template"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -560,5 +562,196 @@ func TestReportPlugin_aFailingStartLeavesThePluginUnchanged(t *testing.T) {
 	hcc := mock.NewMockHCContext()
 	if err := p.Init(&Config{TemplatePath: filepath.Join(t.TempDir(), "missing.tmpl")}, hcc); err == nil || hcc.GenerateReportFunc != nil {
 		t.Errorf("error %v, GenerateReport registered: %t", err, hcc.GenerateReportFunc != nil)
+	}
+}
+
+// wedgedTemplate returns a template whose execution blocks, without writing
+// anything, until release is called; release is idempotent and runs at cleanup.
+func wedgedTemplate(t *testing.T, name string) (templ *template.Template, release func()) {
+	t.Helper()
+	gate := make(chan struct{})
+	var once sync.Once
+	release = func() { once.Do(func() { close(gate) }) }
+	t.Cleanup(release)
+	templ = template.Must(template.New(name).Funcs(template.FuncMap{
+		"hang": func() string { <-gate; return "" },
+	}).Parse("<html><body>{{ hang }}</body></html>"))
+	return templ, release
+}
+
+// Bounds of the § 7 T167a criteria; settleTimeout bounds every wait for a
+// goroutine to finish.
+const (
+	abandonCtx    = 200 * time.Millisecond
+	abandonBound  = 300 * time.Millisecond
+	failFastBound = 50 * time.Millisecond
+	settleTimeout = 5 * time.Second
+)
+
+func eventually(t *testing.T, timeout time.Duration, cond func() bool, msg func() string) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatal(msg())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func waitForIdleRenderer(t *testing.T, baseline int) {
+	t.Helper()
+	eventually(t, settleTimeout, func() bool {
+		return len(renderSlots) == 0 && abandonedRenders.Load() == 0 && runtime.NumGoroutine() <= baseline
+	}, func() string {
+		return fmt.Sprintf("%d slots held, %d abandoned renders, %d goroutines (baseline %d)", len(renderSlots), abandonedRenders.Load(), runtime.NumGoroutine(), baseline)
+	})
+}
+
+// idleCheck records the goroutine baseline and, at cleanup, waits until every
+// render is gone. Call it before wedgedTemplate: cleanups run last in, first
+// out, so the templates are released before the wait.
+func idleCheck(t *testing.T) (baseline int) {
+	t.Helper()
+	baseline = runtime.NumGoroutine()
+	t.Cleanup(func() { waitForIdleRenderer(t, baseline) })
+	return baseline
+}
+
+func abandon(t *testing.T, p *ReportPlugin, templ *template.Template) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), abandonCtx)
+	defer cancel()
+	start := time.Now()
+	err := p.pdf.render(ctx, templ, ReportData{}, new(bytes.Buffer))
+	if elapsed := time.Since(start); elapsed > abandonBound {
+		t.Errorf("render returned after %s, want ≤ %s", elapsed, abandonBound)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("error %v does not wrap context.DeadlineExceeded", err)
+	}
+}
+
+func abandonErrors(r *recorder) []logRecord {
+	var out []logRecord
+	for _, rec := range r.withMessage(msgTemplateDidNotStop) {
+		if rec.level == slog.LevelError {
+			out = append(out, rec)
+		}
+	}
+	return out
+}
+
+func assertAbandonLogs(t *testing.T, logs, console *recorder, want int) {
+	t.Helper()
+	for name, r := range map[string]*recorder{"logger": logs, "console logger": console} {
+		got := abandonErrors(r)
+		if len(got) != want {
+			t.Errorf("%s: %d abandonment Errors, want %d", name, len(got), want)
+		}
+		for _, rec := range got {
+			if _, ok := rec.attrs["template"]; !ok {
+				t.Errorf("%s: Error without template: %+v", name, rec)
+			}
+		}
+	}
+}
+
+// waitForAbandonLogs waits until want abandonment Errors reach both loggers,
+// which happens abandonReportDelay after each abandonment.
+func waitForAbandonLogs(t *testing.T, logs, console *recorder, want int) {
+	t.Helper()
+	eventually(t, abandonReportDelay+settleTimeout, func() bool {
+		return len(abandonErrors(logs)) >= want && len(abandonErrors(console)) >= want
+	}, func() string {
+		return fmt.Sprintf("%d and %d abandonment Errors, want %d", len(abandonErrors(logs)), len(abandonErrors(console)), want)
+	})
+	assertAbandonLogs(t, logs, console, want)
+}
+
+func TestRender_aTemplateThatIgnoresItsContextIsAbandonedAndKeepsItsSlot(t *testing.T) {
+	p, logs, console := recordedPlugin(t, &Config{})
+	baseline := idleCheck(t)
+	templ, release := wedgedTemplate(t, "wedged.tmpl")
+
+	abandon(t, p, templ)
+
+	if len(renderSlots) != 1 || abandonedRenders.Load() != 1 {
+		t.Errorf("%d slots held, %d abandoned renders, want 1 and 1 until the template returns", len(renderSlots), abandonedRenders.Load())
+	}
+	assertAbandonLogs(t, logs, console, 0)
+	waitForAbandonLogs(t, logs, console, 1)
+	if got := logs.withMessage(msgSlotFreeAgain); len(got) != 0 {
+		t.Errorf("slot reported free before the template returned: %+v", got)
+	}
+
+	release()
+	waitForIdleRenderer(t, baseline)
+	freed := logs.withMessage(msgSlotFreeAgain)
+	if len(freed) != 1 || freed[0].level != slog.LevelInfo || freed[0].attrs["template"] != "wedged.tmpl" {
+		t.Errorf("records = %+v, want one Info naming wedged.tmpl", freed)
+	}
+	assertAbandonLogs(t, logs, console, 1)
+}
+
+func TestRender_anAbandonedTemplateThatReturnsBeforeTheReportDelayIsNotReported(t *testing.T) {
+	p, logs, console := recordedPlugin(t, &Config{})
+	baseline := idleCheck(t)
+	templ, release := wedgedTemplate(t, "slow.tmpl")
+
+	abandon(t, p, templ)
+	release()
+	waitForIdleRenderer(t, baseline)
+	time.Sleep(abandonReportDelay + 200*time.Millisecond)
+
+	assertAbandonLogs(t, logs, console, 0)
+	if got := logs.withMessage(msgSlotFreeAgain); len(got) != 0 {
+		t.Errorf("slot reported free for an unreported abandonment: %+v", got)
+	}
+}
+
+func TestRender_everySlotHeldByAnAbandonedRenderFailsFast(t *testing.T) {
+	p, logs, console := recordedPlugin(t, &Config{})
+	idleCheck(t)
+	releases := make([]func(), cap(renderSlots))
+	for i := range releases {
+		var templ *template.Template
+		templ, releases[i] = wedgedTemplate(t, fmt.Sprintf("wedged-%d.tmpl", i))
+		abandon(t, p, templ)
+	}
+
+	start := time.Now()
+	buf, err := p.generatePDFReport(t.Context(), ReportData{})
+	if elapsed := time.Since(start); elapsed >= failFastBound {
+		t.Errorf("returned after %s, want < %s", elapsed, failFastBound)
+	}
+	if !errors.Is(err, errRendererWedged) || buf != nil {
+		t.Fatalf("buffer %v, error %v; want no buffer and errRendererWedged", buf, err)
+	}
+	waitForAbandonLogs(t, logs, console, cap(renderSlots))
+
+	releases[0]()
+	eventually(t, settleTimeout, func() bool {
+		return int(abandonedRenders.Load()) == cap(renderSlots)-1 && len(renderSlots) == cap(renderSlots)-1
+	}, func() string {
+		return fmt.Sprintf("%d abandoned renders, %d slots held after one release", abandonedRenders.Load(), len(renderSlots))
+	})
+	renderPDF(t, p, benchReports(0))
+	assertAbandonLogs(t, logs, console, cap(renderSlots))
+}
+
+func TestRender_aTemplateThatStopsAtTheEndOfItsContextIsNotAbandoned(t *testing.T) {
+	p, logs, console := recordedPlugin(t, &Config{})
+	baseline := idleCheck(t)
+	data := mustReportData(t, scanContext(), benchReports(2000))
+	ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
+	defer cancel()
+	if err := p.pdf.render(ctx, p.templ, data, new(bytes.Buffer)); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("error %v does not wrap context.DeadlineExceeded", err)
+	}
+	waitForIdleRenderer(t, baseline)
+	assertAbandonLogs(t, logs, console, 0)
+	if got := logs.withMessage(msgSlotFreeAgain); len(got) != 0 {
+		t.Errorf("slot reported free for a render that was not reported: %+v", got)
 	}
 }

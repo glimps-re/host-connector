@@ -61,7 +61,7 @@ func BenchmarkStartup(b *testing.B) {
 	logger := slog.New(slog.DiscardHandler)
 	b.ReportAllocs()
 	for b.Loop() {
-		if _, err := newRenderer(b.Context(), logger); err != nil {
+		if _, err := newRenderer(b.Context(), logger, logger); err != nil {
 			b.Fatal(err)
 		}
 	}

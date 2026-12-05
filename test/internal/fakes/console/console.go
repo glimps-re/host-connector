@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -52,9 +53,12 @@ type Console struct {
 
 	mu     sync.Mutex
 	config map[string]any
-	tasks  []map[string]any
-	events []Event
-	nextID int
+	// unresolved is what register answers: the error events the console still
+	// holds, by type, with their message.
+	unresolved map[string]string
+	tasks      []map[string]any
+	events     []Event
+	nextID     int
 }
 
 func New(t *testing.T, config map[string]any) *Console {
@@ -100,7 +104,7 @@ func (c *Console) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	switch route {
 	case "register":
-		c.JSON(w, r, map[string]any{"stopped": false, "config": c.currentConfig(), "unresolved_errors": map[string]string{}})
+		c.JSON(w, r, map[string]any{"stopped": false, "config": c.currentConfig(), "unresolved_errors": c.unresolvedErrors()})
 	case "config":
 		c.JSON(w, r, map[string]any{"config": c.currentConfig()})
 	case "tasks":
@@ -145,6 +149,24 @@ func (c *Console) serve(w http.ResponseWriter, r *http.Request) {
 		c.Drain(r, maxFakeEvent)
 		c.Text(w, r, `{}`)
 	}
+}
+
+func (c *Console) unresolvedErrors() map[string]string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.unresolved == nil {
+		return map[string]string{}
+	}
+	return maps.Clone(c.unresolved)
+}
+
+// SeedUnresolved makes the console hold these error events, by type, as not
+// resolved: the next register of a connector gets them, as after a restart of
+// a connector that had raised them.
+func (c *Console) SeedUnresolved(errs map[string]string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.unresolved = maps.Clone(errs)
 }
 
 func (c *Console) currentConfig() map[string]any {

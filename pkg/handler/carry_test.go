@@ -199,13 +199,7 @@ func TestCarry_filesBlockedInSubmitAreAnalyzedByTheNextMonitor(t *testing.T) {
 			analyses := cutAllAnalyses(t, h)
 			deposit(t, watched, conf.Workers+5)
 			analyses.waitStart(t)
-			deadline := time.Now().Add(15 * time.Second)
-			for !blockedInSubmit() && time.Now().Before(deadline) {
-				time.Sleep(20 * time.Millisecond)
-			}
-			if !blockedInSubmit() {
-				t.Fatal("the monitor never blocked in SubmitFile")
-			}
+			waitBlockedInSubmit(t)
 
 			reconfigure(t, h, confOf(t, watched))
 			analyses.releaseAll()

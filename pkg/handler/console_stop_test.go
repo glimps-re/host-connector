@@ -140,6 +140,24 @@ func blockedInSubmit() bool {
 	return strings.Contains(string(buf[:runtime.Stack(buf, true)]), "(*Connector).SubmitFile")
 }
 
+// waitBlockedInSubmit waits until a goroutine stays in SubmitFile across two
+// looks 100 ms apart: one that is only passing through is not blocked, and the
+// stack is read again at each look.
+func waitBlockedInSubmit(t *testing.T) {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		if blockedInSubmit() {
+			time.Sleep(100 * time.Millisecond)
+			if blockedInSubmit() {
+				return
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("the monitor never blocked in SubmitFile")
+}
+
 // A monitor goroutine blocked in SubmitFile on a full queue must not hold
 // Monitor.Close, which comes before the Connector stops taking files.
 func TestConsoleStop_monitorBlockedInSubmitDoesNotHoldTheStop(t *testing.T) {
@@ -151,13 +169,7 @@ func TestConsoleStop_monitorBlockedInSubmitDoesNotHoldTheStop(t *testing.T) {
 			started := stuckAnalysis(t, h)
 			deposit(t, watched, conf.Workers+5)
 			waitStarted(t, started)
-			deadline := time.Now().Add(15 * time.Second)
-			for !blockedInSubmit() && time.Now().Before(deadline) {
-				time.Sleep(20 * time.Millisecond)
-			}
-			if !blockedInSubmit() {
-				t.Fatal("the monitor never blocked in SubmitFile")
-			}
+			waitBlockedInSubmit(t)
 
 			within(t, consoleStopBound, func() error {
 				if order == "stop" {

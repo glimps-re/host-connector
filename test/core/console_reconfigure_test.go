@@ -94,19 +94,23 @@ func reportsOf(t *testing.T, in *harness.Instance, user string) []string {
 
 // startLoaded starts an agent that watches without pre_scan, with a report
 // plugin (the template of which is the default one when template is empty) and
-// sessions that stay open.
-func startLoaded(t *testing.T, gm *gmalware.GMalware, template string) *harness.Instance {
+// sessions that stay open. Each tune changes the options before the start.
+func startLoaded(t *testing.T, gm *gmalware.GMalware, template string, tune ...func(*harness.Options)) *harness.Instance {
 	t.Helper()
 	report := map[string]any{}
 	if template != "" {
 		report["template_path"] = template
 	}
-	in := harness.Start(t, gm, harness.Options{
+	opt := harness.Options{
 		Agent:   true,
 		Timeout: reconfigureTimeout.String(),
 		Config:  map[string]any{"monitoring": map[string]any{"prescan": false, "modification_delay": "1s"}},
 		Plugins: map[string]map[string]any{"report": report, "session": {"delay": "1h"}},
-	})
+	}
+	for _, f := range tune {
+		f(&opt)
+	}
+	in := harness.Start(t, gm, opt)
 	in.WaitMonitoring(t)
 	return in
 }

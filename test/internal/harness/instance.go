@@ -63,6 +63,10 @@ type Options struct {
 	// their configuration. "extract" also turns the extraction on. "session" is
 	// always on: its entry is merged over its default configuration.
 	Plugins map[string]map[string]any
+	// PluginFiles gives the shared object of a plugin by name, instead of the
+	// one built from cmd/plugins. Ignored for "session" and "extract", which
+	// always use the shared build.
+	PluginFiles map[string]string
 }
 
 func MergeMaps(dst, src map[string]any) map[string]any {
@@ -134,7 +138,11 @@ func Start(t *testing.T, g *gmalware.GMalware, opt Options) *Instance {
 		case "extract":
 			plugins[name] = map[string]any{"file": filepath.Join(bin, "extract.so"), "config": cfg}
 		default:
-			plugins[name] = map[string]any{"file": buildPlugin(t, name), "config": cfg}
+			file := opt.PluginFiles[name]
+			if file == "" {
+				file = buildPlugin(t, name)
+			}
+			plugins[name] = map[string]any{"file": file, "config": cfg}
 		}
 	}
 	pluginsFile := filepath.Join(root, "plugins.yml")

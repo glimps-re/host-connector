@@ -672,7 +672,7 @@ The console errors `session-report-fallback`, `session-report-lost`, `session-re
 
 - `session-report-backlog` clears at the first check (at most 5 s) where no session waits for its report.
 - `session-spool-error` clears at the first successful write to the spool.
-- `session-report-fallback` clears at the first report generated as PDF.
+- `session-report-fallback` clears at the first report produced by the report generator (the PDF with the report plugin, the JSON report without it), not by a JSON fallback.
 - `session-report-lost` clears at the first session report written, in any format. It means "reports are written again", not "the lost report was recovered": the loss stays in the logs and in the console log (`the report of session ... is lost`). It covers a report that could not be written, a session still held by the monitor at stop, and a session the stop did not reach before its time ran out. It can be raised again later, and so can the others, if the failure comes back.
 
 To clear them, drop one file in a session folder and wait for `delay`.

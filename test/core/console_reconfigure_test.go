@@ -115,6 +115,35 @@ func startLoaded(t *testing.T, gm *gmalware.GMalware, template string, tune ...f
 	return in
 }
 
+// openSessions drops a first file for n users, waits for it to be delivered and
+// for the n sessions to be open, and returns the users.
+func openSessions(t *testing.T, in *harness.Instance, n int) []string {
+	t.Helper()
+	users := make([]string, n)
+	for i := range users {
+		users[i] = fmt.Sprintf("user%02d", i)
+		content := []byte("first of " + users[i])
+		in.Expect.CrashLost(content)
+		dropFor(t, in, users[i], "first.txt", content)
+	}
+	in.WaitFor(t, "every first file delivered", func() bool {
+		return !slices.ContainsFunc(users, func(u string) bool { return !deliveredFor(in, u, "first.txt") })
+	})
+	in.WaitFor(t, "every session open", func() bool { return logCount(in, "new session created") >= n })
+	return users
+}
+
+// pushAcked pushes the console action and requires its acknowledgement in
+// bound without error.
+func pushAcked(t *testing.T, in *harness.Instance, action string) {
+	t.Helper()
+	ackErr, took := pushAndTime(t, in, action, 3*ackBound)
+	t.Logf("%s acknowledged in %s", action, took.Round(time.Millisecond))
+	if ackErr != "" || took > ackBound {
+		t.Fatalf("%s acknowledged after %s with %q, want at most %s and no error", action, took, ackErr, ackBound)
+	}
+}
+
 // reconfigureUnderLoad opens sessionUsers sessions, queues queuedPerOne files
 // per session behind a slow service, pushes update-config and checks what a
 // bounded reconfiguration owes: an acknowledgement within shutdown_timeout +
@@ -129,17 +158,7 @@ func startLoaded(t *testing.T, gm *gmalware.GMalware, template string, tune ...f
 func reconfigureUnderLoad(t *testing.T, gm *gmalware.GMalware, in *harness.Instance) {
 	t.Helper()
 
-	users := make([]string, sessionUsers)
-	for i := range users {
-		users[i] = fmt.Sprintf("user%02d", i)
-		content := []byte("first of " + users[i])
-		in.Expect.CrashLost(content)
-		dropFor(t, in, users[i], "first.txt", content)
-	}
-	in.WaitFor(t, "every first file delivered", func() bool {
-		return !slices.ContainsFunc(users, func(u string) bool { return !deliveredFor(in, u, "first.txt") })
-	})
-	in.WaitFor(t, "every session open", func() bool { return logCount(in, "new session created") >= sessionUsers })
+	users := openSessions(t, in, sessionUsers)
 
 	gm.DelayResults(slowService)
 	submitted := gm.Submitted.Load()
@@ -227,15 +246,9 @@ func TestE2E_consoleStopWithAnAnalysisInFlightIsAcknowledgedInBound(t *testing.T
 	dropFor(t, in, "tom", "cut.txt", []byte("the file the stop cuts"))
 	in.WaitFor(t, "the analysis in flight", func() bool { return gm.Submitted.Load() > submitted })
 
-	ackErr, took := pushAndTime(t, in, "stop", 3*ackBound)
-	t.Logf("stop acknowledged in %s", took.Round(time.Millisecond))
-	if ackErr != "" || took > ackBound {
-		t.Fatalf("stop acknowledged after %s with %q, want at most %s and no error", took, ackErr, ackBound)
-	}
+	pushAcked(t, in, "stop")
 	gm.DelayResults(0)
-	if ackErr, _ := pushAndTime(t, in, "start", 3*ackBound); ackErr != "" {
-		t.Fatalf("start refused: %s", ackErr)
-	}
+	pushAcked(t, in, "start")
 	in.WaitFor(t, "the cut file analyzed after the start", func() bool { return deliveredFor(in, "tom", "cut.txt") })
 }
 

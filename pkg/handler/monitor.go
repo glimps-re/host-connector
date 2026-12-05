@@ -500,7 +500,13 @@ func (m *Monitor) sweepState(unreadable []string, overflow bool) {
 // filesystem can deny access to thousands of directories at every rescan.
 const maxRescanWarns = 10
 
-// walkRoot tracks every file under root. An unreadable entry is logged and
+// walkRoot is walkTree without cut, for the rescan.
+func (m *Monitor) walkRoot(root string, room int, walked bool) (unreadable []string, overflow bool, files int) {
+	unreadable, overflow, files, _ = m.walkTree(root, room, walked)
+	return unreadable, overflow, files
+}
+
+// walkTree tracks every file under root. An unreadable entry is logged and
 // skipped so the other entries are still visited; the folders that could not be
 // read are returned, which protects the entries below them from the purge: an
 // unreadable entry, a missing root (e.g. unmounted share) or an interrupted
@@ -515,8 +521,9 @@ const maxRescanWarns = 10
 // leaves the cursors below it.
 // files counts the non-directory entries handed to discover, which sizes the
 // table advice of the table-full event. It is indicative: low when the walk
-// stops early or folders cannot be read, high when roots are nested.
-func (m *Monitor) walkRoot(root string, room int, walked bool) (unreadable []string, overflow bool, files int) {
+// stops early or folders cannot be read, high when roots are nested. cut is
+// true when m.done stopped the walk before its end.
+func (m *Monitor) walkTree(root string, room int, walked bool) (unreadable []string, overflow bool, files int, cut bool) {
 	add := func(dir string) {
 		if len(unreadable) >= room {
 			overflow = true
@@ -535,7 +542,7 @@ func (m *Monitor) walkRoot(root string, room int, walked bool) (unreadable []str
 	if preErr == nil && pathutil.IsLinkLike(pre.Mode()) {
 		logger.Warn("link to a folder ignored", slog.String("path", root))
 		add(root)
-		return unreadable, overflow, 0
+		return unreadable, overflow, 0, false
 	}
 	guard := rootGuard{root: root}
 	if preErr == nil {
@@ -548,6 +555,7 @@ func (m *Monitor) walkRoot(root string, room int, walked bool) (unreadable []str
 		select {
 		case <-m.done:
 			add(root)
+			cut = true
 			return fs.SkipAll
 		default:
 		}
@@ -623,7 +631,7 @@ func (m *Monitor) walkRoot(root string, room int, walked bool) (unreadable []str
 	if skipped > 0 {
 		logger.Warn("more paths could not be accessed at rescan", slog.String("root", root), slog.Int("more", skipped))
 	}
-	return unreadable, overflow, files
+	return unreadable, overflow, files, cut
 }
 
 // discover starts tracking path. A rescan only marks the files it already
@@ -1456,7 +1464,8 @@ func (m *Monitor) preScanPath(root string) {
 
 // walkQueue is the only consumer of the folders to walk. The unreadable
 // folders it meets are not reported: only a rescan purges, and only a rescan
-// needs them.
+// needs them. It returns when the monitor closes; a folder whose walk the
+// close cut is queued again, for unfinished to carry.
 func (m *Monitor) walkQueue() {
 	for {
 		select {
@@ -1469,7 +1478,12 @@ func (m *Monitor) walkQueue() {
 			if !ok {
 				break
 			}
-			m.walkRoot(root, 0, false)
+			if _, _, _, cut := m.walkTree(root, 0, false); cut {
+				// The folders still queued stay there: their walks would stop
+				// at once.
+				m.preScanPath(root)
+				return
+			}
 		}
 	}
 }

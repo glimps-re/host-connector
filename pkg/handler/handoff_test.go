@@ -280,6 +280,71 @@ func TestMonitorUnfinished_pendingWalksAreExamined(t *testing.T) {
 	}
 }
 
+// A close that cuts the walk of a folder must leave that folder, and those
+// still queued, to unfinished: their files predate the watches, nothing else
+// finds them without pre_scan or period. A walk that ended before the close is
+// not walked again.
+func TestMonitorWalkQueue_walksCutByCloseAreCarried(t *testing.T) {
+	tests := []struct {
+		name        string
+		dirs, files int
+		wantCarried bool
+	}{
+		// The monitor closes at the first file: the second one is never reached.
+		{name: "cut", dirs: 2, files: 2, wantCarried: true},
+		// The close comes at the last callback: the walk ends uncut.
+		{name: "ended before the close", dirs: 1, files: 1, wantCarried: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			var dirs []string
+			for d := range tt.dirs {
+				dir := filepath.Join(root, fmt.Sprintf("d%d", d))
+				dirs = append(dirs, dir)
+				for f := range tt.files {
+					writeTestFile(t, filepath.Join(dir, fmt.Sprintf("f%d.bin", f)))
+				}
+			}
+			var m *Monitor
+			skip := func(path string) bool {
+				if filepath.Ext(path) == ".bin" {
+					m.closeOnce.Do(m.markClosed)
+				}
+				return false
+			}
+			m, err := NewMonitor(accept, Config{ModDelay: sdk.Duration(time.Hour), Watched: []string{root}, DisableWatcher: true, Period: sdk.Duration(time.Hour), Skip: skip})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Close after markClosed only waits: closeOnce already ran.
+			t.Cleanup(func() {
+				if err := m.Close(); err != nil {
+					t.Errorf("Close: %v", err)
+				}
+			})
+			for _, dir := range dirs {
+				m.preScanPath(dir)
+			}
+			m.walkQueue()
+
+			files, dropped := m.unfinished(maxCarriedBytes)
+			if dropped != 0 {
+				t.Errorf("unfinished dropped %d, want 0", dropped)
+			}
+			for _, dir := range dirs {
+				carried := slices.ContainsFunc(files, func(f carriedFile) bool { return f.path == dir && f.examine })
+				if carried != tt.wantCarried {
+					t.Errorf("unfinished = %+v: %s carried to examine = %t, want %t", files, dir, carried, tt.wantCarried)
+				}
+				if pending := isPendingWalk(m, dir); pending != tt.wantCarried {
+					t.Errorf("%s pending walk = %t, want %t", dir, pending, tt.wantCarried)
+				}
+			}
+		})
+	}
+}
+
 func TestMonitorCarry_examine(t *testing.T) {
 	root := t.TempDir()
 	file := filepath.Join(root, "file.txt")

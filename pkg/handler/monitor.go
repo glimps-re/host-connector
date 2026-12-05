@@ -82,6 +82,9 @@ type Config struct {
 	state     *monitorstate.Binding
 	statePath string
 	reanalyze time.Duration
+	// handoff is the watcher of the previous monitor, used instead of a new
+	// one. Unexported on purpose: set by install only.
+	handoff *watchTakeover
 }
 
 // stateBinding is what the monitor uses of *monitorstate.Binding.
@@ -170,8 +173,10 @@ type Monitor struct {
 	started     atomic.Bool
 	move        bool
 	lostMu      sync.Mutex
-	lost        map[string]bool // roots removed or renamed, not watched again yet; true once a failed watch was warned
-	rootChecks  atomic.Uint64   // completed checks of the lost roots, read by tests
+	lost        map[string]bool        // roots removed or renamed, not watched again yet; true once a failed watch was warned
+	handed      map[string]os.FileInfo // roots whose watches came with the handed watcher, not added yet, with their identity; guarded by lostMu
+	rootIDs     map[string]os.FileInfo // identity of each root when its watches were placed; guarded by lostMu
+	rootChecks  atomic.Uint64          // completed checks of the lost roots, read by tests
 	lostWake    chan struct{}
 	rootCheck   time.Duration
 	pause       *pauseGate
@@ -183,28 +188,43 @@ type Monitor struct {
 	// stateSkip suspends the lookups until the next rescan: a store that
 	// timed out or failed would cost lookupTimeout per file walked.
 	stateSkip atomic.Bool
+	// closingErr: dispatchEvents read a watcher error once closed, while the
+	// bridge already ran; a handed watcher is then not trusted.
+	closingErr atomic.Bool
 }
 
 func NewMonitor(onNewFile OnNewFileFunc, cfg Config) (*Monitor, error) {
-	var watcher *rfsnotify.RWatcher
-	if cfg.DisableWatcher {
-		if cfg.Period == 0 {
-			return nil, config.ErrWatcherNeedsPeriod
+	if cfg.DisableWatcher && cfg.Period == 0 {
+		if cfg.handoff != nil {
+			cfg.handoff.close()
 		}
-	} else {
-		var err error
-		watcher, err = rfsnotify.NewWatcher()
-		if err != nil {
-			return nil, err
-		}
+		return nil, config.ErrWatcherNeedsPeriod
 	}
 	watched := make([]string, len(cfg.Watched))
 	for i, w := range cfg.Watched {
 		abs, err := filepath.Abs(w)
 		if err != nil {
+			if cfg.handoff != nil {
+				cfg.handoff.close()
+			}
 			return nil, fmt.Errorf("could not resolve watched path %q: %w", w, err)
 		}
 		watched[i] = abs
+	}
+	var watcher *rfsnotify.RWatcher
+	var handed map[string]os.FileInfo
+	switch {
+	case cfg.handoff != nil && cfg.DisableWatcher:
+		cfg.handoff.close()
+	case cfg.handoff != nil:
+		watcher = cfg.handoff.watcher
+		handed = cfg.handoff.adopt(watched)
+	case !cfg.DisableWatcher:
+		var err error
+		watcher, err = rfsnotify.NewWatcher()
+		if err != nil {
+			return nil, err
+		}
 	}
 	maxBytes, quota := cfg.MaxTrackedBytes, cfg.QuotaPercent
 	if maxBytes <= 0 {
@@ -249,6 +269,8 @@ func NewMonitor(onNewFile OnNewFileFunc, cfg Config) (*Monitor, error) {
 		walkPending: make(map[string]struct{}),
 		walkWake:    make(chan struct{}, 1),
 		lost:        make(map[string]bool),
+		handed:      handed,
+		rootIDs:     make(map[string]os.FileInfo),
 		lostWake:    make(chan struct{}, 1),
 		rootCheck:   rootCheckInterval,
 		done:        make(chan struct{}),
@@ -304,13 +326,23 @@ func (m *Monitor) Close() (err error) {
 				err = fmt.Errorf("cannot close watcher, error: %w", e)
 			}
 		}
-		close(m.done)
-		m.liveCancel()
+		m.markClosed()
 	})
+	m.waitEnded()
+	return err
+}
+
+// markClosed tells the goroutines of m to end. Call it once, in closeOnce.
+func (m *Monitor) markClosed() {
+	close(m.done)
+	m.liveCancel()
+}
+
+// waitEnded waits for the goroutines of m, then resolves its console events.
+func (m *Monitor) waitEnded() {
 	m.wg.Wait()
 	m.closeEvents.Do(m.resolveOnClose)
 	m.started.Store(false)
-	return err
 }
 
 func (m *Monitor) Start() {
@@ -761,7 +793,7 @@ func (m *Monitor) dispatchEvents() {
 				continue
 			}
 			m.reportRootRemoved(event)
-			if (event.Has(fsnotify.Create) || event.Has(fsnotify.Write)) && !quarantine.IsTempFile(event.Name) {
+			if wantsEvent(event) {
 				m.discover(event.Name, true, false)
 			}
 		case err, ok := <-m.watcher.Errors:
@@ -769,6 +801,11 @@ func (m *Monitor) dispatchEvents() {
 				return
 			}
 			logger.Error(watcherErrorMsg, slog.String("error", err.Error()))
+			select {
+			case <-m.done:
+				m.closingErr.Store(true)
+			default:
+			}
 			// An event queue overflow repeats as fast as events come: the console
 			// gets at most one line per minReportInterval.
 			if now := time.Now(); now.Sub(lastConsole) >= minReportInterval {
@@ -865,22 +902,22 @@ func (m *Monitor) watchLostRoots() {
 // sub-folders of a renamed root stay watched under their old names, and would
 // report the files of the moved folder as if they were still under the root.
 func (m *Monitor) dropLostWatches() {
-	m.lostMu.Lock()
-	roots := slices.Collect(maps.Keys(m.lost))
-	m.lostMu.Unlock()
-	for _, root := range roots {
+	for _, root := range m.lostRoots() {
 		m.dropWatches(root)
 	}
+}
+
+func (m *Monitor) lostRoots() []string {
+	m.lostMu.Lock()
+	defer m.lostMu.Unlock()
+	return slices.Collect(maps.Keys(m.lost))
 }
 
 // recoverRoots watches again the lost roots that are folders again, and walks
 // them: their files may predate the new watch. It returns how many stay lost.
 func (m *Monitor) recoverRoots() (left int) {
 	defer m.rootChecks.Add(1)
-	m.lostMu.Lock()
-	roots := slices.Collect(maps.Keys(m.lost))
-	m.lostMu.Unlock()
-	for _, root := range roots {
+	for _, root := range m.lostRoots() {
 		// Out of lost while it is watched again: a removal seen meanwhile is a
 		// new loss, reported and checked again, not a duplicate of this one.
 		m.lostMu.Lock()
@@ -925,9 +962,7 @@ func (m *Monitor) rewatch(root string) error {
 }
 
 func (m *Monitor) dropWatches(root string) {
-	if err := m.watcher.RemoveRecursive(root); err != nil && !errors.Is(err, fsnotify.ErrNonExistentWatch) {
-		logger.Debug("could not drop the watches of a watched folder", slog.String("path", root), slog.String("error", err.Error()))
-	}
+	dropRootWatches(m.watcher, root)
 }
 
 // watchRoot refuses a root that does not exist or is a link (refuseLinkRoot),
@@ -953,7 +988,18 @@ func (m *Monitor) watchRoot(root string) error {
 		m.dropWatches(root)
 		return fmt.Errorf("error watching %s: the watched path was replaced while its watches were placed", root)
 	}
+	m.recordRoot(root, after)
 	return nil
+}
+
+// recordRoot remembers the identity of root, handed with the watcher. On
+// Windows a FileInfo loads its identity from the path at its first os.SameFile:
+// only an info already compared is recorded, or a later comparison would read
+// the folder that replaced root.
+func (m *Monitor) recordRoot(root string, id os.FileInfo) {
+	m.lostMu.Lock()
+	m.rootIDs[root] = id
+	m.lostMu.Unlock()
 }
 
 // scanFiles is the only goroutine that owns the deadlines: one timer, set to the
@@ -1347,13 +1393,37 @@ func (m *Monitor) Add(path string) error {
 	if _, ok := m.paths.Load(path); ok {
 		return nil
 	}
-	if err := m.watchRoot(path); err != nil {
+	if err := m.placeRoot(path); err != nil {
 		return err
 	}
 	m.paths.Store(path, struct{}{})
 	if m.preScan && m.started.Load() {
 		m.preScanPath(path)
 	}
+	return nil
+}
+
+// placeRoot watches root (watchRoot), unless the handed watcher still watches
+// that same folder: then the tree is not walked again. A root replaced while
+// no monitor ran (its rename gives no event on Windows) is watched afresh.
+func (m *Monitor) placeRoot(root string) error {
+	m.lostMu.Lock()
+	id, handed := m.handed[root]
+	delete(m.handed, root)
+	m.lostMu.Unlock()
+	if !handed {
+		return m.watchRoot(root)
+	}
+	info, err := refuseLinkRoot(root)
+	if err != nil {
+		m.dropWatches(root)
+		return err
+	}
+	if !os.SameFile(id, info) {
+		m.dropWatches(root)
+		return m.watchRoot(root)
+	}
+	m.recordRoot(root, info)
 	return nil
 }
 
@@ -1484,22 +1554,41 @@ type carriedFile struct {
 	stamp              scanner.FileIdentity
 	due                time.Time // when it may be submitted again; zero: at once
 	attempts, resource uint8
+	// examine: identity unknown (an event the closed monitor did not handle,
+	// or a folder it had not walked); carry discovers it like an event.
+	examine bool
 }
 
 // carriedOverhead is what a carriedFile takes in memory besides its path.
 const carriedOverhead = 128
 
+// carriedCost is the unit of the maxCarriedBytes budget.
 func carriedCost(path string) int64 { return int64(len(path)) + carriedOverhead }
 
 // unfinished returns the files of the table that are not done: waiting for
-// stability, due, in flight, or due for a retry, within room bytes
-// (carriedCost); dropped counts the others. Call it after Close and after the
-// Connector shut down, so that every outcome is in.
+// stability, due, in flight, or due for a retry, then the folders still
+// waiting to be walked (examine), within room bytes (carriedCost); dropped
+// counts the others. Call it after Close and after the Connector shut down, so
+// that every outcome is in.
 func (m *Monitor) unfinished(room int64) (files []carriedFile, dropped int) {
+	files, dropped, used := m.unfinishedFiles(room)
+	m.walkMu.Lock()
+	defer m.walkMu.Unlock()
+	for dir := range m.walkPending {
+		if cost := carriedCost(dir); used+cost <= room {
+			used += cost
+			files = append(files, carriedFile{path: dir, examine: true})
+		} else {
+			dropped++
+		}
+	}
+	return files, dropped
+}
+
+func (m *Monitor) unfinishedFiles(room int64) (files []carriedFile, dropped int, used int64) {
 	t := m.table
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	var used int64
 	for _, f := range t.files {
 		c := carriedFile{path: f.path, stamp: f.stamp, attempts: f.attempts, resource: f.resource}
 		switch {
@@ -1517,17 +1606,23 @@ func (m *Monitor) unfinished(room int64) (files []carriedFile, dropped int) {
 			dropped++
 		}
 	}
-	return files, dropped
+	return files, dropped, used
 }
 
 // carry tracks files of a previous monitor in this one, before Start, with
-// their counters (fileTable.Resume): due at once, or at their retry. A file no
-// longer under a watched path, or internal to the connector, is dropped. It
-// returns how many the table refused (admission bounds).
+// their counters (fileTable.Resume): due at once, or at their retry. A path to
+// examine is discovered like an event: a file is tracked after its stability
+// delay, a folder is walked, a missing path is ignored. A path no longer under
+// a watched path, or internal to the connector, is dropped. It returns how
+// many files with an identity the table refused (admission bounds).
 func (m *Monitor) carry(files []carriedFile) (refused int) {
 	now := m.now()
 	for _, f := range files {
 		if !m.watches(f.path) {
+			continue
+		}
+		if f.examine {
+			m.discover(f.path, true, false)
 			continue
 		}
 		due := now

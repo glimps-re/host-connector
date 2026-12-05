@@ -101,7 +101,7 @@ func TestE2E_unreadableFoldersDoNotHideTheFileBesideThem(t *testing.T) {
 					t.Fatal(err)
 				}
 				t.Cleanup(func() {
-					if err := os.Chmod(dir, 0o700); err != nil {
+					if err := os.Chmod(dir, 0o700); err != nil { //nolint:gosec // G302: restores owner access to the directory made unreadable, so t.TempDir can clean it
 						t.Errorf("could not restore %s: %v", dir, err)
 					}
 				})

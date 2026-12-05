@@ -9,9 +9,9 @@ import (
 	"github.com/glimps-re/host-connector/test/internal/harness"
 )
 
-// emptyPassWithRename is the start of the refusal of unanalyzable_policy.empty
+// emptyDeliveredAsNewRefusal is the start of the refusal of unanalyzable_policy.empty
 // at pass with move.mode at rename: it names both keys.
-const emptyPassWithRename = "unanalyzable_policy.empty: pass delivers an empty file as a new empty file, which needs move.mode copy"
+const emptyDeliveredAsNewRefusal = "unanalyzable_policy.empty: pass delivers an empty file as a new empty file, which needs move.mode copy"
 
 // From TestConfigure_emptyPassWithRenameIsRefusedAndTheRunningOneKept: the
 // console sends empty at pass with the move in rename mode; the task is
@@ -33,7 +33,7 @@ func TestE2E_anEmptyPassWithRenameIsRefusedAndTheRunningOneKept(t *testing.T) {
 					harness.UpdateConfig(map[string]any{
 						"move":                map[string]any{"mode": "rename"},
 						"unanalyzable_policy": map[string]any{"empty": "pass"},
-					}, emptyPassWithRename),
+					}, emptyDeliveredAsNewRefusal),
 					harness.AddFileToInput(harness.File{Path: "after.txt", Content: []byte("after the refused configuration")}),
 				},
 				Want: map[string]harness.Outcome{
@@ -95,7 +95,7 @@ func TestE2E_theEmptyPolicyAndTheMoveMode(t *testing.T) {
 		{
 			name:        "move on, rename, pass",
 			config:      map[string]any{"move": map[string]any{"mode": "rename"}, "unanalyzable_policy": map[string]any{"empty": "pass"}},
-			wantRefused: emptyPassWithRename,
+			wantRefused: emptyDeliveredAsNewRefusal,
 		},
 		{
 			name:      "move off, rename, pass",

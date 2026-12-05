@@ -124,7 +124,7 @@ func TestE2E_theMembersOverTheBudgetInBytesAreNeverWrittenOut(t *testing.T) {
 func TestE2E_theBudgetInFilesIsExactAndTheRestIsListed(t *testing.T) {
 	t.Parallel()
 	sizes := map[string]int{}
-	var members []harness.File
+	members := make([]harness.File, 0, 40)
 	for i := range 40 {
 		name := fmt.Sprintf("m%03d.txt", i)
 		sizes[name] = 100 + i

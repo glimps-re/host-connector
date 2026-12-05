@@ -194,8 +194,9 @@ func TestE2E_anArchiveNamedByTheDepositorIsRunUnderAName(t *testing.T) {
 		want      harness.Outcome
 		member    harness.Outcome
 	}
-	var tests []row
-	for _, name := range []string{"n\nx.7z", "tab\there.7z", "esc\x1b[31m.7z", "bidi" + string(rune(0x202e)) + "name.7z", "-option.7z", "ünï côde.7z", "invalid\xff\xfe.7z"} {
+	forgedNames := []string{"n\nx.7z", "tab\there.7z", "esc\x1b[31m.7z", "bidi" + string(rune(0x202e)) + "name.7z", "-option.7z", "ünï côde.7z", "invalid\xff\xfe.7z"}
+	tests := make([]row, 0, 2*len(forgedNames))
+	for _, name := range forgedNames {
 		tests = append(tests,
 			row{name: name, passwords: []string{"infected"}, want: harness.Outcome{In: harness.Output}, member: harness.Outcome{Submissions: 1}},
 			row{name: name, passwords: []string{}, want: harness.Outcome{In: harness.Output, NotAnalyzed: datamodel.NotAnalyzedEncrypted}, member: harness.Outcome{ServiceVerdict: harness.NotGiven}},

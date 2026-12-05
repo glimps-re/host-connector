@@ -229,7 +229,7 @@ func TestE2E_aSolidSevenZipWithAHugeFirstMemberIsLeftOutAndNotWrittenOut(t *test
 func TestE2E_membersLeftOutByTheLimitsFollowTooBig(t *testing.T) {
 	t.Parallel()
 	big := make([]byte, 8000)
-	var tiny []harness.File
+	tiny := make([]harness.File, 0, 1500)
 	tinyContents := map[string]string{}
 	for i := range 1500 {
 		name := fmt.Sprintf("m%04d.txt", i)

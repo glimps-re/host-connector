@@ -389,10 +389,14 @@ func TestE2E_aForcedCloseWritesItsReportAndLosesNoFile(t *testing.T) {
 				if len(dirs) != 1 {
 					t.Fatalf("spool folders = %v, want one", dirs)
 				}
-				if err := os.Chmod(dirs[0], 0o500); err != nil {
+				if err := os.Chmod(dirs[0], 0o500); err != nil { //nolint:gosec // G302: the scenario needs a read-only spool folder
 					t.Fatal(err)
 				}
-				t.Cleanup(func() { _ = os.Chmod(dirs[0], 0o700) })
+				t.Cleanup(func() {
+					if err := os.Chmod(dirs[0], 0o700); err != nil { //nolint:gosec // G302: restores owner access so t.TempDir can clean it
+						t.Errorf("could not restore %s: %v", dirs[0], err)
+					}
+				})
 			}
 			in.Drop(t, "slow.txt", slow)
 			in.WaitFor(t, "the slow analysis to start", func() bool { return len(gm.SubmittedNames(slow)) > 0 })

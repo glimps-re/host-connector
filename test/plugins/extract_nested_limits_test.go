@@ -14,7 +14,7 @@ import (
 // From TestRecursiveExtract_remainingBudgetShrinksFromOneLevelToTheNext: what the first level extracted is taken from the budget of the nested archive.
 func TestE2E_theRemainingBudgetShrinksFromOneLevelToTheNext(t *testing.T) {
 	t.Parallel()
-	var members []harness.File
+	members := make([]harness.File, 0, 9)
 	for i := range 9 {
 		members = append(members, harness.File{Path: fmt.Sprintf("m%d.txt", i), Content: fmt.Appendf(nil, "%-100s", fmt.Sprintf("inner member %d", i))})
 	}

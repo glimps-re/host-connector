@@ -28,7 +28,7 @@ func TestE2E_copyModeDeliversAPrivateCopyOfArchivesAndSkippedTypes(t *testing.T)
 	noise := make([]byte, 4096)
 	rng := rand.New(rand.NewPCG(1, 2)) //nolint:gosec // G404: incompressible test content, not a secret
 	for i := range noise {
-		noise[i] = byte(rng.Uint32())
+		noise[i] = byte(rng.Uint32() & 0xff)
 	}
 	small := harness.File{Path: "small.txt", Content: []byte(strings.Repeat("a small member ", 20))}
 	for _, tt := range []struct {

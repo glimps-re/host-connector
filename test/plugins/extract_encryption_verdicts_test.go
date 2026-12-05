@@ -23,7 +23,7 @@ func plainZipMembers(t *testing.T, raw []byte) []harness.File {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var members []harness.File
+	members := make([]harness.File, 0, len(zr.File))
 	for _, f := range zr.File {
 		rc, err := f.Open()
 		if err != nil {
@@ -53,16 +53,13 @@ func sevenZipMembers(t *testing.T, raw []byte, password string) []harness.File {
 		t.Fatalf("cannot extract the archive: %v\n%s", err, b)
 	}
 	var members []harness.File
-	err := filepath.WalkDir(out, func(path string, d fs.DirEntry, err error) error {
+	fsys := os.DirFS(out)
+	err := fs.WalkDir(fsys, ".", func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
 		}
-		rel, err := filepath.Rel(out, path)
-		if err != nil {
-			return err
-		}
-		content, err := os.ReadFile(filepath.Clean(path))
-		members = append(members, harness.File{Path: rel, Content: content})
+		content, err := fs.ReadFile(fsys, path)
+		members = append(members, harness.File{Path: filepath.FromSlash(path), Content: content})
 		return err
 	})
 	if err != nil {

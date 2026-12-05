@@ -23,7 +23,7 @@ const quietRescans = 6 * time.Second
 func stateDB(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	if err := os.Chmod(dir, 0o700); err != nil {
+	if err := os.Chmod(dir, 0o700); err != nil { //nolint:gosec // G302: t.TempDir creates the folder 0777 minus umask, the store needs it private
 		t.Fatal(err)
 	}
 	return filepath.Join(dir, "monitor.db")

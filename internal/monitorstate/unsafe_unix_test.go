@@ -4,8 +4,11 @@ package monitorstate
 
 import (
 	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -237,4 +240,54 @@ func TestOpenRefusesHardLinkedDatabase(t *testing.T) {
 		}
 	}
 	assertSnapshot(t, dir, before)
+}
+
+func TestOpenRefusesRootStickyParent(t *testing.T) {
+	dir := os.TempDir()
+	info, err := os.Lstat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || st.Uid != 0 || info.Mode()&os.ModeSticky == 0 || info.Mode().Perm()&0o022 == 0 {
+		t.Skipf("%s is not a root-owned sticky world-writable folder", dir)
+	}
+	path := filepath.Join(dir, fmt.Sprintf("monitorstate-%d-%s.db", os.Getpid(), t.Name()))
+	s, err := openErr(path)
+	if !isUnsafe(err) {
+		closeIfOpen(t, s)
+		t.Fatalf("Open = %v, want ErrUnsafe", err)
+	}
+	if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("Lstat(%s) = %v, want the file not created", path, err)
+	}
+	if !strings.Contains(err.Error(), "move monitoring.state_db") || strings.Contains(err.Error(), "chmod") {
+		t.Errorf("Open = %v, want the advice to move the database, not to chmod a shared folder", err)
+	}
+}
+
+func TestUnsafeParentAdvice(t *testing.T) {
+	cases := []struct {
+		name, want string
+		mode       fs.FileMode
+	}{
+		{name: "own folder", mode: 0o770, want: "chmod go-w"},
+		{name: "own sticky folder", mode: 0o777 | fs.ModeSticky, want: "move monitoring.state_db"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := tempDir(t)
+			if err := os.Chmod(dir, tc.mode); err != nil {
+				t.Fatal(err)
+			}
+			info, err := os.Lstat(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = checkDirOwner(dir, info, true)
+			if !isUnsafe(err) || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("checkDirOwner = %v, want ErrUnsafe advising %q", err, tc.want)
+			}
+		})
+	}
 }

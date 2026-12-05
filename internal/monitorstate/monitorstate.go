@@ -114,7 +114,25 @@ type Store struct {
 	closeOnce sync.Once
 	closeErr  error
 
+	// pending holds the operations sent to the writer and not applied yet,
+	// latest per path, so that Lookup sees a record before it reaches the file:
+	// the table evicts a done entry as soon as its Put is queued. An entry is
+	// added only with a successful send and removed by the writer once its
+	// operation is applied or dropped: it never holds more than writeQueue +
+	// batchMax paths. pmu is taken after the gate, never the other way round.
+	pmu     sync.Mutex
+	pending map[string]pendingOp
+	seq     uint64
+
 	tuning
+}
+
+// pendingOp is the last operation queued for a path.
+type pendingOp struct {
+	seq uint64
+	del bool
+	fp  [32]byte
+	r   Record
 }
 
 // tuning holds what tests shorten; Open uses defaultTuning.
@@ -136,6 +154,7 @@ type op struct {
 	del bool
 	p   string
 	r   Record
+	seq uint64
 }
 
 // Recovered returns the name given to a corrupt database renamed by Open, or
@@ -146,6 +165,9 @@ func (s *Store) Recovered() string { return s.recovered }
 func (s *Store) Stats() Stats {
 	return Stats{Dropped: s.dropped.Load(), Pruned: s.pruned.Load(), Failed: s.failed.Load()}
 }
+
+// Stats returns the counters of the store of b.
+func (b *Binding) Stats() Stats { return b.s.Stats() }
 
 func (s *Store) lock(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
@@ -176,6 +198,7 @@ func (s *Store) usable() error {
 // returns err unchanged.
 func (s *Store) noteError(err error) error {
 	if err != nil && isCorrupt(err) && s.failed.CompareAndSwap(false, true) {
+		s.clearPending()
 		slog.Error("the monitor state database is corrupt: every file it recorded will be analyzed again; it is renamed when it is closed",
 			slog.String("file", s.path), slog.String("error", err.Error()))
 	}
@@ -196,6 +219,10 @@ func (s *Store) Bind(ctx context.Context, fingerprint [32]byte) (*Binding, error
 	stored, found, err := s.storedFingerprint(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("cannot read the monitor state fingerprint: %w", s.noteError(err))
+	}
+	if s.bound && s.fp != fingerprint {
+		// Every queued operation belongs to the previous generation now.
+		s.clearPending()
 	}
 	if !found || stored != fingerprint {
 		if err := s.inTx(ctx, func() error {
@@ -277,6 +304,7 @@ func (s *Store) finishClose() {
 // release is called with the gate held, once the writer has stopped.
 func (s *Store) release() error {
 	s.closed = true
+	s.clearPending()
 	s.cancel()
 	if n := len(s.ops); n > 0 {
 		s.dropped.Add(int64(n))

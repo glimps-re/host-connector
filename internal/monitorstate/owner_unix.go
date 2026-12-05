@@ -30,7 +30,7 @@ func checkOwner(path string, info fs.FileInfo) error {
 	return nil
 }
 
-func checkDirOwner(dir string, info fs.FileInfo) error {
+func checkDirOwner(dir string, info fs.FileInfo, parent bool) error {
 	st, ok := info.Sys().(*syscall.Stat_t)
 	if !ok {
 		return fmt.Errorf("%w: cannot read the owner of %q", ErrUnsafe, dir)
@@ -39,10 +39,24 @@ func checkDirOwner(dir string, info fs.FileInfo) error {
 	if uid != 0 && uid != os.Geteuid() {
 		return fmt.Errorf("%w: the folder %q belongs to uid %d, neither root nor the connector user (uid %d)", ErrUnsafe, dir, uid, os.Geteuid())
 	}
+	perm := info.Mode().Perm()
+	if perm&0o022 == 0 {
+		return nil
+	}
+	sticky := info.Mode()&fs.ModeSticky != 0
+	// A chmod of a shared folder (/tmp) or of a folder of root would break
+	// other users or be undone: the advice is then to move the database.
+	advice := "move monitoring.state_db into a folder private to the connector user"
+	if uid == os.Geteuid() && !sticky {
+		advice = "chmod go-w " + dir
+	}
+	if parent {
+		return fmt.Errorf("%w: the folder %q of the database is writable by its group or by others (mode %04o): %s", ErrUnsafe, dir, perm, advice)
+	}
 	// A root-owned sticky folder (/tmp) is shared, but nobody else can rename
 	// or remove what is in it.
-	if perm := info.Mode().Perm(); perm&0o022 != 0 && (uid != 0 || info.Mode()&fs.ModeSticky == 0) {
-		return fmt.Errorf("%w: the folder %q is writable by its group or by others (mode %04o)", ErrUnsafe, dir, perm)
+	if uid != 0 || !sticky {
+		return fmt.Errorf("%w: the folder %q is writable by its group or by others (mode %04o): %s", ErrUnsafe, dir, perm, advice)
 	}
 	return nil
 }

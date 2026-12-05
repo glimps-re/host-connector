@@ -8,4 +8,4 @@ const openFlags = 0
 func checkOwner(string, fs.FileInfo) error { return nil }
 
 // checkDirOwner accepts any folder, for the same reason.
-func checkDirOwner(string, fs.FileInfo) error { return nil }
+func checkDirOwner(string, fs.FileInfo, bool) error { return nil }

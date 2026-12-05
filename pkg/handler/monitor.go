@@ -21,6 +21,7 @@ import (
 	"github.com/fsnotify/fsnotify"
 	"github.com/glimps-re/connector-integration/sdk"
 	"github.com/glimps-re/connector-integration/sdk/events"
+	"github.com/glimps-re/host-connector/internal/monitorstate"
 	"github.com/glimps-re/host-connector/internal/pathutil"
 	"github.com/glimps-re/host-connector/pkg/config"
 	"github.com/glimps-re/host-connector/pkg/datamodel"
@@ -74,6 +75,21 @@ type Config struct {
 	// pause holds the hand-over of files to analysis; nil takes an open gate.
 	// Unexported on purpose: set by apply from the Handler.
 	pause *pauseGate
+	// state remembers the processed files, nil in memory mode; statePath is
+	// its file, named in the console events. reanalyze is the period after
+	// which a final outcome is analyzed again, 0 for never, at most
+	// maxReanalyzePeriod. Set by apply.
+	state     *monitorstate.Binding
+	statePath string
+	reanalyze time.Duration
+}
+
+// stateBinding is what the monitor uses of *monitorstate.Binding.
+type stateBinding interface {
+	stateSink
+	Lookup(ctx context.Context, path string) (r monitorstate.Record, found bool, err error)
+	Sweep(ctx context.Context, budget int, gone func(path string) bool) (checked, removed int, err error)
+	Stats() monitorstate.Stats
 }
 
 const (
@@ -96,6 +112,22 @@ const (
 	// or evicted; its resolution is raised when files are handed again, when no file waits
 	// any more, or when the monitor stops.
 	HostMonitorStalled events.ErrorEventType = "host-monitor-stalled"
+
+	// HostMonitorStateError is raised when the monitor state database
+	// (monitoring.state_db) is corrupt, at its opening or while it runs; its
+	// resolution is raised when the monitor stops, or when the next
+	// configuration opens the database without finding it corrupt.
+	HostMonitorStateError events.ErrorEventType = "host-monitor-state-error"
+
+	// stateSweepBudget is the number of records of the store checked at the end
+	// of each rescan.
+	stateSweepBudget = 8192
+	// lookupTimeout bounds one read of the store: a failed read tracks the file
+	// as unknown, which costs one analysis, never a skipped file.
+	lookupTimeout = 2 * time.Second
+	// maxRetryDelay is the longest delay Finish gives a retry: a stored retry
+	// date further away comes from a clock set back.
+	maxRetryDelay = retryCeiling * 6 / 5
 
 	// stallFactor and minStallWindow give the time without submission after
 	// which the table is told to be stalled: stallFactor modification delays,
@@ -132,9 +164,9 @@ type Monitor struct {
 	stalled     bool // written by watchStall only
 	stallTick   time.Duration
 	stallMin    time.Duration
-	stallCtx    context.Context // cancelled by Close: a push must not hold it
-	stallCancel context.CancelFunc
-	stallClose  sync.Once
+	liveCtx     context.Context // cancelled by Close: a push or a read of the store must not hold it
+	liveCancel  context.CancelFunc
+	closeEvents sync.Once
 	started     atomic.Bool
 	move        bool
 	lostMu      sync.Mutex
@@ -143,6 +175,14 @@ type Monitor struct {
 	lostWake    chan struct{}
 	rootCheck   time.Duration
 	pause       *pauseGate
+	state       stateBinding // nil: memory only
+	statePath   string
+	reanalyze   time.Duration
+	stateSeen   monitorstate.Stats // counters already reported, guarded by repMu
+	stateFailed bool               // host-monitor-state-error raised, guarded by repMu
+	// stateSkip suspends the lookups until the next rescan: a store that
+	// timed out or failed would cost lookupTimeout per file walked.
+	stateSkip atomic.Bool
 }
 
 func NewMonitor(onNewFile OnNewFileFunc, cfg Config) (*Monitor, error) {
@@ -181,15 +221,15 @@ func NewMonitor(onNewFile OnNewFileFunc, cfg Config) (*Monitor, error) {
 	// start does not.
 	warnShortModDelay(time.Duration(cfg.ModDelay))
 	ctx := context.WithoutCancel(base)
-	stallCtx, stallCancel := context.WithCancel(ctx)
+	liveCtx, liveCancel := context.WithCancel(ctx)
 	gate := cfg.pause
 	if gate == nil {
 		gate = &pauseGate{}
 	}
-	return &Monitor{
+	m := &Monitor{
 		ctx:         ctx,
-		stallCtx:    stallCtx,
-		stallCancel: stallCancel,
+		liveCtx:     liveCtx,
+		liveCancel:  liveCancel,
 		stallTick:   minReportInterval,
 		stallMin:    minStallWindow,
 		watcher:     watcher,
@@ -212,7 +252,16 @@ func NewMonitor(onNewFile OnNewFileFunc, cfg Config) (*Monitor, error) {
 		lostWake:    make(chan struct{}, 1),
 		rootCheck:   rootCheckInterval,
 		done:        make(chan struct{}),
-	}, nil
+		statePath:   cfg.statePath,
+		reanalyze:   cfg.reanalyze,
+	}
+	// A nil *Binding in the interface would not be nil.
+	var sink stateSink
+	if cfg.state != nil {
+		m.state, sink = cfg.state, cfg.state
+	}
+	m.table.setState(sink, cfg.reanalyze, m.seed)
+	return m, nil
 }
 
 // shortModDelay is the modification_delay under which the identity of a file
@@ -256,10 +305,10 @@ func (m *Monitor) Close() (err error) {
 			}
 		}
 		close(m.done)
-		m.stallCancel()
+		m.liveCancel()
 	})
 	m.wg.Wait()
-	m.stallClose.Do(m.resolveStallOnClose)
+	m.closeEvents.Do(m.resolveOnClose)
 	m.started.Store(false)
 	return err
 }
@@ -314,6 +363,7 @@ func (m *Monitor) periodicalScan() {
 // rescan walks every root, then purges what was not seen. Only the folders that
 // could not be read protect the entries below them.
 func (m *Monitor) rescan() {
+	m.stateSkip.Store(false)
 	m.table.BeginRescan()
 	var unreadable []string
 	overflow := false
@@ -334,6 +384,7 @@ func (m *Monitor) rescan() {
 	if overflow {
 		logger.Warn("too many folders could not be read at rescan: every tracked file is protected for this rescan", slog.Int("folders", maxUnreadableDirs))
 	}
+	m.sweepState(unreadable, overflow)
 	m.reportPressure(filesSeen)
 }
 
@@ -370,6 +421,47 @@ func (g *rootGuard) replaced() bool {
 		return false
 	}
 	return true
+}
+
+// sweepState checks a batch of the records of the store at the end of a rescan
+// and removes those of the files gone: not under a watched root, skipped,
+// missing or now a folder. Like EndRescan, it keeps what the rescan could not
+// see: a path under an unreadable folder is kept without a stat, and nothing is
+// swept when overflow is true (lost root, unmounted share: the files are
+// recognised when they are back).
+func (m *Monitor) sweepState(unreadable []string, overflow bool) {
+	if m.state == nil || overflow {
+		return
+	}
+	dirs := dirSet(unreadable)
+	var roots []string
+	m.paths.Range(func(key, _ any) bool {
+		if root, ok := key.(string); ok {
+			roots = append(roots, root)
+		}
+		return true
+	})
+	gone := func(path string) bool {
+		if underAnyDir(dirs, path) {
+			return false
+		}
+		if !slices.ContainsFunc(roots, func(root string) bool { return pathutil.Under(root, path) }) {
+			return true
+		}
+		if m.skip != nil && m.skip(path) {
+			return true
+		}
+		info, err := m.stat(path)
+		if err != nil {
+			return errors.Is(err, fs.ErrNotExist)
+		}
+		return info.IsDir()
+	}
+	checked, removed, err := m.state.Sweep(m.liveCtx, stateSweepBudget, gone)
+	if err != nil && m.liveCtx.Err() == nil && !m.state.Stats().Failed {
+		logger.Warn("could not sweep the monitor state database", slog.String("error", err.Error()))
+	}
+	logger.Debug("monitor state database swept", slog.Int("checked", checked), slog.Int("removed", removed))
 }
 
 // maxRescanWarns caps the per-root Warn logs of one rescan: a network
@@ -507,16 +599,20 @@ func (m *Monitor) walkRoot(root string, room int, walked bool) (unreadable []str
 // its deadline back. walked (files met by the walk of a rescan) tracks with
 // TrackWalked.
 func (m *Monitor) discover(path string, examine, walked bool) {
+	now := m.now()
+	unknown := false
 	if !examine {
-		switch m.table.Touch(path, time.Now()) {
+		switch m.table.Touch(path, now) {
 		case touchSeen:
 			return
 		case touchReopened:
 			m.wakeScan()
 			return
-		case touchDone, touchUnknown:
-			// a processed file is compared to its stamp below (one stat), an
-			// unknown one is tracked
+		case touchUnknown:
+			// looked up in the store after the stat, tracked when not recognised
+			unknown = true
+		case touchDone:
+			// a processed file is compared to its stamp below (one stat)
 		}
 	}
 	info, err := m.stat(path)
@@ -536,12 +632,18 @@ func (m *Monitor) discover(path string, examine, walked bool) {
 		m.preScanPath(path)
 		return
 	}
-	now := time.Now()
+	id := scanner.IdentityOf(info)
+	if unknown {
+		if m.recall(path, id, walked, now) {
+			return
+		}
+		// The lookup may have waited up to lookupTimeout.
+		now = m.now()
+	}
 	track := m.table.Track
 	if walked {
 		track = m.table.TrackWalked
 	}
-	id := scanner.IdentityOf(info)
 	admitted := track(path, id, now, stabilityDeadline(id, now, time.Duration(m.modDelay)))
 	if admitted {
 		m.wakeScan()
@@ -549,6 +651,66 @@ func (m *Monitor) discover(path string, examine, walked bool) {
 	if m.period == 0 {
 		m.reportPressureIfDue(now)
 	}
+}
+
+// recall looks path up in the store and handles a recognised file: a final
+// outcome not due for reanalysis, or a retry not due yet, is recalled into the
+// free room of the table (nothing to analyze); a retry that came due is
+// resumed with its counters. It returns false when the file must be tracked as
+// unknown: not found, changed, final outcome due, or a read error. It runs
+// without any lock of the table.
+func (m *Monitor) recall(path string, id scanner.FileIdentity, walked bool, now time.Time) (handled bool) {
+	if m.state == nil || m.stateSkip.Load() {
+		return false
+	}
+	if m.state.Stats().Failed {
+		m.suspendLookups("the monitor state database is corrupt")
+		return false
+	}
+	r, found, err := m.lookup(m.liveCtx, path)
+	if err != nil {
+		logger.Debug("monitor state lookup failed: the file is tracked as unknown", slog.String("path", path), slog.String("error", err.Error()))
+		if errors.Is(err, context.DeadlineExceeded) {
+			m.suspendLookups("a read of the monitor state database timed out")
+		}
+		return false
+	}
+	if !found || !recordMatches(r, id) {
+		return false
+	}
+	// Dates in the future (clock set back) would postpone the reanalysis or the
+	// retry until the clock reaches them.
+	r.Analyzed = min(r.Analyzed, now.Unix())
+	if r.RetryAt == 0 {
+		if reanalyzeDue(time.Unix(r.Analyzed, 0), now, m.reanalyze, path, m.seed) {
+			return false
+		}
+		m.table.Recall(path, id, r, now)
+		return true
+	}
+	r.RetryAt = min(r.RetryAt, now.Add(maxRetryDelay).Unix())
+	if now.Before(time.Unix(r.RetryAt, 0)) {
+		m.table.Recall(path, id, r, now)
+		return true
+	}
+	if m.table.Resume(path, id, now, stabilityDeadline(id, now, time.Duration(m.modDelay)), walked, r.Attempts, r.Resource) {
+		m.wakeScan()
+	}
+	return true
+}
+
+// suspendLookups stops the lookups until the next rescan, with one warning.
+func (m *Monitor) suspendLookups(why string) {
+	if m.stateSkip.CompareAndSwap(false, true) {
+		logger.Warn(why+": the files met until the next rescan are tracked as unknown and analyzed again", slog.String("file", m.statePath))
+	}
+}
+
+// lookup reads the record of path, for at most lookupTimeout.
+func (m *Monitor) lookup(parent context.Context, path string) (monitorstate.Record, bool, error) {
+	ctx, cancel := context.WithTimeout(parent, lookupTimeout)
+	defer cancel()
+	return m.state.Lookup(ctx, path)
 }
 
 // wakeScan tells the timer goroutine that a deadline earlier than its timer may
@@ -566,7 +728,7 @@ func (m *Monitor) wakeScan() {
 // passed without any.
 func (m *Monitor) reportPressureIfDue(now time.Time) {
 	m.repMu.Lock()
-	if now.Sub(m.lastReport) < minReportInterval || !m.table.HasPressure() && !m.pressured && !m.tableFull {
+	if now.Sub(m.lastReport) < minReportInterval || !m.table.HasPressure() && !m.pressured && !m.tableFull && !m.stateDelta().news() {
 		m.repMu.Unlock()
 		return
 	}
@@ -878,7 +1040,7 @@ func (m *Monitor) checkStall(now time.Time) {
 	case info.Waiting == 0:
 		note.msg = "no file waits for analysis any more"
 	}
-	m.push(m.stallCtx, []pressureNote{note})
+	m.push(m.liveCtx, []pressureNote{note})
 }
 
 // resolveStallOnClose resolves an alert still raised when the monitor stops:
@@ -894,6 +1056,31 @@ func (m *Monitor) resolveStallOnClose() {
 	logger.Info(msg)
 	if err := eventHandler.NotifyResolution(ctx, msg, HostMonitorStalled); err != nil {
 		logger.Warn("could not push console event", slog.String("type", string(HostMonitorStalled)), slog.String("error", err.Error()))
+	}
+}
+
+// resolveOnClose resolves the alerts of the monitor still raised when it stops.
+func (m *Monitor) resolveOnClose() {
+	m.resolveStallOnClose()
+	m.resolveStateOnClose()
+}
+
+// resolveStateOnClose resolves host-monitor-state-error raised by this monitor:
+// the next configuration reopens the database.
+func (m *Monitor) resolveStateOnClose() {
+	m.repMu.Lock()
+	failed := m.stateFailed
+	m.stateFailed = false
+	m.repMu.Unlock()
+	if !failed {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(m.ctx), notifyTimeout)
+	defer cancel()
+	msg := "the monitor stopped: the monitor state database is opened again with the next configuration"
+	logger.Info(msg)
+	if err := eventHandler.NotifyResolution(ctx, msg, HostMonitorStateError); err != nil {
+		logger.Warn("could not push console event", slog.String("type", string(HostMonitorStateError)), slog.String("error", err.Error()))
 	}
 }
 
@@ -958,7 +1145,7 @@ func (m *Monitor) processDue() {
 // what the walk of the rescan found, zero or negative when no walk ended.
 func (m *Monitor) reportPressure(filesSeen int) {
 	m.repMu.Lock()
-	notes := m.collectPressure(time.Now(), filesSeen)
+	notes := m.collectPressure(m.now(), filesSeen)
 	m.repMu.Unlock()
 	m.push(m.ctx, notes)
 }
@@ -981,8 +1168,18 @@ func (m *Monitor) collectPressure(now time.Time, filesSeen int) (notes []pressur
 		logger.Warn("monitoring table: files refused or evicted while no rotation slot was left, or inside a group of paths sharing their first bytes under their folder: they rotate without priority; raise max_tracked_memory or shorten the paths",
 			slog.Int("files", rep.CursorlessTurns), slog.Int("shared_bytes", maxCursorPath))
 	}
-	if rep.Refused > 0 || len(rep.Owners) > 0 || rep.Others > 0 {
-		notes = append(notes, pressureNote{key: HostMonitorPressure, msg: describePressure(rep)})
+	stateLines, failed := m.takeStateStats()
+	if failed {
+		notes = append(notes, pressureNote{key: HostMonitorStateError, msg: stateErrorMessage(m.statePath)})
+		m.lastReport = now
+	}
+	tablePressure := rep.Refused > 0 || len(rep.Owners) > 0 || rep.Others > 0
+	if tablePressure || len(stateLines) > 0 {
+		msg := strings.Join(stateLines, "; ")
+		if tablePressure {
+			msg = strings.Join(append([]string{describePressure(rep)}, stateLines...), "; ")
+		}
+		notes = append(notes, pressureNote{key: HostMonitorPressure, msg: msg})
 		m.pressured = true
 		m.lastReport = now
 	} else if m.pressured {
@@ -1003,6 +1200,57 @@ func (m *Monitor) collectPressure(now time.Time, filesSeen int) (notes []pressur
 	return notes
 }
 
+// stateDelta is what the store has to report since the last report.
+type stateDelta struct {
+	st              monitorstate.Stats
+	dropped, pruned int64
+	failed          bool // failure not raised yet
+}
+
+func (d stateDelta) news() bool { return d.dropped > 0 || d.pruned > 0 || d.failed }
+
+// stateDelta reads the store counters against the last report; zero in memory
+// mode. The caller holds repMu.
+func (m *Monitor) stateDelta() stateDelta {
+	if m.state == nil {
+		return stateDelta{}
+	}
+	st := m.state.Stats()
+	return stateDelta{
+		st:      st,
+		dropped: st.Dropped - m.stateSeen.Dropped,
+		pruned:  st.Pruned - m.stateSeen.Pruned,
+		failed:  st.Failed && !m.stateFailed,
+	}
+}
+
+// takeStateStats returns the sentences of host-monitor-pressure about the
+// writes the store lost since the last report, and whether its failure must be
+// raised now (once per monitor). The caller holds repMu.
+func (m *Monitor) takeStateStats() (lines []string, raiseFailed bool) {
+	if m.state == nil {
+		return nil, false
+	}
+	d := m.stateDelta()
+	if n := d.dropped; n > 0 {
+		logger.Warn("analyzed files could not be recorded in the monitor state database", slog.Int64("files", n))
+		lines = append(lines, fmt.Sprintf("%d analyzed file(s) could not be recorded in the monitor state database: they will be analyzed again if the table evicts them or the connector restarts", n))
+	}
+	if n := d.pruned; n > 0 {
+		logger.Warn("the monitor state database reached its cap", slog.Int64("records", n))
+		lines = append(lines, fmt.Sprintf("the state database reached its cap: %d records were dropped, those files will be analyzed again; increase monitoring.max_tracked_memory (the cap is 16 times it) or remove processed files from INPUT", n))
+	}
+	m.stateSeen = d.st
+	if d.failed {
+		m.stateFailed = true
+	}
+	return lines, d.failed
+}
+
+func stateErrorMessage(path string) string {
+	return fmt.Sprintf("the monitor state database is corrupt: files it recorded will be analyzed again; restart the connector or apply the configuration again to recreate it (the corrupt file is kept as %s.corrupt)", path)
+}
+
 func (m *Monitor) push(parent context.Context, notes []pressureNote) {
 	for _, n := range notes {
 		ctx, cancel := context.WithTimeout(parent, notifyTimeout)
@@ -1011,7 +1259,7 @@ func (m *Monitor) push(parent context.Context, notes []pressureNote) {
 		case n.resolution:
 			logger.Info(n.msg)
 			err = eventHandler.NotifyResolution(ctx, n.msg, n.key)
-		case n.key == HostMonitorTableFull || n.key == HostMonitorStalled:
+		case n.key == HostMonitorTableFull || n.key == HostMonitorStalled || n.key == HostMonitorStateError:
 			logger.Error(n.msg)
 			consoleLogger.Error(n.msg)
 			err = eventHandler.NotifyError(ctx, n.key, errors.New(n.msg))
@@ -1183,7 +1431,7 @@ func (m *Monitor) FileDone(o scanner.FileOutcome) {
 		m.table.Forget(o.Location)
 		return
 	}
-	now := time.Now()
+	now := m.now()
 	current := scanner.IdentityOf(info)
 	gaveUp, reopened := m.table.Finish(o.Location, finishArgs{
 		Retry:     o.Kind != scanner.OutcomeFinal,

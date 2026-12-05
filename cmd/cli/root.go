@@ -91,6 +91,8 @@ func initRoot(rootCmd *cobra.Command) {
 	monitoringCmd.PersistentFlags().Var(&hostConfig.Monitoring.Period, "scan-period", "If set enable periodic rescan. Time interval between periodic re-scans (e.g., '1h', '30m')")
 	monitoringCmd.PersistentFlags().BoolVar(&hostConfig.Monitoring.DisableFSWatcher, "disable-fs-watcher", hostConfig.Monitoring.DisableFSWatcher, "Do not watch filesystem events, only pre-scan and periodic rescan (requires --scan-period)")
 	monitoringCmd.PersistentFlags().Var(&hostConfig.Monitoring.ModificationDelay, "mod-delay", "Wait time after file modification before scanning (e.g., '30s', prevents scanning incomplete writes; under 1s logs a warning)")
+	monitoringCmd.PersistentFlags().StringVar(&hostConfig.Monitoring.StateDB, "monitor-state", hostConfig.Monitoring.StateDB, "Database file where the monitor remembers the files already analyzed, so that they are not analyzed again after a restart (absolute path on a local disk, private to the connector user, outside the monitored paths; default: empty, memory only; Linux only)")
+	monitoringCmd.PersistentFlags().Var(&hostConfig.Monitoring.ReanalyzePeriod, "reanalyze-period", "Analyze again a file left in the monitored paths once its last analysis is older than this period, even if unchanged (e.g., '168h'; requires --scan-period and must not be shorter; default: 0, never)")
 
 	agentCmd.PersistentFlags().StringVar(&hostConfig.Console.URL, "console-url", "", "connector manager url")
 	agentCmd.PersistentFlags().StringVar(&hostConfig.Console.APIKey, "console-api-key", "", "connector manager API key")

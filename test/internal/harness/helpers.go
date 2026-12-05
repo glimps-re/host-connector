@@ -261,6 +261,11 @@ func (in *Instance) NamesOf(t *testing.T, content []byte) []string {
 	return in.gm.SubmittedNames(content)
 }
 
+// Submissions counts how many times the fake service was sent the content.
+func (in *Instance) Submissions(content []byte) int {
+	return len(in.gm.SubmittedNames(content))
+}
+
 // ReadReports reads the session reports, tolerating one being written.
 func ReadReports(in *Instance) map[string][]datamodel.Report {
 	reports, _ := ReadSessionReports(in.Export)

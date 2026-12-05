@@ -855,8 +855,9 @@ func (o *ownerState) doneList(retry bool) *fileList {
 // Recall tracks a processed file recognised by the store as a done entry, in
 // free room only: it evicts nothing, refuses nothing, records no pressure and
 // writes nothing to the sink. Nothing is done for a path already tracked. It
-// reports whether path is tracked after the call.
-func (t *fileTable) Recall(path string, stamp scanner.FileIdentity, r monitorstate.Record) bool {
+// reports whether path is tracked after the call. An analysis date later than
+// now is taken as now.
+func (t *fileTable) Recall(path string, stamp scanner.FileIdentity, r monitorstate.Record, now time.Time) bool {
 	if !recordMatches(r, stamp) {
 		return false
 	}
@@ -872,7 +873,7 @@ func (t *fileTable) Recall(path string, stamp scanner.FileIdentity, r monitorsta
 	owner := t.ownerOrNew(ownerName)
 	// A date in the future (clock set back, forged row) would postpone the
 	// reanalysis until the real clock reaches it.
-	analyzed := min(r.Analyzed, time.Now().Unix())
+	analyzed := min(r.Analyzed, now.Unix())
 	f := &trackedFile{
 		path: path, owner: owner, phase: phaseDone, stamp: stamp, seen: time.Unix(analyzed, 0),
 		attempts: min(r.Attempts, maxAttempts-1), resource: r.Resource, analyzed: analyzed, stored: t.sink != nil, heapIdx: -1,
@@ -1369,16 +1370,15 @@ const (
 // kept for at most maxProtectedScans consecutive rescans. When overflow is
 // true the walk found more than maxUnreadableDirs such folders and could not
 // list them all: every file is then protected, with the same limit of rescans.
+// In the database mode an unprotected purged entry is deleted from the store;
+// a protected one leaves the table only, its record stays.
 //
 // After the purge, every cursor with a pending point moves to it. A cursor
 // without one starts again from the first file of its owner, unless overflow
 // is true or the folder of the owner or one of its ancestors could not be
 // read: the walk may have stopped before the end of the owner.
 func (t *fileTable) EndRescan(unreadable []string, overflow bool) {
-	dirs := make(map[string]struct{}, len(unreadable))
-	for _, d := range unreadable {
-		dirs[filepath.Clean(d)] = struct{}{}
-	}
+	dirs := dirSet(unreadable)
 	for t.purgeBatch(dirs, overflow) {
 	}
 	t.moveCursors(dirs, overflow)
@@ -1424,21 +1424,35 @@ func (t *fileTable) purgeBatch(dirs map[string]struct{}, protectAll bool) (more 
 		if f == nil {
 			return false
 		}
-		switch {
-		case f.phase == phaseSubmitted:
+		if f.phase == phaseSubmitted {
 			t.markSeen(f)
-		case f.missed < maxProtectedScans && (protectAll || underAnyDir(dirs, f.path)):
+			continue
+		}
+		protected := protectAll || underAnyDir(dirs, f.path)
+		if protected && f.missed < maxProtectedScans {
 			missed := f.missed + 1
 			t.markSeen(f)
 			f.missed = missed
-		default:
-			t.remove(f)
-			if t.sink != nil && f.analyzed != 0 {
-				t.sink.Delete(f.path)
-			}
+			continue
+		}
+		t.remove(f)
+		// The table forgets, the store keeps: a file the rescan could not see
+		// (lost root, unmounted share, unreadable folder) is recognised when it
+		// is back instead of being analyzed again.
+		if t.sink != nil && f.analyzed != 0 && !protected {
+			t.sink.Delete(f.path)
 		}
 	}
 	return unseen.head != nil
+}
+
+// dirSet returns the cleaned folders of unreadable, for underAnyDir.
+func dirSet(unreadable []string) map[string]struct{} {
+	dirs := make(map[string]struct{}, len(unreadable))
+	for _, d := range unreadable {
+		dirs[filepath.Clean(d)] = struct{}{}
+	}
+	return dirs
 }
 
 // underAnyDir reports whether path lies below a folder of dirs, walking up its

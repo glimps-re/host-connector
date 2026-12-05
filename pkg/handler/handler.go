@@ -54,6 +54,10 @@ type Handler struct {
 	// pause is shared with every monitor built, never replaced.
 	pause pauseGate
 
+	// state is the monitor state database (monitoring.state_db), closed last,
+	// after Connector.Shutdown.
+	state openStore
+
 	// validatePlugins replaces scanner.ValidatePlugins when set (tests).
 	validatePlugins func([]scanner.PluginConfig, *scanner.ValidationContext) error
 	// loadPlugins replaces the loading of the plugins into the connector when set
@@ -240,12 +244,15 @@ func (h *Handler) Shutdown(drain, closing context.Context) (summary scanner.Shut
 
 	h.wantStopped = true
 	if h.stopped && h.Quarantiner == nil {
+		// A failed application may have left the store open.
+		h.closeState()
 		return
 	}
 	h.stopped = true
 	h.needSetup = true
 	logger.Info("stopping, waiting for ongoing analyses to complete, this may take a while ...") // info level because stop is an important phase and not frequent
 	summary = h.shutdownRunning(drain, closing)
+	h.closeState()
 	if h.Quarantiner != nil {
 		err = h.Quarantiner.Close()
 		if err != nil {

@@ -9,7 +9,8 @@ import (
 )
 
 // Lookup returns the record of path. An error (including Stats.Failed) means
-// the caller must treat the file as unknown.
+// the caller must treat the file as unknown. A Put or Delete of the bound
+// generation still queued is seen before it reaches the file.
 func (b *Binding) Lookup(ctx context.Context, path string) (r Record, found bool, err error) {
 	if !storable(path) {
 		return Record{}, false, nil
@@ -21,6 +22,9 @@ func (b *Binding) Lookup(ctx context.Context, path string) (r Record, found bool
 	defer s.unlock()
 	if err := s.usable(); err != nil {
 		return Record{}, false, err
+	}
+	if r, found, hit := s.pendingLookup(path); hit {
+		return r, found, nil
 	}
 	var ino, attempts, resource int64
 	err = s.q.lookup.QueryRowContext(ctx, []byte(path)).Scan(

@@ -58,10 +58,8 @@ func TestChildProcess(t *testing.T) {
 			b.Put(fmt.Sprintf("/child/%d", i), record(i))
 		}
 		if mode == "written" {
-			for {
-				if _, found, _ := b.Lookup(context.Background(), fmt.Sprintf("/child/%d", childRows-1)); found {
-					break
-				}
+			// Lookup sees queued writes: wait for the writer to apply them.
+			for pendingLen(s) != 0 {
 				time.Sleep(2 * time.Millisecond)
 			}
 		}

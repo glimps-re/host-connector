@@ -84,15 +84,37 @@ func eventually(tb testing.TB, what string, cond func() bool) {
 }
 
 // settle returns once every write queued before the call is applied: the
-// writer is FIFO, so a sentinel written last is visible only after them.
+// writer is FIFO, so a sentinel written last is visible only after them. A
+// full queue drops the sentinel: it is written again until accepted.
 func settle(tb testing.TB, b *Binding) {
 	tb.Helper()
 	p := fmt.Sprintf("/__settle__/%d", sentinelSeq.Add(1))
-	b.Put(p, Record{ChangeTime: 1})
-	eventually(tb, "queued writes to be applied", func() bool {
+	stored := func() bool {
 		_, found, err := b.Lookup(context.Background(), p)
 		return err == nil && found
+	}
+	eventually(tb, "the sentinel to be queued", func() bool {
+		b.Put(p, Record{ChangeTime: 1})
+		return isPending(b.s, p) || stored()
 	})
+	// Lookup sees a queued Put: wait for the writer to apply it.
+	eventually(tb, "queued writes to be applied", func() bool { return !isPending(b.s, p) })
+	if !stored() {
+		tb.Fatalf("settle: sentinel %s not written", p)
+	}
+}
+
+func isPending(s *Store, path string) bool {
+	s.pmu.Lock()
+	defer s.pmu.Unlock()
+	_, ok := s.pending[path]
+	return ok
+}
+
+func pendingLen(s *Store) int {
+	s.pmu.Lock()
+	defer s.pmu.Unlock()
+	return len(s.pending)
 }
 
 func waitRoom(s *Store) {

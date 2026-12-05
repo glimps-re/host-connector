@@ -109,15 +109,16 @@ func openStore(ctx context.Context, o Options, t tuning) (*Store, error) {
 	}
 
 	s := &Store{
-		path:   o.Path,
-		db:     db,
-		conn:   conn,
-		q:      q,
-		gate:   make(chan struct{}, 1),
-		ops:    make(chan op, writeQueue),
-		stop:   make(chan struct{}),
-		done:   make(chan struct{}),
-		tuning: t,
+		path:    o.Path,
+		db:      db,
+		conn:    conn,
+		q:       q,
+		gate:    make(chan struct{}, 1),
+		ops:     make(chan op, writeQueue),
+		pending: make(map[string]pendingOp),
+		stop:    make(chan struct{}),
+		done:    make(chan struct{}),
+		tuning:  t,
 	}
 	writerCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	s.cancel = cancel
@@ -149,7 +150,10 @@ func checkFile(path string) error {
 
 // checkDirs refuses a path that someone else than root or the connector user
 // could redirect: a writable or linked folder on the way lets a file be
-// swapped between the checks and SQLite's own open.
+// swapped between the checks and SQLite's own open. The immediate parent gets
+// no sticky exception: in a shared folder another account can create
+// <path>-wal or <path>-journal before SQLite does and have it replay forged
+// pages.
 func checkDirs(path string) error {
 	var dirs []string
 	for d := filepath.Dir(path); ; d = filepath.Dir(d) {
@@ -166,7 +170,7 @@ func checkDirs(path string) error {
 		if info.Mode()&fs.ModeSymlink != 0 || !info.IsDir() {
 			return fmt.Errorf("%w: %q is not a folder (%s)", ErrUnsafe, d, info.Mode().Type())
 		}
-		if err := checkDirOwner(d, info); err != nil {
+		if err := checkDirOwner(d, info, d == dirs[0]); err != nil {
 			return err
 		}
 	}

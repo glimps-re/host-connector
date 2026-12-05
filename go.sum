@@ -33,8 +33,8 @@ github.com/fsnotify/fsnotify v1.10.1 h1:b0/UzAf9yR5rhf3RPm9gf3ehBPpf0oZKIjtpKrx5
 github.com/fsnotify/fsnotify v1.10.1/go.mod h1:TLheqan6HD6GBK6PrDWyDPBaEV8LspOxvPSjC+bVfgo=
 github.com/gabriel-vasile/mimetype v1.4.13 h1:46nXokslUBsAJE/wMsp5gtO500a4F3Nkz9Ufpk2AcUM=
 github.com/gabriel-vasile/mimetype v1.4.13/go.mod h1:d+9Oxyo1wTzWdyVUPMmXFvp4F9tea18J8ufA774AB3s=
-github.com/glimps-re/connector-integration v0.9.2-0.20261123133504-e74871f47cc1 h1:0gMqtjP4rDSF5YEY4C1ZvcJKN1GZn7YmvbGFyslGufE=
-github.com/glimps-re/connector-integration v0.9.2-0.20261123133504-e74871f47cc1/go.mod h1:RIP+bF67sDewM4sOBuEFkJHO20e0JqyQ25w9CStlyK8=
+github.com/glimps-re/connector-integration v0.9.2-0.20261202015752-25b61a766db0 h1:RBGFxce/FTbjqaHOXK+aX3MC22TnnJpWBTU/ylaJR7M=
+github.com/glimps-re/connector-integration v0.9.2-0.20261202015752-25b61a766db0/go.mod h1:RIP+bF67sDewM4sOBuEFkJHO20e0JqyQ25w9CStlyK8=
 github.com/glimps-re/go-gdetect v1.6.6 h1:hX4ZfPNY+k5SaiD6IOeR0KGrbShmiQffGem5UElffFs=
 github.com/glimps-re/go-gdetect v1.6.6/go.mod h1:Na5E0hT+XjRucZ8FSXQ+X9Ji3Y+YlpTnRjggwpGohYI=
 github.com/glimps-re/htmltopdf v0.2.0 h1:Gohn0scBplUbcQHgGufaq7kjnP1JaDN9WTc1vI/nj8A=

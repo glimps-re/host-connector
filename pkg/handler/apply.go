@@ -81,9 +81,38 @@ type prepared struct {
 	pluginsConfig           []scanner.PluginConfig
 	removedPlugins          []scanner.PluginConfig
 	pathFilter              *scanner.PathFilter
+	reanalyze               time.Duration
 }
 
-// prepare validates conf without any effect on what is running or on disk.
+// maxReanalyzePeriod bounds monitoring.reanalyze_period: a longer period means
+// "never" in practice, and keeps the due date of reanalyzeDue within a Duration.
+const maxReanalyzePeriod = 10 * 365 * 24 * time.Hour
+
+var (
+	errReanalyzeNegative    = errors.New("monitoring.reanalyze_period must not be negative")
+	errReanalyzeNeedsPeriod = errors.New("monitoring.reanalyze_period requires monitoring.period: it is checked at rescans")
+	errReanalyzeTooShort    = errors.New("monitoring.reanalyze_period must not be shorter than monitoring.period")
+)
+
+// reanalyzePeriod validates monitoring.reanalyze_period and returns it, capped
+// at maxReanalyzePeriod.
+func reanalyzePeriod(conf *config.Config) (time.Duration, error) {
+	v, period := time.Duration(conf.Monitoring.ReanalyzePeriod), time.Duration(conf.Monitoring.Period)
+	switch {
+	case v < 0:
+		return 0, fmt.Errorf("%w (%s)", errReanalyzeNegative, v)
+	case v == 0:
+		return 0, nil
+	case period <= 0:
+		return 0, errReanalyzeNeedsPeriod
+	case v < period:
+		return 0, fmt.Errorf("%w (%s < %s)", errReanalyzeTooShort, v, period)
+	}
+	return min(v, maxReanalyzePeriod), nil
+}
+
+// prepare validates conf without any effect on what is running. On disk, it
+// only creates the missing parent folder of monitoring.state_db.
 func (h *Handler) prepare(conf *config.Config) (p *prepared, err error) {
 	if err = config.Validate(conf); err != nil {
 		return nil, fmt.Errorf("invalid configuration: %w", err)
@@ -122,6 +151,9 @@ func (h *Handler) prepare(conf *config.Config) (p *prepared, err error) {
 			return nil, fmt.Errorf("move.min_throughput %q must be greater than 0", conf.Move.MinThroughput)
 		}
 	}
+	if p.reanalyze, err = reanalyzePeriod(conf); err != nil {
+		return nil, err
+	}
 	if err = scanner.CheckUnanalyzable(unanalyzablePolicy(conf), effectiveMoveMode(conf)); err != nil {
 		return nil, err
 	}
@@ -146,6 +178,9 @@ func (h *Handler) prepare(conf *config.Config) (p *prepared, err error) {
 		return nil, err
 	}
 	if err = checkQuarantineLocation(conf); err != nil {
+		return nil, err
+	}
+	if err = checkStateLocation(conf); err != nil {
 		return nil, err
 	}
 	if _, err = gdetect.NewClientFromConfig(gmalwareClientConfig(conf)); err != nil {
@@ -394,6 +429,13 @@ func (h *Handler) install(ctx context.Context, conf *config.Config, p *prepared,
 		h.closeRunning(ctx)
 	}()
 
+	// After closeRunning: a store replaced here is closed once the analyses of
+	// the previous configuration have written their outcomes.
+	stateBinding, err := h.openState(ctx, conf, p.pluginsConfig)
+	if err != nil {
+		return err
+	}
+
 	if err = h.setupGMalwareClient(ctx, conf); err != nil {
 		return fmt.Errorf("%w: %w", errGMalwareConfig, err)
 	}
@@ -442,6 +484,9 @@ func (h *Handler) install(ctx context.Context, conf *config.Config, p *prepared,
 		FollowSymlinks: conf.FollowSymlinks,
 		moveProcessed:  conf.Actions.Move,
 		pause:          &h.pause,
+		state:          stateBinding,
+		statePath:      h.state.path,
+		reanalyze:      p.reanalyze,
 
 		MaxTrackedBytes: p.maxTracked,
 		QuotaPercent:    conf.Monitoring.MaxTrackedDirPercent,

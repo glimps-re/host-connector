@@ -419,7 +419,7 @@ func TestFileTable_sinkOrder(t *testing.T) {
 	t.Run("recall writes nothing", func(t *testing.T) {
 		sink := newLogSink()
 		tab := newStateTable(1<<20, sink, 0)
-		if !tab.Recall(tp("a", 1), ident(1), recordFor(ident(1), now)) {
+		if !tab.Recall(tp("a", 1), ident(1), recordFor(ident(1), now), now) {
 			t.Fatal("Recall refused")
 		}
 		if len(sink.events) != 0 {
@@ -438,7 +438,7 @@ func TestFileTable_recall(t *testing.T) {
 	t.Run("room: tracked as a final done entry", func(t *testing.T) {
 		tab := newStateTable(1<<20, newLogSink(), 0)
 		p := tp("a", 1)
-		if !tab.Recall(p, ident(1), recordFor(ident(1), now)) {
+		if !tab.Recall(p, ident(1), recordFor(ident(1), now), now) {
 			t.Fatal("refused")
 		}
 		f, ok := tab.Get(p)
@@ -457,7 +457,7 @@ func TestFileTable_recall(t *testing.T) {
 		tab := newStateTable(1<<20, newLogSink(), 0)
 		p := tp("a", 1)
 		r, _ := recordOf(ident(1), now, now.Add(time.Hour), 4, 2)
-		if !tab.Recall(p, ident(1), r) {
+		if !tab.Recall(p, ident(1), r, now) {
 			t.Fatal("refused")
 		}
 		f, _ := tab.Get(p)
@@ -495,7 +495,7 @@ func TestFileTable_recall(t *testing.T) {
 		starved := starvedSince(tab)
 		before := tab.Len()
 		events := len(sink.events)
-		if tab.Recall(tp("a", 9), ident(9), recordFor(ident(9), now)) {
+		if tab.Recall(tp("a", 9), ident(9), recordFor(ident(9), now), now) {
 			t.Fatal("Recall must report false when full")
 		}
 		if tab.Len() != before {
@@ -523,7 +523,7 @@ func TestFileTable_recall(t *testing.T) {
 		if starved.IsZero() {
 			t.Fatal("setup: the refusal must start the clock")
 		}
-		if tab.Recall(tp("a", 9), ident(9), recordFor(ident(9), now.Add(time.Hour))) {
+		if tab.Recall(tp("a", 9), ident(9), recordFor(ident(9), now.Add(time.Hour)), now) {
 			t.Error("must be false")
 		}
 		after := starvedSince(tab)
@@ -539,7 +539,7 @@ func TestFileTable_recall(t *testing.T) {
 			"other file": recordFor(ident(2), now),
 			"no ctime":   noCtime,
 		} {
-			if tab.Recall(tp("a", 1), ident(1), r) {
+			if tab.Recall(tp("a", 1), ident(1), r, now) {
 				t.Errorf("%s: Recall accepted it", name)
 			}
 		}
@@ -553,7 +553,7 @@ func TestFileTable_recall(t *testing.T) {
 	t.Run("room for the file but not for its owner", func(t *testing.T) {
 		tab := newStateTable(fileCost(tp("a", 1))+ownerCost("/in/a")+fileCost(tp("b", 1)), newLogSink(), 0)
 		completeFinal(t, tab, tp("a", 1), ident(1), now)
-		if tab.Recall(tp("b", 1), ident(2), recordFor(ident(2), now)) || tab.Owners() != 1 {
+		if tab.Recall(tp("b", 1), ident(2), recordFor(ident(2), now), now) || tab.Owners() != 1 {
 			t.Error("the cost of the new owner must count")
 		}
 	})
@@ -563,7 +563,7 @@ func TestFileTable_recall(t *testing.T) {
 		tab.Track(p, ident(1), now, now.Add(time.Hour))
 		before, _ := tab.Get(p)
 		r, _ := recordOf(ident(5), now, now.Add(time.Hour), 3, 1)
-		if !tab.Recall(p, ident(5), r) {
+		if !tab.Recall(p, ident(5), r, now) {
 			t.Error("a tracked path is tracked after the call")
 		}
 		after, _ := tab.Get(p)
@@ -799,7 +799,7 @@ func TestFileTable_touchReanalysis(t *testing.T) {
 		p := tp("a", 1)
 		now := time.Now()
 		r, _ := recordOf(ident(1), now.Add(365*24*time.Hour), time.Time{}, 0, 0)
-		if !tab.Recall(p, ident(1), r) {
+		if !tab.Recall(p, ident(1), r, now) {
 			t.Fatal("refused")
 		}
 		if got := tab.Touch(p, now.Add(period+time.Minute)); got != touchReopened {
@@ -901,7 +901,7 @@ func TestFileTable_shareLargerThanTheTableIsAnalysedOnce(t *testing.T) {
 				continue
 			}
 			if r, ok := sink.rows[p]; ok && recordMatches(r, id) && r.RetryAt == 0 && !reanalyzeDue(time.Unix(r.Analyzed, 0), now, period, p, tab.seed) {
-				tab.Recall(p, id, r)
+				tab.Recall(p, id, r, now)
 				continue
 			}
 			if !tab.TrackWalked(p, id, now, now) {
@@ -1041,7 +1041,7 @@ func TestFileTable_recalledDoneIsEvictedFirstAndNotCounted(t *testing.T) {
 	limit := 2*fileCost(tp("a", 1)) + ownerCost("/in/a")
 	tab := newStateTable(limit, sink, 0)
 	for i := 1; i <= 2; i++ {
-		if !tab.Recall(tp("a", i), ident(i), recordFor(ident(i), now)) {
+		if !tab.Recall(tp("a", i), ident(i), recordFor(ident(i), now), now) {
 			t.Fatalf("Recall %d refused", i)
 		}
 	}
@@ -1184,7 +1184,7 @@ func TestFileTable_givenUpIsNotStored(t *testing.T) {
 	t.Run("Recall never takes a forged row for a give-up", func(t *testing.T) {
 		tab := newStateTable(1<<20, newLogSink(), 0)
 		r, _ := recordOf(ident(1), now, now.Add(time.Hour), 255, 0)
-		if !tab.Recall(p, ident(1), r) {
+		if !tab.Recall(p, ident(1), r, now) {
 			t.Fatal("Recall refused")
 		}
 		if f, _ := tab.Get(p); f.attempts != maxAttempts-1 {

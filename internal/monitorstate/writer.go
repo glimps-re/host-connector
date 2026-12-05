@@ -3,7 +3,6 @@ package monitorstate
 import (
 	"context"
 	"log/slog"
-	"slices"
 	"time"
 )
 
@@ -12,11 +11,48 @@ func (s *Store) enqueue(o op) {
 		s.dropped.Add(1)
 		return
 	}
+	// pmu is held across the send: the writer cannot forget o before its
+	// pending entry exists, which would leave a stale entry behind.
+	s.pmu.Lock()
+	defer s.pmu.Unlock()
+	s.seq++
+	o.seq = s.seq
 	select {
 	case s.ops <- o:
+		s.pending[o.p] = pendingOp{seq: o.seq, del: o.del, fp: o.b.fp, r: o.r}
 	default:
 		s.dropped.Add(1)
 	}
+}
+
+// forgetApplied forgets the pending entries of ops, applied or dropped, unless a
+// later operation of the same path replaced them.
+func (s *Store) forgetApplied(ops []op) {
+	s.pmu.Lock()
+	defer s.pmu.Unlock()
+	for i := range ops {
+		if p, ok := s.pending[ops[i].p]; ok && p.seq == ops[i].seq {
+			delete(s.pending, ops[i].p)
+		}
+	}
+}
+
+func (s *Store) clearPending() {
+	s.pmu.Lock()
+	defer s.pmu.Unlock()
+	clear(s.pending)
+}
+
+// pendingLookup returns the queued operation of path for the bound
+// generation; hit is false when there is none. Called with the gate held.
+func (s *Store) pendingLookup(path string) (r Record, found, hit bool) {
+	s.pmu.Lock()
+	defer s.pmu.Unlock()
+	p, ok := s.pending[path]
+	if !ok || !s.bound || p.fp != s.fp {
+		return Record{}, false, false
+	}
+	return p.r, !p.del, true
 }
 
 // run is the single writer: it applies the queue in order, by batches of at
@@ -75,6 +111,7 @@ func (s *Store) drain(ctx context.Context, batch []op) {
 		}
 		if ctx.Err() != nil {
 			s.dropped.Add(int64(len(batch) + len(s.ops)))
+			s.forgetApplied(batch)
 			return
 		}
 		s.apply(ctx, batch)
@@ -86,21 +123,33 @@ func (s *Store) drain(ctx context.Context, batch []op) {
 func (s *Store) apply(ctx context.Context, batch []op) {
 	if err := s.lock(ctx); err != nil {
 		s.dropped.Add(int64(len(batch)))
+		s.forgetApplied(batch)
 		return
 	}
 	defer s.unlock()
+	// Settled once written or dropped: Lookup, waiting on the gate, then
+	// finds the row in the file or treats the file as unknown.
+	defer s.forgetApplied(batch)
 	if s.usable() != nil {
 		return
 	}
-	batch = slices.DeleteFunc(batch, func(o op) bool { return !s.current(o.b) })
-	n := len(batch)
+	// Partition in place, the order of the live operations kept: forgetApplied
+	// still needs every operation of batch.
+	n := 0
+	for i := range batch {
+		if s.current(batch[i].b) {
+			batch[i], batch[n] = batch[n], batch[i]
+			n++
+		}
+	}
+	live := batch[:n]
 	if n == 0 {
 		return
 	}
-	err := s.write(ctx, batch)
+	err := s.write(ctx, live)
 	if isFull(err) {
 		s.prune(ctx)
-		err = s.write(ctx, batch)
+		err = s.write(ctx, live)
 	}
 	if err == nil {
 		return

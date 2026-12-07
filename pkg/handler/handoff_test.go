@@ -471,7 +471,7 @@ func TestNewMonitorHandoff_keptRootIsNotWalkedAgain(t *testing.T) {
 }
 
 func TestNewMonitorHandoff_removedRoots(t *testing.T) {
-	base := t.TempDir()
+	base := privateDir(t)
 	parent := filepath.Join(base, "parent")
 	child := filepath.Join(parent, "child")
 	gone := filepath.Join(base, "gone")

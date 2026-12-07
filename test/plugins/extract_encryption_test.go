@@ -27,8 +27,9 @@ func TestE2E_anOverLimitDocumentWithAnEncryptedMemberFollowsTheEncryptedPolicy(t
 		files  []harness.File
 		want   map[string]harness.Outcome
 	}
-	var tests []test
-	for _, kind := range []string{"docx", "jar", "apk"} {
+	kinds := []string{"docx", "jar", "apk"}
+	tests := make([]test, 0, len(kinds)+2)
+	for _, kind := range kinds {
 		tests = append(tests, test{
 			name:   kind,
 			policy: "error",
@@ -212,7 +213,7 @@ func TestE2E_extractErrorAsFileWithEncryptedPass(t *testing.T) {
 		path    string
 		content []byte
 	}
-	tests := []test{
+	fixed := []test{
 		{name: "an AES zip cut at 50%", path: "a.zip", content: aes[:len(aes)*50/100]},
 		{name: "a plain zip followed by an AES zip", path: "a.zip", content: append(append([]byte(nil), plain...), aes...)},
 		{name: "a member with a path component over 255 bytes", path: "a.zip", content: zipOf(t, map[string]string{"d/" + strings.Repeat("a", 300) + "/x.txt": "member"})},
@@ -223,6 +224,8 @@ func TestE2E_extractErrorAsFileWithEncryptedPass(t *testing.T) {
 		"plain_then_enc7.zip", "plain_then_zc.zip", "longname.zip", "deep.zip",
 		"folderdata.zip", "slashfolder.zip", "folderdata.tar", "plain7_then_enc7.7z",
 	}
+	tests := make([]test, 0, len(fixed)+len(encrypted))
+	tests = append(tests, fixed...)
 	damaged := map[string]damagedArchive{}
 	for _, f := range damagedArchives(t) {
 		damaged[f.path] = f

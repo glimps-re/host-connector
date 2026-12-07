@@ -120,7 +120,7 @@ func TestE2E_extractErrorAsFile(t *testing.T) {
 		content []byte
 		err     string
 	}
-	tests := []test{
+	fixed := []test{
 		{name: "a cut plain archive stays under error", policy: "error", path: "a.zip", content: plain[:len(plain)*66/100], err: "damaged or inconsistent"},
 		{name: "a cut encrypted archive stays under as_file", policy: "as_file", path: "a.zip", content: enc[:len(enc)*66/100], err: errEncryptedText},
 		{name: "a cut encrypted archive stays under error", policy: "error", path: "a.zip", content: enc[:len(enc)*66/100], err: errEncryptedText},
@@ -135,6 +135,8 @@ func TestE2E_extractErrorAsFile(t *testing.T) {
 		"plain_then_enc7.zip", "plain_then_aes.zip", "longname.zip", "deep.zip",
 		"folderdata.zip", "slashfolder.zip", "folderdata.tar", "plain7_then_enc7.7z",
 	}
+	tests := make([]test, 0, len(fixed)+len(asFile))
+	tests = append(tests, fixed...)
 	damaged := map[string]damagedArchive{}
 	for _, f := range damagedArchives(t) {
 		damaged[f.path] = f

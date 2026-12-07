@@ -19,7 +19,10 @@ var agentCmd = &cobra.Command{
 			return errConfigFile
 		}
 		logger.Debug("config", slog.Any("config", hostConfig))
-		console := sdk.NewConnectorManagerClient(context.Background(), hostConfig.Console)
+		refusal := &keyRefusal{}
+		consoleConfig := hostConfig.Console
+		consoleConfig.OnKeyRefused = refusal.set
+		console := sdk.NewConnectorManagerClient(context.Background(), consoleConfig)
 		managedConfig := &sdk.HostConfig{}
 		info := &sdk.RegistrationInfo{
 			Config: managedConfig,
@@ -29,6 +32,7 @@ var agentCmd = &cobra.Command{
 		defer registerCancel()
 		err = console.Register(registerCtx, config.Version, info)
 		if err != nil {
+			logRegisterRefusal(err)
 			err = fmt.Errorf("could not register to connector manager: %w", err)
 			return
 		}
@@ -41,6 +45,8 @@ var agentCmd = &cobra.Command{
 		if err != nil {
 			logger.Error("error setting up host connector, wait for a reconfigure from connector manager...", slog.String("error", err.Error()))
 		}
+
+		refusal.attach(hostHandler)
 
 		if !info.Stopped && err == nil {
 			err = hostHandler.Start(cmd.Context())
@@ -58,15 +64,10 @@ var agentCmd = &cobra.Command{
 		}()
 		go func() {
 			defer close(consoleDone)
-			superviseConsole(cmd.Context(), func(ctx context.Context) {
-				console.Start(ctx, hostHandler)
-			}, defaultConsoleBackoff(), func(refused bool) {
-				if refused {
-					hostHandler.Pause()
-				} else {
-					hostHandler.Resume()
-				}
-			})
+			console.Start(cmd.Context(), hostHandler)
+			if cmd.Context().Err() == nil {
+				logger.Error("the console loop ended before the stop: the console is no longer polled")
+			}
 		}()
 		<-cmd.Context().Done()
 		return

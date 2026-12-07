@@ -84,7 +84,10 @@ func TestFakeConsole_revokeAndFail(t *testing.T) {
 		status   int
 		wantBody string
 	}{
-		{name: "revoked", set: func() { c.Revoke(true) }, status: http.StatusUnauthorized, wantBody: revokedBody},
+		{name: "revoked", set: func() { c.Revoke(true) }, status: http.StatusUnauthorized, wantBody: `"code":2`},
+		{name: "401 by FailWith", set: func() { c.FailWith(http.StatusUnauthorized) }, status: http.StatusUnauthorized, wantBody: `"code":2`},
+		{name: "invalid key", set: func() { c.Refuse(InvalidKeyCode) }, status: http.StatusUnauthorized, wantBody: `"code":1`},
+		{name: "unauthorized", set: func() { c.Refuse(UnauthorizedCode) }, status: http.StatusUnauthorized, wantBody: `"code":0`},
 		{name: "server error", set: func() { c.FailWith(http.StatusInternalServerError) }, status: http.StatusInternalServerError, wantBody: `"code":0`},
 	}
 	for _, tt := range tests {

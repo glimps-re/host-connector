@@ -50,6 +50,8 @@ type Console struct {
 	// console serves; refused counts the requests answered so.
 	failure atomic.Int64
 	refused atomic.Int64
+	// refusalCode is the code of the error body answered with a 401.
+	refusalCode atomic.Int64
 
 	mu     sync.Mutex
 	config map[string]any
@@ -99,7 +101,7 @@ func (c *Console) serve(w http.ResponseWriter, r *http.Request) {
 		c.Drain(r, maxFakeEvent)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
-		c.Text(w, r, failureBody(status))
+		c.Text(w, r, c.failureBody(status))
 		return
 	}
 	switch route {
@@ -204,13 +206,9 @@ func (c *Console) Push(t *testing.T, action string, content any) string {
 	return id
 }
 
-// revokedBody is what the connector manager answers to a revoked API key
-// (code 2 is the revoked key of the SDK).
-const revokedBody = `{"errors":[{"API Key":"revoked api key"}],"code":2}`
-
-func failureBody(status int) string {
+func (c *Console) failureBody(status int) string {
 	if status == http.StatusUnauthorized {
-		return revokedBody
+		return fmt.Sprintf(`{"errors":[{"API Key":"refused api key"}],"code":%d}`, c.refusalCode.Load())
 	}
 	return `{"errors":[{"server":"injected failure"}],"code":0}`
 }
@@ -218,21 +216,47 @@ func failureBody(status int) string {
 // Revoke makes every route answer 401 with the revoked-key error of the
 // connector manager while revoked is true; false serves again.
 func (c *Console) Revoke(revoked bool) {
-	status := 0
 	if revoked {
-		status = http.StatusUnauthorized
+		c.Refuse(RevokedKeyCode)
+		return
 	}
-	c.FailWith(status)
+	c.FailWith(0)
+}
+
+// Codes of the error body of a 401, as the SDK reads them: any other code is a
+// refusal that is neither revoked nor invalid (unauthorized).
+const (
+	// UnauthorizedCode is the refusal without a known reason.
+	UnauthorizedCode = 0
+	// InvalidKeyCode is the key the console does not know.
+	InvalidKeyCode = 1
+	// RevokedKeyCode is the revoked key.
+	RevokedKeyCode = 2
+)
+
+// Refuse makes every route answer 401 with the error body of code (see the
+// *Code constants) until FailWith(0) or Revoke(false).
+func (c *Console) Refuse(code int) {
+	c.refusalCode.Store(int64(code))
+	c.failure.Store(http.StatusUnauthorized)
 }
 
 // FailWith makes every route answer status in place of serving; 0 serves
-// again. A request already waiting for tasks is answered normally.
-func (c *Console) FailWith(status int) { c.failure.Store(int64(status)) }
+// again; 401 is the revoked key (see Refuse for the other refusals). A request
+// already waiting for tasks is answered normally.
+func (c *Console) FailWith(status int) {
+	if status == http.StatusUnauthorized {
+		c.Refuse(RevokedKeyCode)
+		return
+	}
+	c.failure.Store(int64(status))
+}
 
 // TasksServed counts the requests for tasks answered with the tasks.
 func (c *Console) TasksServed() int64 { return c.served.Load() }
 
-// Refused counts the requests answered with the status of FailWith.
+// Refused counts the requests answered with a failure, by Refuse, Revoke or
+// FailWith.
 func (c *Console) Refused() int64 { return c.refused.Load() }
 
 // PollsInFlight counts the requests for tasks the console is still answering.

@@ -67,6 +67,9 @@ type Options struct {
 	// one built from cmd/plugins. Ignored for "session" and "extract", which
 	// always use the shared build.
 	PluginFiles map[string]string
+	// ConsoleSetup runs on the fake console before the connector starts (Agent
+	// only), to make it refuse the key from the first request.
+	ConsoleSetup func(*console.Console)
 }
 
 func MergeMaps(dst, src map[string]any) map[string]any {
@@ -111,8 +114,14 @@ const privateDir os.FileMode = 0o700
 
 const testToken = "00000000-00000000-00000000-00000000-00000000"
 
+// Start runs the connector in a folder of its own. opt.ConsoleSetup, if any,
+// runs on the fake console before the connector starts; Start fails the test
+// when it is set without opt.Agent.
 func Start(t *testing.T, g *gmalware.GMalware, opt Options) *Instance {
 	t.Helper()
+	if opt.ConsoleSetup != nil && !opt.Agent {
+		t.Fatal("ConsoleSetup needs the agent mode: there is no console without it")
+	}
 	bin := buildAll(t)
 	root := t.TempDir()
 	// The connector refuses a move destination or an export below a folder
@@ -179,6 +188,9 @@ func Start(t *testing.T, g *gmalware.GMalware, opt Options) *Instance {
 	args := []string{"--config", confFile, "--shutdown-timeout", timeout}
 	if opt.Agent {
 		in.Console = console.New(t, conf)
+		if opt.ConsoleSetup != nil {
+			opt.ConsoleSetup(in.Console)
+		}
 		args = append(args, "--console-url", in.Console.URL, "--console-api-key", console.APIKey, "agent")
 	} else {
 		args = append(args, "monitoring")

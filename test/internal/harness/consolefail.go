@@ -8,8 +8,8 @@ import (
 )
 
 // ConsolePollWait bounds the wait for the connector to poll the console again
-// once it accepts the key: the backoff of the connector is capped at 60 s, with
-// a jitter of 20 %, and the resume needs 10 s of accepted polling (82 s).
+// once it accepts the key: the backoff of the connector is capped at 60 s (the
+// jitter only shortens it), and the resume comes with the first answer served.
 const ConsolePollWait = 120 * time.Second
 
 // RevokeKey makes the console refuse the API key of the connector (401, revoked
@@ -68,5 +68,27 @@ func NotSubmitted(paths ...string) Step {
 				t.Errorf("%s was submitted as %q", p, r.shortNames(names))
 			}
 		}
+	}}
+}
+
+// Sleep lets d pass: a state that must hold for a duration (a pause that no
+// failure of the console ends) cannot be awaited. It fails if the connector
+// exits meanwhile.
+func Sleep(d time.Duration) Step {
+	return Step{do: func(t *testing.T, r *run) {
+		t.Helper()
+		select {
+		case <-time.After(d):
+		case <-r.in.exited:
+			t.Fatalf("the connector exited during the sleep:\n%s", r.in.Stderr.String())
+		}
+	}}
+}
+
+// Do runs f on the instance, in order with the other steps.
+func Do(f func(t *testing.T, in *Instance)) Step {
+	return Step{do: func(t *testing.T, r *run) {
+		t.Helper()
+		f(t, r.in)
 	}}
 }

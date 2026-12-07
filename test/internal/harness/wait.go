@@ -17,7 +17,13 @@ var errTimeout = errors.New("timeout")
 // waited for until the deadline.
 func (in *Instance) WaitFor(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	if err := in.poll(time.Minute, in.exited, cond); err != nil {
+	in.WaitForWithin(t, time.Minute, what, cond)
+}
+
+// WaitForWithin is WaitFor with a limit of d.
+func (in *Instance) WaitForWithin(t *testing.T, d time.Duration, what string, cond func() bool) {
+	t.Helper()
+	if err := in.poll(d, in.exited, cond); err != nil {
 		t.Fatalf("%v while waiting for %s", err, what)
 	}
 }

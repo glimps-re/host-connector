@@ -19,17 +19,23 @@ const (
 	watcherErrorLog  = "watcher error"
 )
 
-func consoleLogHas(in *harness.Instance, level, text string) bool {
+// consoleLogCount counts the log events of the console at level whose message
+// starts with text. It decodes silently: it is called in wait loops.
+func consoleLogCount(in *harness.Instance, level, text string) (n int) {
 	for _, raw := range in.Console.EventsOfType("log") {
 		var ev struct {
 			Level   string `json:"level"`
 			Message string `json:"message"`
 		}
 		if json.Unmarshal(raw, &ev) == nil && strings.EqualFold(ev.Level, level) && strings.HasPrefix(ev.Message, text) {
-			return true
+			n++
 		}
 	}
-	return false
+	return n
+}
+
+func consoleLogHas(in *harness.Instance, level, text string) bool {
+	return consoleLogCount(in, level, text) > 0
 }
 
 func dumpConsoleLogs(t *testing.T, in *harness.Instance) {

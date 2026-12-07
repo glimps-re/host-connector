@@ -187,6 +187,55 @@ func TestE2E_aSessionIsClosedAtMaxDuration(t *testing.T) {
 	}
 }
 
+// Activity keeps a session open past inflight_timeout, counted from its last
+// activity, but not past max_duration, counted from its opening: a regular
+// depositor gets one report at max_duration with every file once.
+func TestE2E_activityHoldsASessionPastTheInflightTimeoutButNotPastMaxDuration(t *testing.T) {
+	tests := []struct {
+		name        string
+		inflight    string
+		maxDuration string
+		every       time.Duration
+		notBefore   time.Duration
+	}{
+		{name: "a deposit every 2 s, 6 s inflight timeout, 30 s max_duration", inflight: "6s", maxDuration: "30s", every: 2 * time.Second, notBefore: 15 * time.Second},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gm := gmalware.New(t)
+			in := harness.Start(t, gm, harness.Options{Plugins: map[string]map[string]any{"session": {"delay": "1h", "inflight_timeout": tt.inflight, "max_duration": tt.maxDuration}}})
+			var dropped []string
+			start := time.Now()
+			for len(reportFiles(t, in, "tom")) == 0 {
+				if time.Since(start) > time.Minute {
+					t.Fatal("no session report after a minute of deposits")
+				}
+				name := fmt.Sprintf("%d.txt", len(dropped))
+				in.Drop(t, name, []byte("deposit "+name))
+				dropped = append(dropped, name)
+				time.Sleep(tt.every)
+			}
+			if elapsed := time.Since(start); elapsed < tt.notBefore {
+				t.Errorf("the session was closed after %s while files kept arriving, want at least %s", elapsed, tt.notBefore)
+			}
+
+			in.WaitFor(t, "every deposited file to be in a report", func() bool { return len(entriesOf(t, in, "tom")) >= len(dropped) })
+			if first := sessionReports(t, in, "tom")[0]; len(first) < 2 {
+				t.Errorf("the first session report lists %v, want the files of several deposits", namesIn(first))
+			}
+			seen := map[string]int{}
+			for _, e := range entriesOf(t, in, "tom") {
+				seen[filepath.Base(e.Filename)]++
+			}
+			for _, name := range dropped {
+				if seen[name] != 1 {
+					t.Errorf("%s appears %d times in the reports of Tom, want once", name, seen[name])
+				}
+			}
+		})
+	}
+}
+
 // A session whose reports reach max_spool_size (at least 1 MiB) is closed
 // at once (that is the minimum the key accepts) and the next deposits open another: many reports in one run make
 // several session reports, and not one report is lost.

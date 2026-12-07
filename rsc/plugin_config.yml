@@ -94,10 +94,12 @@ session:
     # report_timeout: 6m
     # report_retries: 3
 
-    # Longest a session is held open, since its last activity, by files that
-    # never end or that wait for a worker (default: 24h). Past it the session is
-    # closed with a warning and the waiting files open a new one
-    # inflight_timeout: 24h
+    # Longest a file under analysis, or a session without activity (e.g. a file
+    # starting or ending its analysis), can hold a session open (default: 8h,
+    # longer than delay). Past it the file is dropped from the session, or the
+    # session is closed with a warning and the files still waiting open a new one.
+    # An archive counts as one file, all its members included
+    # inflight_timeout: 8h
 
     # Remove the empty folders left below a session once its report is written
     # (default: true; Linux only). The root folder and the folders of the
@@ -108,8 +110,9 @@ session:
     # Time given to the removal of the empty folders of one session (default: 2m)
     # cleanup_timeout: 2m
 
-    # Longest a session stays open, whatever its activity (default: 24h, > 0).
-    # Past it the session is closed and the next deposit opens a new one
+    # Longest a session stays open counted from its opening, even while files
+    # keep arriving (default: 24h, longer than inflight_timeout). Past it the
+    # session is closed and the next deposit opens a new one
     # max_duration: 24h
 
     # Size of the reports of a session, kept on disk in the work directory

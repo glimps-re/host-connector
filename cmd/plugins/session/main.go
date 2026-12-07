@@ -113,15 +113,16 @@ type Config struct {
 	// ReportRetries is how many failed attempts are retried (one per tick)
 	// before the JSON fallback is written.
 	ReportRetries int `mapstructure:"report_retries"`
-	// InflightTimeout is how long files that never end, or files waiting for a
-	// worker, can hold a session open since its last activity.
+	// InflightTimeout drops from its session a file analyzed for this long, and
+	// closes a session without activity (e.g. a file starting or ending its
+	// analysis) for this long, even with files still in flight or waiting.
 	InflightTimeout time.Duration `mapstructure:"inflight_timeout"`
 	// RemoveEmptyDirs removes the empty folders left below a session once its
 	// report is written.
 	RemoveEmptyDirs bool `mapstructure:"remove_empty_dirs"`
 	// CleanupTimeout bounds the removal of the empty folders of one session.
 	CleanupTimeout time.Duration `mapstructure:"cleanup_timeout"`
-	// MaxDuration closes a session that has been open this long, whatever its
+	// MaxDuration closes a session this long after its opening, whatever its
 	// activity: a regular depositor does not hold one open forever.
 	MaxDuration time.Duration `mapstructure:"max_duration"`
 	// MaxSpoolSize closes a session whose reports, on disk, reach this size
@@ -132,7 +133,7 @@ type Config struct {
 const (
 	defaultReportTimeout   = 6 * time.Minute
 	defaultReportRetries   = 3
-	defaultInflightTimeout = 24 * time.Hour
+	defaultInflightTimeout = 8 * time.Hour
 	defaultCleanupTimeout  = 2 * time.Minute
 	defaultMaxDuration     = 24 * time.Hour
 	defaultMaxSpoolSize    = "1GiB"

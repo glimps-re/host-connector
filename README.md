@@ -625,8 +625,8 @@ Groups files into sessions by folder, and writes one consolidated report per ses
 | `exports` | `[]` | Directories where session reports are written. Each must follow the rules of `move.destination` (not a link, no folder above it that another account can write; on Windows, folders above writable by administrators only), or the configuration is refused. A session folder below an export that is (or contains) a link gets no report there: the error is logged |
 | `report_timeout` | `6m` | Time given to each attempt to write a report (must be positive) |
 | `report_retries` | `3` | Failed attempts retried before writing a JSON report instead |
-| `inflight_timeout` | `24h` | Longest a session is held open by files still waiting or processing |
-| `max_duration` | `24h` | Longest a session stays open, whatever its activity |
+| `inflight_timeout` | `8h` | Longest a file under analysis, or a session without activity (e.g. a file starting or ending its analysis), can hold a session open. Past it the file is dropped, or the session closes with what still waits. Longer than `delay` |
+| `max_duration` | `24h` | Longest a session stays open counted from its opening, even if files keep arriving. Longer than `inflight_timeout` |
 | `max_spool_size` | `1GiB` | Size of a session's pending reports on disk that closes it (at least `1MiB`) |
 | `remove_empty_dirs` | `true` | Remove empty folders below a session once its report is written (Linux only). A folder is removed only when it is unchanged for at least `delay` (never less than 1 minute), so a slow copy is not cut between two files; folders kept for being too recent are cleaned again after that time, up to 3 times |
 | `cleanup_timeout` | `2m` | Time given to that removal for one session |

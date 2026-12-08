@@ -264,7 +264,7 @@ func TestE2E_seededSessionErrorsAreResolvedByTheFirstSessionReport(t *testing.T)
 		"session-report-fallback": "a report was written as JSON",
 		"session-report-lost":     "the report of a session is lost",
 	})
-	in.Restart(t, nil)
+	in.RestartIdle(t, nil)
 	served := in.Console.TasksServed()
 	in.WaitFor(t, "two polls of the new process", func() bool { return in.Console.TasksServed() >= served+2 })
 	if got := in.Console.ResolvedTypes(); len(got) != 0 {

@@ -60,7 +60,7 @@ func seededSessionInstance(t *testing.T) *harness.Instance {
 // README says (the old version never cleared them: tmp/t164-old.log).
 func TestE2E_seededSessionErrorsClearAsDocumented(t *testing.T) {
 	in := seededSessionInstance(t)
-	in.Restart(t, nil)
+	in.RestartIdle(t, nil)
 	started := time.Now()
 	got := resolvedAt{}
 	served := in.Console.TasksServed()

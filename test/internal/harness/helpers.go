@@ -130,6 +130,18 @@ func (in *Instance) WaitMonitoring(t *testing.T) {
 // new run does not know what the previous one quarantined.
 func (in *Instance) Restart(t *testing.T, change map[string]any) {
 	t.Helper()
+	in.restart(t, change, true)
+}
+
+// RestartIdle is Restart without a probe: it waits for the log line instead,
+// so that nothing is analyzed after the restart (a probe opens a session).
+func (in *Instance) RestartIdle(t *testing.T, change map[string]any) {
+	t.Helper()
+	in.restart(t, change, false)
+}
+
+func (in *Instance) restart(t *testing.T, change map[string]any, probe bool) {
+	t.Helper()
 	in.Stop(t)
 	if err := in.killGroup(); err != nil {
 		t.Fatalf("the processes of the stopped connector: %v", err)
@@ -148,7 +160,7 @@ func (in *Instance) Restart(t *testing.T, change map[string]any) {
 	if in.Console != nil {
 		in.Console.SetConfig(conf)
 	}
-	if !in.watchesInput() {
+	if !probe || !in.watchesInput() {
 		// A probe in INPUT would never be taken: only the log tells.
 		in.relaunch(t)
 		return

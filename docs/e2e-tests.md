@@ -256,7 +256,8 @@ the name of a session report once the session is open. They run serially.
   requires a clean exit within the shutdown timeout plus 5 s; `Restart` stops with
   SIGTERM and starts again on the same folders with a changed configuration,
   then waits for a probe (for the log line when INPUT is no longer watched);
-  `CrashAndRestart` kills the process group with SIGKILL first and waits for
+  `RestartIdle` does the same but waits for the log line, so that no file (and
+  no session) follows the restart; `CrashAndRestart` kills the process group with SIGKILL first and waits for
   the log line.
 - **Logs.** The output of the process is kept in a bounded buffer: past 8 MiB
   only the last 4 MiB are kept, cut on a byte rather than a line, and the log

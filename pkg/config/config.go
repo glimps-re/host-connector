@@ -29,5 +29,5 @@ type Config struct {
 	// ShutdownTimeout bounds a stop on a signal. It belongs to the deployment
 	// (the delay of the orchestrator), not to the console: it is not part of
 	// the configuration the console manages.
-	ShutdownTimeout sdk.Duration `mapstructure:"shutdown_timeout" yaml:"shutdown_timeout" desc:"time allowed to stop on a signal (default 8s, at least 2s): keep it under the delay of the orchestrator"`
+	ShutdownTimeout sdk.Duration `mapstructure:"shutdown_timeout" yaml:"shutdown_timeout" desc:"time allowed to stop on a signal (default 30s, at least 2s): keep it under the delay of the orchestrator"`
 }

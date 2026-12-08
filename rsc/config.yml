@@ -40,7 +40,7 @@ quarantine:
 #   analysis_error: mitigate
 # debug: false
 
-# Time allowed to stop on SIGTERM or SIGINT (default 8s, at least 2s). Keep it under the
+# Time allowed to stop on SIGTERM or SIGINT (default 30s, at least 2s). Keep it under the
 # delay of the orchestrator (`docker stop -t`, systemd `TimeoutStopSec`). Local to this
 # machine: the console does not manage it.
-# shutdown_timeout: 8s
+# shutdown_timeout: 30s

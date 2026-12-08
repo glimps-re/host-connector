@@ -7,8 +7,8 @@ import (
 
 const (
 	// DefaultShutdownTimeout is the time a stop on a signal may take when
-	// shutdown_timeout is not set: under the 10 s of `docker stop`.
-	DefaultShutdownTimeout = 8 * time.Second
+	// shutdown_timeout is not set.
+	DefaultShutdownTimeout = 30 * time.Second
 	// MinShutdownTimeout is the shortest accepted shutdown_timeout.
 	MinShutdownTimeout = 2 * time.Second
 	// maxShutdownReserve is the most of the timeout kept for closing.

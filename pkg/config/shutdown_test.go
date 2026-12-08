@@ -15,7 +15,7 @@ func TestShutdownDurations(t *testing.T) {
 		drain       time.Duration
 		wantRefused bool
 	}{
-		{"unset gives the default", 0, 8 * time.Second, 4 * time.Second, false},
+		{"unset gives the default", 0, 30 * time.Second, 15 * time.Second, false},
 		{"8s is split 4/4", 8 * time.Second, 8 * time.Second, 4 * time.Second, false},
 		{"90s keeps 30s for closing", 90 * time.Second, 90 * time.Second, 60 * time.Second, false},
 		{"the minimum is accepted", 2 * time.Second, 2 * time.Second, time.Second, false},

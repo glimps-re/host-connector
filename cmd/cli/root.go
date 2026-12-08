@@ -107,7 +107,7 @@ var rootCmd = &cobra.Command{
 	PersistentPreRunE: resolveShutdownTimes,
 	Short:             "GLIMPS Malware Host connector is a tool to scan files with GLIMPS Malware Detect",
 	RunE: func(cmd *cobra.Command, args []string) (err error) {
-		err = yaml.NewEncoder(os.Stdout).Encode(hostConfig)
+		err = yaml.NewEncoder(cmd.OutOrStdout()).Encode(redactedConfig(hostConfig))
 		if err != nil {
 			logger.Error("error encode yaml conf", slog.String("err", err.Error()))
 			return

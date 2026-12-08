@@ -18,7 +18,7 @@ var agentCmd = &cobra.Command{
 		if errConfigFile != nil {
 			return errConfigFile
 		}
-		logger.Debug("config", slog.Any("config", hostConfig))
+		logger.Debug("config", slog.Any("config", redactedConfig(hostConfig)))
 		refusal := &keyRefusal{}
 		consoleConfig := hostConfig.Console
 		consoleConfig.OnKeyRefused = refusal.set

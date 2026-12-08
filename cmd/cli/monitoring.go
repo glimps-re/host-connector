@@ -11,7 +11,7 @@ var monitoringCmd = &cobra.Command{
 	Use:   "monitoring",
 	Short: "Start monitoring location with GLIMPS Malware host",
 	RunE: func(cmd *cobra.Command, args []string) (err error) {
-		logger.Debug("config", slog.Any("config", hostConfig))
+		logger.Debug("config", slog.Any("config", redactedConfig(hostConfig)))
 		hostConfig.Paths = append(hostConfig.Paths, args...)
 		err = initHandlerNoConsole(cmd, args)
 		if err != nil {

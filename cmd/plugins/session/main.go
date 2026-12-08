@@ -89,6 +89,15 @@ type SessionPlugin struct {
 	fallback      eventGate
 	backlog       eventGate
 	lost          eventGate
+	// parked gates the console event of the sessions kept on disk because their
+	// report cannot be written, and parkedLeft counts those sessions;
+	// recoveredWritten tells that the report of a session taken from disk was
+	// written since the last recovery.
+	parked           eventGate
+	parkedLeft       atomic.Int64
+	recoveredWritten atomic.Bool
+	// storeLock holds the store of the spools of this instance (see openStore).
+	storeLock *os.File
 
 	// maxSpool is max_spool_size in bytes (0: no limit, only in tests that do not
 	// go through Init). errBudget is shared by all the sessions. spoolFailing
@@ -185,10 +194,14 @@ const (
 	reportMode = 0o644
 
 	// Console events: reports written as JSON because the generator fails, too
-	// many sessions waiting for their report, a report lost.
+	// many sessions waiting for their report, a report lost, sessions kept on
+	// disk because their report cannot be written.
 	fallbackEvent = "session-report-fallback"
 	backlogEvent  = "session-report-backlog"
 	lostEvent     = "session-report-lost"
+	pendingEvent  = "session-report-pending"
+	// parkedWritten resolves pendingEvent.
+	parkedWritten = "the session reports kept on disk after a failure are written"
 	// spoolEvent is raised while a spool cannot be written (disk full).
 	spoolEvent = "session-spool-error"
 	// eventBound bounds the notification of a spool failure, raised from the
@@ -198,11 +211,12 @@ const (
 
 // closingSession is a closed session whose report is not written yet. written
 // holds the report files already written, by target, so that a new attempt
-// writes the missing ones only.
+// writes the missing ones only. recovered tells that it was taken from disk.
 type closingSession struct {
-	session  *Session
-	attempts int
-	written  map[string]struct{}
+	session   *Session
+	attempts  int
+	written   map[string]struct{}
+	recovered bool
 }
 
 func newClosing(s *Session) *closingSession {
@@ -216,8 +230,11 @@ type Session struct {
 	ID string
 	// Dirs are the folders that receive the report of the session, one per
 	// export.
-	Dirs         []reportDir
-	StartTime    time.Time
+	Dirs      []reportDir
+	StartTime time.Time
+	// EndTime is set once the session is kept on disk: its report then ends
+	// there, not when it is written.
+	EndTime      time.Time
 	LastActivity time.Time
 	// InFlight holds the files started and not yet scanned: it is bounded by the
 	// parallelism of the pipeline, and by the inflight timeout.
@@ -238,10 +255,13 @@ type Session struct {
 	spilled, spillNoted bool
 	// encodeErr is the last failure to encode a report, taken by the status.
 	encodeErr error
-	released  bool
-	closed    bool
-	clock     func() time.Time
-	mutex     sync.RWMutex
+	// parked tells that the report failed while the connector ran and the
+	// session was kept on disk (see park).
+	parked   bool
+	released bool
+	closed   bool
+	clock    func() time.Time
+	mutex    sync.RWMutex
 }
 
 // pendingReport is a report in error kept in memory, with its encoded size.
@@ -395,6 +415,9 @@ func (p *SessionPlugin) Init(rawConfig any, hcc plugins.HCContext) error {
 	if err != nil {
 		return err
 	}
+	if p.storeLock, err = openStore(instanceStore(workDir)); err != nil {
+		return err
+	}
 	p.config = *config
 	p.config.RootFolder = root
 	p.workDir = workDir
@@ -414,7 +437,10 @@ func (p *SessionPlugin) Init(rawConfig any, hcc plugins.HCContext) error {
 	hcc.RegisterOnReport(p.OnReport)
 
 	p.startCleanup()
-	go p.sessionMonitor(p.runCtx, p.stop, p.done, p.runGeneration())
+	gen := p.runGeneration()
+	// The first recovery runs before the monitor: it never overlaps a check.
+	waited := p.recoverSessions(p.runCtx, gen) > 0
+	go p.sessionMonitor(p.runCtx, p.stop, p.done, gen, waited)
 
 	p.logger.Info("plugin initialized",
 		slog.Int("depth", config.Depth),
@@ -431,8 +457,8 @@ func (p *SessionPlugin) Init(rawConfig any, hcc plugins.HCContext) error {
 // or waiting. The attempts of the monitor are cancelled first and give their
 // sessions back; the monitor is waited for half of the time the fallbacks have,
 // one second at most. A ctx with no deadline waits for it without bound.
-// The sessions of a monitor that does not return in that time are lost, named
-// in the log, since only it knows them.
+// The sessions of a monitor that does not return in that time are kept on disk,
+// like those whose report is not written in time.
 func (p *SessionPlugin) Close(ctx context.Context) error {
 	if !p.started {
 		return nil
@@ -450,6 +476,7 @@ func (p *SessionPlugin) Close(ctx context.Context) error {
 	}
 	p.closeAllSessions(ctx, fbCtx)
 	p.waitCleanup(ctx)
+	p.closeStore()
 	p.started = false
 	return nil
 }
@@ -740,11 +767,9 @@ func (p *SessionPlugin) getSession(filePath string, ensure bool) (session *Sessi
 			return nil, false
 		}
 		created = true
-		dirs := make([]reportDir, 0, len(p.config.Exports))
-		sessionPaths := make([]string, 0, len(p.config.Exports))
-		for _, v := range p.config.Exports {
-			d := reportDir{export: v, rel: filepath.FromSlash(sessionID)}
-			dirs = append(dirs, d)
+		dirs := p.reportDirs(sessionID)
+		sessionPaths := make([]string, 0, len(dirs))
+		for _, d := range dirs {
 			sessionPaths = append(sessionPaths, d.path())
 		}
 		session = &Session{
@@ -767,6 +792,15 @@ func (p *SessionPlugin) getSession(filePath string, ensure bool) (session *Sessi
 		return
 	}
 	return
+}
+
+// reportDirs is where the report of a session goes, one folder per export.
+func (p *SessionPlugin) reportDirs(id string) []reportDir {
+	dirs := make([]reportDir, 0, len(p.config.Exports))
+	for _, v := range p.config.Exports {
+		dirs = append(dirs, reportDir{export: v, rel: filepath.FromSlash(id)})
+	}
+	return dirs
 }
 
 func (p *SessionPlugin) nowTime() time.Time {
@@ -800,7 +834,7 @@ func (p *SessionPlugin) resetRun() {
 	p.runCtx, p.cancelRun = context.WithCancel(context.Background())
 }
 
-// armEvents makes the four console events "maybe raised": the plugin cannot tell
+// armEvents makes the five console events "maybe raised": the plugin cannot tell
 // what the console holds after a restart, and the SDK drops a resolution of an
 // event that is not unresolved, so each gets one resolution at its first healthy
 // occurrence of the run.
@@ -809,6 +843,7 @@ func (p *SessionPlugin) armEvents() {
 	p.backlog.arm()
 	p.lost.arm()
 	p.spoolFailing.arm()
+	p.parked.arm()
 }
 
 // resolveEvent tells the console that an event is resolved, once: the gate is
@@ -852,13 +887,13 @@ func (p *SessionPlugin) waitPreviousRun() error {
 	return nil
 }
 
-// spoolDir is the folder of the spool files of the sessions, in the work
-// directory: Validate and Init refuse a connector that has none.
+// spoolDir is the folder of the spool files of the sessions, in the store next
+// to the work directory: Validate and Init refuse a connector that has none.
 func (p *SessionPlugin) spoolDir() string {
 	if p.workDir == "" {
 		return ""
 	}
-	return filepath.Join(p.workDir, datamodel.SessionSpoolDir)
+	return instanceStore(p.workDir)
 }
 
 func (s *Session) nowTime() time.Time {
@@ -963,12 +998,17 @@ func (p *SessionPlugin) readyForClosure(s *Session) bool {
 // sessionMonitor runs until stop is closed, then closes done. It takes its
 // context and channels as parameters: Init may renew the ones of the plugin while
 // a monitor of an earlier run, left behind by a Close with a deadline, is still
-// ending.
-func (p *SessionPlugin) sessionMonitor(ctx context.Context, stop <-chan struct{}, done chan<- struct{}, gen uint64) {
+// ending. It recovers the sessions kept on disk every recoveryDelay (Init made
+// the first round, which found sessions when waited is set); the delay doubles,
+// up to maxRecoveryDelay, after a round whose sessions got no report written.
+func (p *SessionPlugin) sessionMonitor(ctx context.Context, stop <-chan struct{}, done chan<- struct{}, gen uint64, waited bool) {
 	defer close(done)
 
 	ticker := time.NewTicker(p.tick())
 	defer ticker.Stop()
+	delay := recoveryDelay
+	recovery := time.NewTimer(delay)
+	defer recovery.Stop()
 
 	for {
 		select {
@@ -976,6 +1016,15 @@ func (p *SessionPlugin) sessionMonitor(ctx context.Context, stop <-chan struct{}
 			return
 		case <-ticker.C:
 			p.checkSessions(ctx, gen)
+		case <-recovery.C:
+			switch {
+			case p.recoveredWritten.Swap(false):
+				delay = recoveryDelay
+			case waited:
+				delay = min(2*delay, maxRecoveryDelay)
+			}
+			waited = p.recoverSessions(ctx, gen) > 0
+			recovery.Reset(delay)
 		}
 	}
 }
@@ -1024,8 +1073,9 @@ func fallbackContext(ctx context.Context) (context.Context, context.CancelFunc) 
 // generators get the deadline of ctx less a reserve (half of what is left, at
 // most stopReserve); the JSON fallbacks, under fbCtx, may use the grace of the
 // connector past that deadline. The time is shared by all the sessions: those
-// not reached when it is over are lost and counted. The sessions the monitor
-// still holds are lost too. It never asks the core for pending files.
+// not reached when it is over, or whose JSON fails, are kept on disk and
+// counted, as are those the monitor still holds; a session that cannot be kept
+// is lost. It never asks the core for pending files.
 func (p *SessionPlugin) closeAllSessions(ctx, fbCtx context.Context) {
 	p.mutex.Lock()
 	var all []*closingSession
@@ -1049,14 +1099,30 @@ func (p *SessionPlugin) closeAllSessions(ctx, fbCtx context.Context) {
 	p.stopping = true
 	p.closeMu.Unlock()
 	p.mutex.Unlock()
-	var lostSet lostSessions
-	onLost := func(cs *closingSession, cause error) {
-		p.logLost(cs, cause)
-		lostSet.add(cs.session.ID)
+	var (
+		lostSet lostSessions
+		kept    int
+	)
+	keep := func(cs *closingSession, written map[string]struct{}, cause error) bool {
+		if err := cs.session.keep(written, false); err != nil {
+			p.logLost(cs, errors.Join(cause, err))
+			lostSet.add(cs.session.ID)
+			return false
+		}
+		kept++
+		p.logger.Warn(fmt.Sprintf("the report of session %q is kept on disk, written at the next start: %v", cs.session.ID, cause),
+			slog.String(sessionIDLogKey, cs.session.ID))
+		return true
 	}
-	heldCount := len(pending)
+	onLost := func(cs *closingSession, cause error) {
+		if keep(cs, cs.written, cause) {
+			cs.session.forget()
+		}
+	}
+	// The monitor may still write their report: they stay in memory so that it
+	// removes their spool then, and what it wrote is not known.
 	for _, cs := range pending {
-		onLost(cs, errMonitorHeld)
+		keep(cs, nil, errMonitorHeld)
 	}
 
 	genCtx := ctx
@@ -1067,26 +1133,28 @@ func (p *SessionPlugin) closeAllSessions(ctx, fbCtx context.Context) {
 			defer cancel()
 		}
 	}
-	var written, lost, skipped int
+	var written, skipped int
 	for _, cs := range all {
 		p.logClosing(cs)
 		if fbCtx.Err() != nil {
 			onLost(cs, fbCtx.Err())
-			lost++
 			skipped++
 			continue
 		}
 		if p.finish(genCtx, fbCtx, cs, onLost) {
 			written++
-		} else {
-			lost++
 		}
 	}
 	if skipped > 0 {
 		p.logger.Warn("the time of the stop is over, sessions not attempted", slog.Int("sessions", skipped))
 	}
+	if kept > 0 {
+		msg := fmt.Sprintf("%d session report(s) kept, written at the next start", kept)
+		p.logger.Warn(msg)
+		p.consoleLogger.Warn(msg)
+	}
 	p.notifyLost(fbCtx, lostSet)
-	p.logger.Info("sessions closed at stop", slog.Int("sessions", len(all)+heldCount), slog.Int("reports_written", written), slog.Int("failures", lost+heldCount))
+	p.logger.Info("sessions closed at stop", slog.Int("sessions", len(all)+len(pending)), slog.Int("reports_written", written), slog.Int("kept", kept), slog.Int("failures", lostSet.count))
 }
 
 // finish writes the report of a session through the generator, then through the
@@ -1298,7 +1366,7 @@ func (p *SessionPlugin) cleanup(parent context.Context, id string) cleanupStats 
 }
 
 // fallbackOrLose writes the JSON report of a session after cause made the normal
-// one fail. When that fails too the report is lost: said loudly, never retried.
+// one fail. When that fails too onLost takes the session: kept on disk, or lost.
 // cutByStop tells that the stop deadline or the cancellation of the stop ended
 // the generation, not a generator failure: the JSON is then an expected outcome
 // of the stop, logged as a warning and not raised as a console error event. It
@@ -1344,7 +1412,7 @@ func (p *SessionPlugin) writeFallback(ctx context.Context, cs *closingSession) e
 type lostFunc = func(cs *closingSession, cause error)
 
 // errMonitorHeld is why the report of a session held by the monitor at stop is
-// lost: the monitor did not give it back in time.
+// kept on disk: the monitor did not give it back in time.
 var errMonitorHeld = errors.New("held by the session monitor, which did not end in time; the report may have been written meanwhile")
 
 // logLost says, in the logs, that the report of a session could not be written.
@@ -1390,6 +1458,29 @@ func (p *SessionPlugin) notifyLost(ctx context.Context, lost lostSessions) {
 	notify, cancel := context.WithTimeout(context.WithoutCancel(ctx), lostEventBound)
 	defer cancel()
 	p.hcc.NotifyError(notify, lostEvent, errors.New(msg))
+}
+
+// park keeps on disk a session whose report cannot be written now and frees its
+// memory: the recovery writes its report later. A session that cannot be kept
+// is lost.
+func (p *SessionPlugin) park(ctx context.Context, cs *closingSession, cause error) {
+	again := cs.session.isParked()
+	if err := cs.session.keep(cs.written, true); err != nil {
+		p.loseReport(ctx, cs, errors.Join(cause, err))
+		return
+	}
+	cs.session.forget()
+	if !again {
+		p.parkedLeft.Add(1)
+	}
+	msg := fmt.Sprintf("the report of session %q is kept on disk, tried again later: %v", cs.session.ID, cause)
+	p.logger.Error(msg, slog.String(sessionIDLogKey, cs.session.ID))
+	p.consoleLogger.Error(msg)
+	if p.parked.raise() {
+		notify, cancel := context.WithTimeout(context.WithoutCancel(ctx), eventBound)
+		defer cancel()
+		p.hcc.NotifyError(notify, pendingEvent, errors.New("session reports cannot be written: the sessions are kept on disk and their reports tried again later"))
+	}
 }
 
 // checkSessions moves the sessions that are ready to the closing list,
@@ -1498,10 +1589,10 @@ func (p *SessionPlugin) release(hb *heldBatch, cs *closingSession) {
 
 // putBack gives back the sessions that need another attempt, and tells how many
 // wait. Once Close took the sessions it gives back nothing: those of the batch
-// still pending are already reported lost, and none must be parked after the
-// stop. A batch taken after Close took the sessions was not seen by Close: its
-// sessions are logged lost, counted in a Warn, and notified in one event of
-// their own, since they come too late for the summary of Close.
+// still pending are already kept on disk by Close, and none must be put back
+// after the stop. A batch taken after Close took the sessions was not seen by
+// Close: its sessions are parked and counted in a Warn, since they come too late
+// for the summary of Close.
 func (p *SessionPlugin) putBack(ctx context.Context, hb *heldBatch, still []*closingSession) int {
 	p.closeMu.Lock()
 	if p.held == hb {
@@ -1521,24 +1612,22 @@ func (p *SessionPlugin) putBack(ctx context.Context, hb *heldBatch, still []*clo
 	return waiting
 }
 
-// errEarlierRun is why the sessions a monitor of an earlier run found are lost.
+// errEarlierRun is why the sessions a monitor of an earlier run found are kept
+// on disk.
 var errEarlierRun = errors.New("taken by a monitor of an earlier run")
 
-// lateLoss reports lost the sessions that reach the plugin after the stop took
-// the others: each is logged, they are counted in a Warn (they are not in the
-// summary of Close), and one notification names them. They are never put back:
-// the current run may hold a session of the same name.
+// lateLoss parks the sessions that reach the plugin after the stop took the
+// others: each is logged, and they are counted in a Warn (they are not in the
+// summary of Close). They are never put back: the current run may hold a
+// session of the same name.
 func (p *SessionPlugin) lateLoss(ctx context.Context, sessions []*closingSession, cause error) {
 	if len(sessions) == 0 {
 		return
 	}
-	var lost lostSessions
 	for _, cs := range sessions {
-		p.logLost(cs, cause)
-		lost.add(cs.session.ID)
+		p.park(ctx, cs, cause)
 	}
-	p.logger.Warn("sessions arrived after the stop took the others, they are lost and not in its summary", slog.Int("sessions", lost.count))
-	p.notifyLost(ctx, lost)
+	p.logger.Warn("sessions arrived after the stop took the others, they are kept on disk and not in its summary", slog.Int("sessions", len(sessions)))
 }
 
 // relieve writes the JSON report of sessions that wait too long, in a bound of
@@ -1559,7 +1648,7 @@ func (p *SessionPlugin) relieve(parent context.Context, sessions []*closingSessi
 		case parent.Err() != nil:
 			left = append(left, cs)
 		default:
-			p.loseReport(ctx, cs, err)
+			p.park(ctx, cs, err)
 		}
 	}
 	return left
@@ -1567,7 +1656,7 @@ func (p *SessionPlugin) relieve(parent context.Context, sessions []*closingSessi
 
 // attempt tries once to write the report of a closing session; after
 // report_retries failures it writes the fallback. It tells whether the session
-// is done: written, or lost. An attempt cut by the stop is not counted.
+// is done: written, or parked. An attempt cut by the stop is not counted.
 func (p *SessionPlugin) attempt(ctx context.Context, cs *closingSession) bool {
 	err := p.tryReport(ctx, cs)
 	if err == nil {
@@ -1584,15 +1673,15 @@ func (p *SessionPlugin) attempt(ctx context.Context, cs *closingSession) bool {
 	}
 	fbCtx, cancel := context.WithTimeout(ctx, fallbackBound)
 	defer cancel()
-	// A fallback cut by the stop is not a loss: Close writes the report.
-	lostHere := false
+	// A fallback cut by the stop is not parked: Close writes the report.
+	parked := false
 	written := p.fallbackOrLose(fbCtx, cs, err, false, func(cs *closingSession, cause error) {
 		if ctx.Err() == nil {
-			lostHere = true
-			p.loseReport(fbCtx, cs, cause)
+			parked = true
+			p.park(fbCtx, cs, cause)
 		}
 	})
-	return written || lostHere
+	return written || parked
 }
 
 func (p *SessionPlugin) logClosing(cs *closingSession) {
@@ -1640,10 +1729,15 @@ func (p *SessionPlugin) writeSessionReport(ctx context.Context, cs *closingSessi
 		return nil
 	}
 	session.mutex.RLock()
-	empty := session.countLocked() == 0
+	// By size: a session taken from disk does not count the lines of its spool.
+	empty := len(session.pending) == 0 && (session.spool == nil || session.spool.size() == 0)
+	end, parked := session.EndTime, session.parked
 	session.mutex.RUnlock()
 	if empty {
 		return nil
+	}
+	if end.IsZero() {
+		end = p.nowTime()
 	}
 	reports := session.reports(ctx)
 	var (
@@ -1662,7 +1756,7 @@ func (p *SessionPlugin) writeSessionReport(ctx context.Context, cs *closingSessi
 		generated, err := p.hcc.GenerateReport(ctx, datamodel.ScanContext{
 			ScanID: fmt.Sprintf("session-%s-%d", session.ID, session.StartTime.Unix()),
 			Start:  session.StartTime,
-			End:    p.nowTime(),
+			End:    end,
 		}, reports)
 		if err != nil {
 			return fmt.Errorf("failed to generate session report: %w", err)
@@ -1721,12 +1815,26 @@ func (p *SessionPlugin) writeSessionReport(ctx context.Context, cs *closingSessi
 		)
 	}
 	if err := errors.Join(errs...); err != nil {
+		if len(errs) < len(targets) {
+			session.mutex.Lock()
+			metaErr := session.saveMetaLocked(cs.written)
+			session.mutex.Unlock()
+			if metaErr != nil {
+				p.logger.Warn("cannot record the report files written in the meta of a session", slog.String(sessionIDLogKey, session.ID), slog.String("error", metaErr.Error()))
+			}
+		}
 		return err
 	}
 	if src == viaGenerator {
 		p.resolveEvent(ctx, &p.fallback, fallbackEvent, "session reports are generated again")
 	}
 	p.resolveEvent(ctx, &p.lost, lostEvent, "session reports are written again")
+	if cs.recovered {
+		p.recoveredWritten.Store(true)
+	}
+	if parked && p.parkedLeft.Add(-1) <= 0 {
+		p.resolveEvent(ctx, &p.parked, pendingEvent, parkedWritten)
+	}
 	return nil
 }
 

@@ -14,7 +14,7 @@ import (
 )
 
 func TestSessionPlugin_ignoresWorkDir(t *testing.T) {
-	const root = "/srv/in"
+	root := filepath.Join(t.TempDir(), "in")
 	plugin := &SessionPlugin{}
 	hcc := newMockHCC(t)
 	hcc.WorkDir = root + "/tmp/gmhost-abc"
@@ -37,8 +37,8 @@ func TestSessionPlugin_ignoresWorkDir(t *testing.T) {
 		{"work dir itself", root + "/tmp/gmhost-abc", ""},
 		{"sibling with the same prefix", root + "/tmp/gmhost-abcd/a.txt", "tmp"},
 		{"folder named ..x stays in its session", root + "/..x/a.txt", "..x"},
-		{"outside root", "/srv/other/a.txt", ""},
-		{"parent of root", "/srv/a.txt", ""},
+		{"outside root", filepath.Dir(root) + "/other/a.txt", ""},
+		{"parent of root", filepath.Dir(root) + "/a.txt", ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -85,9 +85,10 @@ func TestSessionPlugin_InitWarnsWorkDirUnderRoot(t *testing.T) {
 	hcc := newMockHCC(t)
 	hcc.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
 	hcc.ConsoleLogger = slog.New(slog.NewJSONHandler(&console, nil))
-	hcc.WorkDir = "/srv/in/tmp/gmhost-abc"
+	root := filepath.Join(t.TempDir(), "in")
+	hcc.WorkDir = root + "/tmp/gmhost-abc"
 	plugin := &SessionPlugin{}
-	if err := plugin.Init(&Config{ReportTimeout: time.Minute, MaxDuration: 24 * time.Hour, MaxSpoolSize: "1GiB", InflightTimeout: 24 * time.Hour, RootFolder: "/srv/in", Depth: 1, Delay: time.Second}, hcc); err != nil {
+	if err := plugin.Init(&Config{ReportTimeout: time.Minute, MaxDuration: 24 * time.Hour, MaxSpoolSize: "1GiB", InflightTimeout: 24 * time.Hour, RootFolder: root, Depth: 1, Delay: time.Second}, hcc); err != nil {
 		t.Fatalf("Init() error = %v: a work directory under root_folder is only a warning", err)
 	}
 	t.Cleanup(func() {

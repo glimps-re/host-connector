@@ -19,7 +19,7 @@ import (
 	"github.com/glimps-re/host-connector/pkg/plugins"
 )
 
-var allSessionEvents = []string{fallbackEvent, lostEvent, backlogEvent, spoolEvent}
+var allSessionEvents = []string{fallbackEvent, lostEvent, backlogEvent, spoolEvent, pendingEvent}
 
 // recordingNotifier is what the SDK handler sends its events to.
 type recordingNotifier struct {

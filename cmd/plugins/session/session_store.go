@@ -9,7 +9,10 @@ import (
 	"io"
 	"iter"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
+	"syscall"
 
 	"github.com/glimps-re/host-connector/pkg/datamodel"
 )
@@ -133,9 +136,71 @@ func (s *Session) write(line []byte) error {
 		if err != nil {
 			return err
 		}
+		if err = writeMeta(sp.path, sessionMeta{ID: s.ID, Start: s.StartTime}); err != nil {
+			return errors.Join(err, sp.remove())
+		}
 		s.spool = sp
 	}
 	return s.spool.append(line)
+}
+
+// saveMetaLocked writes the meta of the session next to its spool, with the
+// report files already written; s.mutex is held.
+func (s *Session) saveMetaLocked(written map[string]struct{}) error {
+	if s.spool == nil {
+		return nil
+	}
+	return writeMeta(s.spool.path, sessionMeta{ID: s.ID, Start: s.StartTime, End: s.EndTime, Written: slices.Sorted(maps.Keys(written)), Parked: s.parked})
+}
+
+func (s *Session) isParked() bool {
+	s.mutex.RLock()
+	defer s.mutex.RUnlock()
+	return s.parked
+}
+
+// keep writes to the spool file what the session holds in memory (the lines
+// not flushed yet, then the reports in error by file name) and its end to its
+// meta, so that its report is written later; nothing is removed. The fields of
+// the spool are left as they are: a monitor may still read them. parked marks
+// the session as parked; a session parked before stays so.
+func (s *Session) keep(written map[string]struct{}, parked bool) error {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	if s.released {
+		return nil
+	}
+	s.parked = s.parked || parked
+	if s.spool == nil {
+		sp, err := createSpool(s.limits.dir, s.limits.logger)
+		if err != nil {
+			return err
+		}
+		s.spool = sp
+	}
+	data := slices.Clone(s.spool.buf)
+	for _, file := range slices.Sorted(maps.Keys(s.pending)) {
+		line, _, err := encodeLine(s.pending[file].report)
+		if err != nil {
+			return err
+		}
+		data = append(data, line...)
+	}
+	f, err := os.OpenFile(filepath.Clean(s.spool.path), os.O_WRONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return err
+	}
+	// A failed write may have left part of a line past the durable bytes.
+	if err = f.Truncate(s.spool.durable); err == nil {
+		_, err = f.WriteAt(data, s.spool.durable)
+	}
+	if err = errors.Join(err, f.Close()); err != nil {
+		return err
+	}
+	if s.EndTime.IsZero() {
+		s.EndTime = s.nowTime()
+	}
+	return s.saveMetaLocked(written)
 }
 
 func (s *Session) fail(err error) {
@@ -257,16 +322,29 @@ func (s *Session) copyRaw(ctx context.Context, w io.Writer) error {
 func (s *Session) release() error {
 	s.mutex.Lock()
 	defer s.mutex.Unlock()
-	if s.released {
+	if !s.forgetLocked() || s.spool == nil {
 		return nil
+	}
+	return s.spool.remove()
+}
+
+// forget frees the memory of a session kept on disk: its spool stays.
+func (s *Session) forget() {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	s.forgetLocked()
+}
+
+// forgetLocked gives back the memory budget of the session, once: it tells
+// whether this call did; s.mutex is held.
+func (s *Session) forgetLocked() bool {
+	if s.released {
+		return false
 	}
 	s.released = true
 	for file := range s.pending {
 		s.limits.budget.give(s.pending[file].size)
 	}
 	s.pending = nil
-	if s.spool == nil {
-		return nil
-	}
-	return s.spool.remove()
+	return true
 }

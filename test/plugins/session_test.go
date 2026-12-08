@@ -133,7 +133,7 @@ func TestE2E_aStopWritesOneSessionReport(t *testing.T) {
 // spoolFiles lists the spool files of the open sessions.
 func spoolFiles(t *testing.T, in *harness.Instance) []string {
 	t.Helper()
-	return harness.GlobOne(t, filepath.Join(in.Work, "gmhost-*", datamodel.SessionSpoolDir, "*"+datamodel.SessionSpoolExt))
+	return harness.GlobOne(t, filepath.Join(in.Work, ".gmhost-sessions", "gmhost-*", "*"+datamodel.SessionSpoolExt))
 }
 
 // The reports of an open session wait on disk, in a private file; a
@@ -385,7 +385,7 @@ func TestE2E_aForcedCloseWritesItsReportAndLosesNoFile(t *testing.T) {
 			in.WaitFor(t, "the first file to be delivered", func() bool { return in.InOutput("first.txt") })
 			if tt.breakSpool {
 				in.WaitFor(t, "the report of the first session", func() bool { return in.ReportCount() == 1 })
-				dirs := harness.GlobOne(t, filepath.Join(in.Work, "gmhost-*", datamodel.SessionSpoolDir))
+				dirs := harness.GlobOne(t, filepath.Join(in.Work, ".gmhost-sessions", "gmhost-*"))
 				if len(dirs) != 1 {
 					t.Fatalf("spool folders = %v, want one", dirs)
 				}
@@ -484,10 +484,10 @@ func TestE2E_aFileWaitingForARetryDoesNotHoldItsSession(t *testing.T) {
 	}
 }
 
-// The spool of a session open when the connector crashed is not
-// recovered: the next start removes it, and the work directory of the dead run
-// goes with it.
-func TestE2E_theSpoolOfACrashedRunIsRemoved(t *testing.T) {
+// The spool of a session open when the connector crashed is recovered: the
+// next start writes its report and removes it, and the work directory of the
+// dead run is removed.
+func TestE2E_theSpoolOfACrashedRunIsRecovered(t *testing.T) {
 	tests := []struct {
 		name    string
 		content []byte
@@ -498,7 +498,6 @@ func TestE2E_theSpoolOfACrashedRunIsRemoved(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			gm := gmalware.New(t)
 			in := harness.Start(t, gm, harness.Options{Plugins: map[string]map[string]any{"session": {"delay": "1h"}}})
-			in.Expect.CrashLost(tt.content)
 			in.Drop(t, "a.txt", tt.content)
 			in.WaitFor(t, "the delivery", func() bool { return in.InOutput("a.txt") })
 			in.WaitFor(t, "the spool of the open session", func() bool { return len(spoolFiles(t, in)) == 1 })
@@ -509,8 +508,79 @@ func TestE2E_theSpoolOfACrashedRunIsRemoved(t *testing.T) {
 					t.Errorf("the work directory of the crashed run is still there: %s", dir)
 				}
 			}
-			if left := spoolFiles(t, in); len(left) != 0 {
-				t.Errorf("spools left: %v", left)
+			in.WaitFor(t, "the report of the crashed session", func() bool { return in.ReportCount() == 1 })
+			in.WaitFor(t, "the spool of the crashed session to be removed", func() bool { return len(spoolFiles(t, in)) == 0 })
+		})
+	}
+}
+
+// A session whose report cannot be written (the exports read-only) is kept on
+// disk, and its report is written after a restart once the exports are
+// writable again, whether it closed while the connector ran or the stop
+// closed it.
+func TestE2E_aSessionWhoseReportCannotBeWrittenIsWrittenAfterARestart(t *testing.T) {
+	tests := []struct {
+		name    string
+		session map[string]any
+		// parked: the session closes while the connector runs, so its report
+		// fails before the stop; the console gets session-report-pending, then
+		// its resolution once the report is written.
+		parked bool
+	}{
+		{name: "closed while running", session: map[string]any{"delay": "2s"}, parked: true},
+		{name: "closed by the stop", session: map[string]any{"delay": "1h"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if os.Geteuid() == 0 {
+				t.Skip("a read-only folder does not stop root")
+			}
+			gm := gmalware.New(t)
+			in := harness.Start(t, gm, harness.Options{
+				Agent:   true,
+				Plugins: map[string]map[string]any{"session": tt.session},
+			})
+			if err := os.Chmod(in.Export, 0o500); err != nil { //nolint:gosec // G302: the scenario needs read-only exports
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := os.Chmod(in.Export, 0o700); err != nil { //nolint:gosec // G302: restores owner access so t.TempDir can clean it
+					t.Errorf("could not restore %s: %v", in.Export, err)
+				}
+			})
+			content := []byte("tom file of a session whose report cannot be written")
+			in.Drop(t, "a.txt", content)
+			in.WaitFor(t, "the delivery", func() bool { return in.InOutput("a.txt") })
+			if tt.parked {
+				in.WaitFor(t, "the console error session-report-pending", func() bool {
+					return slices.Contains(in.Console.ErrorTypes(), "session-report-pending")
+				})
+				// The console hands the error it holds to the next run, which can
+				// then resolve it (the fake only hands what is seeded).
+				in.Console.SeedUnresolved(map[string]string{"session-report-pending": "raised before the restart"})
+			}
+			if n := in.ReportCount(); n != 0 {
+				t.Fatalf("%d session reports with read-only exports, want none", n)
+			}
+
+			in.Stop(t)
+			if err := os.Chmod(in.Export, 0o700); err != nil { //nolint:gosec // G302: the exports are writable again
+				t.Fatal(err)
+			}
+			// The connector is stopped: this only starts it again.
+			in.CrashAndRestart(t)
+
+			in.WaitFor(t, "the report of the session", func() bool { return len(in.ReportsOf(t, content)) > 0 })
+			if entries := in.ReportsOf(t, content); len(entries) != 1 {
+				t.Errorf("%d report entries name the file, want exactly one", len(entries))
+			}
+			if tt.parked {
+				in.WaitFor(t, "the resolution of session-report-pending", func() bool {
+					return slices.Contains(in.Console.ResolvedTypes(), "session-report-pending")
+				})
+			}
+			if slices.Contains(in.Console.ErrorTypes(), "session-report-lost") {
+				t.Error("the console got session-report-lost: the session was kept, not lost")
 			}
 		})
 	}

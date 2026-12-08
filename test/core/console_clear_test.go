@@ -21,7 +21,7 @@ const (
 	pollMargin    = 500 * time.Millisecond
 )
 
-var sessionErrorTypes = []string{"session-report-fallback", "session-report-lost", "session-report-backlog", "session-spool-error"}
+var sessionErrorTypes = []string{"session-report-fallback", "session-report-lost", "session-report-backlog", "session-spool-error", "session-report-pending"}
 
 // resolvedAt records when each error type was first seen resolved.
 type resolvedAt map[string]time.Time

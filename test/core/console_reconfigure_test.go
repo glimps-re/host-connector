@@ -64,7 +64,7 @@ func pushAndTime(t *testing.T, in *harness.Instance, action string, limit time.D
 }
 
 type stopSummary struct {
-	Sessions, Written, Failures int
+	Sessions, Written, Kept, Failures int
 }
 
 // lastStopSummary reads the last "sessions closed at stop" line of the log.
@@ -74,10 +74,11 @@ func lastStopSummary(in *harness.Instance) (s stopSummary, found bool) {
 			Msg      string `json:"msg"`
 			Sessions int    `json:"sessions"`
 			Written  int    `json:"reports_written"`
+			Kept     int    `json:"kept"`
 			Failures int    `json:"failures"`
 		}
 		if json.Unmarshal([]byte(line), &l) == nil && l.Msg == "sessions closed at stop" {
-			s, found = stopSummary{l.Sessions, l.Written, l.Failures}, true
+			s, found = stopSummary{l.Sessions, l.Written, l.Kept, l.Failures}, true
 		}
 	}
 	return s, found
@@ -147,7 +148,7 @@ func pushAcked(t *testing.T, in *harness.Instance, action string) {
 // reconfigureUnderLoad opens sessionUsers sessions, queues queuedPerOne files
 // per session behind a slow service, pushes update-config and checks what a
 // bounded reconfiguration owes: an acknowledgement within shutdown_timeout +
-// 3 s, every session written or counted lost and logged, no fallback event for
+// 3 s, every session written, kept or counted lost and logged, no fallback event for
 // what the stop cut, and every cut file analyzed again without prescan.
 //
 // The files it drops are declared lost by crash: a session the stop could not
@@ -188,15 +189,16 @@ func reconfigureUnderLoad(t *testing.T, gm *gmalware.GMalware, in *harness.Insta
 	if summary.Sessions < sessionUsers {
 		t.Errorf("%d sessions closed, want at least %d", summary.Sessions, sessionUsers)
 	}
-	if summary.Written+summary.Failures != summary.Sessions {
-		t.Errorf("written %d + failures %d != sessions %d: a session is neither written nor counted lost", summary.Written, summary.Failures, summary.Sessions)
+	if summary.Written+summary.Kept+summary.Failures != summary.Sessions {
+		t.Errorf("written %d + kept %d + failures %d != sessions %d: a session is neither written, kept nor counted lost", summary.Written, summary.Kept, summary.Failures, summary.Sessions)
 	}
 	var onDisk int
 	for _, u := range users {
 		onDisk += len(reportsOf(t, in, u))
 	}
-	if onDisk != summary.Written {
-		t.Errorf("%d session reports on disk, %d reported written", onDisk, summary.Written)
+	// The kept sessions are written once the plugin is opened again.
+	if onDisk < summary.Written || onDisk > summary.Written+summary.Kept {
+		t.Errorf("%d session reports on disk, %d reported written and %d kept", onDisk, summary.Written, summary.Kept)
 	}
 	losses := strings.Count(in.Stderr.String(), " is lost: ")
 	if losses < summary.Failures {

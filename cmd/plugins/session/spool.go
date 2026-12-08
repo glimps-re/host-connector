@@ -157,13 +157,17 @@ type spoolReader struct {
 
 func (r *spoolReader) Close() error { return r.closer.Close() }
 
-// remove deletes the spool file; a missing file is not an error. It touches no
-// field: a generator may still be reading when a session is declared lost.
+// remove deletes the spool file and its meta; a missing file is not an error.
+// It touches no field: a generator may still be reading when a session is
+// declared lost.
 func (s *spool) remove() error {
-	if err := os.Remove(s.path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+	var errs []error
+	for _, path := range []string{s.path, metaPath(s.path)} {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, err)
+		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // reports yields the reports of the spool, in the order they were added. The

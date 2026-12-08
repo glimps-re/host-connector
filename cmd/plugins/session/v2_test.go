@@ -98,9 +98,9 @@ func TestSession_aVeryLongFolderNameStillGetsItsReport(t *testing.T) {
 	}
 }
 
-// A report that cannot be written by any means is said, once, and given up: the
-// session is not regenerated at every tick for ever.
-func TestSession_aReportThatCannotBeWrittenIsLostLoudlyAndNotRetriedForEver(t *testing.T) {
+// A report that cannot be written by any means is said, once, and kept on disk:
+// the session is not regenerated at every tick for ever.
+func TestSession_aReportThatCannotBeWrittenIsKeptLoudlyAndNotRetriedForEver(t *testing.T) {
 	f := newRetention(t, Config{ReportRetries: 1})
 	var calls atomic.Int32
 	f.hcc.GenerateReportFunc = func(ctx context.Context, sc datamodel.ScanContext, r iter.Seq2[datamodel.Report, error]) (plugins.GeneratedReport, error) {
@@ -116,13 +116,13 @@ func TestSession_aReportThatCannotBeWrittenIsLostLoudlyAndNotRetriedForEver(t *t
 		f.p.checkAndCloseSessions(f.p.baseCtx())
 	}
 	if len(f.p.closing) != 0 {
-		t.Errorf("closing = %d, want the lost session given up", len(f.p.closing))
+		t.Errorf("closing = %d, want the kept session out of memory", len(f.p.closing))
 	}
-	if got := f.events(lostEvent); got != 1 {
-		t.Errorf("lost events = %d, want exactly one, naming the session", got)
+	if got := f.events(pendingEvent); got != 1 {
+		t.Errorf("pending events = %d, want exactly one", got)
 	}
 	if n := calls.Load(); n > 2 {
-		t.Errorf("the generator ran %d times: a lost report is not retried", n)
+		t.Errorf("the generator ran %d times: a kept report is not retried at every tick", n)
 	}
 }
 
@@ -136,7 +136,7 @@ func TestSession_closeDuringAnAttemptOfTheMonitorLosesNoReport(t *testing.T) {
 		f.ready(u)
 	}
 	f.clock.advance(2 * time.Minute)
-	go f.p.sessionMonitor(f.p.runCtx, f.p.stop, f.p.done, f.p.runGeneration())
+	go f.p.sessionMonitor(f.p.runCtx, f.p.stop, f.p.done, f.p.runGeneration(), false)
 	waitFor(t, 5*time.Second, func() bool {
 		f.p.closeMu.Lock()
 		defer f.p.closeMu.Unlock()
@@ -502,6 +502,13 @@ func lostCount(logs, id string) int {
 	return strings.Count(logs, `session \"`+id+`\" is lost`)
 }
 
+// keptIn tells whether the logs say the session is kept on disk.
+func keptIn(logs, id string) bool { return keptCount(logs, id) > 0 }
+
+func keptCount(logs, id string) int {
+	return strings.Count(logs, `session \"`+id+`\" is kept on disk`)
+}
+
 // takeHeld makes the sessions of the fixture the batch of a monitor at work.
 func takeHeld(f *retentionFixture) *heldBatch {
 	f.p.mutex.Lock()
@@ -540,7 +547,7 @@ func TestSession_closeWithASlowMonitorStillWritesTheFallbacks(t *testing.T) {
 	}
 }
 
-func TestSession_closeWithAMonitorThatNeverReturnsLosesItsSessionsByName(t *testing.T) {
+func TestSession_closeWithAMonitorThatNeverReturnsKeepsItsSessionsByName(t *testing.T) {
 	f := newRetention(t, Config{})
 	f.hcc.GenerateReportFunc = blockedGenerator
 	f.ready("tom")
@@ -559,23 +566,23 @@ func TestSession_closeWithAMonitorThatNeverReturnsLosesItsSessionsByName(t *test
 	}
 	logs := f.logs.String()
 	for _, id := range []string{"tom", "jerry"} {
-		if !lostIn(logs, id) {
-			t.Errorf("%s is not named as lost: %s", id, logs)
+		if !keptIn(logs, id) {
+			t.Errorf("%s is not named as kept: %s", id, logs)
 		}
 	}
-	if !strings.Contains(logs, "did not end in time") || !strings.Contains(logs, "failures=2") || !strings.Contains(logs, "sessions=3") {
+	if !strings.Contains(logs, "did not end in time") || !strings.Contains(logs, "kept=2") || !strings.Contains(logs, "sessions=3") {
 		t.Errorf("no warning or summary with the held sessions: %s", logs)
 	}
 	if got := f.reports(t); len(got) != 1 {
 		t.Errorf("reports = %v, want the one session the monitor did not hold", got)
 	}
-	if n := f.events(lostEvent); n != 1 {
-		t.Errorf("lost events = %d, want one for all", n)
+	if n := f.events(lostEvent); n != 0 {
+		t.Errorf("lost events = %d, want none", n)
 	}
 	if n := f.p.putBack(t.Context(), held, held.sessions); n != 0 {
 		t.Errorf("a late monitor parked %d sessions", n)
 	}
-	if lostCount(f.logs.String(), "tom") != 1 {
+	if keptCount(f.logs.String(), "tom") != 1 {
 		t.Errorf("tom reported twice: %s", f.logs.String())
 	}
 }
@@ -613,14 +620,14 @@ func TestSession_aPutBackRacingTheHandOverReportsEachSessionOnce(t *testing.T) {
 		wg.Go(func() { f.p.putBack(t.Context(), held, held.sessions) })
 		f.p.closeAllSessions(t.Context(), t.Context())
 		wg.Wait()
-		written, lost := len(f.reports(t)), lostCount(f.logs.String(), "tom")
-		if written+lost != 1 {
-			t.Fatalf("tom written %d times and lost %d times, want exactly one: %s", written, lost, f.logs.String())
+		written, kept := len(f.reports(t)), keptCount(f.logs.String(), "tom")
+		if written+kept != 1 {
+			t.Fatalf("tom written %d times and kept %d times, want exactly one: %s", written, kept, f.logs.String())
 		}
 	}
 }
 
-func TestSession_theSessionsNotAttemptedAreAllNamedAndNotifiedOnce(t *testing.T) {
+func TestSession_theSessionsNotAttemptedAreAllNamedAndKept(t *testing.T) {
 	f := newRetention(t, Config{})
 	f.hcc.GenerateReportFunc = blockedGenerator
 	f.hcc.NotifyErrorFunc = func(ctx context.Context, key string, _ error) {
@@ -641,19 +648,19 @@ func TestSession_theSessionsNotAttemptedAreAllNamedAndNotifiedOnce(t *testing.T)
 		t.Errorf("closing took %v with a notification that never ends, over the grace", took)
 	}
 	for _, id := range ids {
-		if !lostIn(f.logs.String(), id) {
+		if !keptIn(f.logs.String(), id) {
 			t.Errorf("%s is not named: %s", id, f.logs.String())
 		}
 	}
 	if !strings.Contains(f.logs.String(), "sessions not attempted") || !strings.Contains(f.logs.String(), "sessions=5") {
 		t.Errorf("no warning with the count: %s", f.logs.String())
 	}
-	if n := f.events(lostEvent); n != 1 {
-		t.Errorf("lost events = %d, want 1", n)
+	if n := f.events(lostEvent); n != 0 {
+		t.Errorf("lost events = %d, want none", n)
 	}
 }
 
-func TestSession_aStopThatEndsAfterTheFirstReportLosesTheOthers(t *testing.T) {
+func TestSession_aStopThatEndsAfterTheFirstReportKeepsTheOthers(t *testing.T) {
 	f := newRetention(t, Config{})
 	over, cancel := context.WithCancel(t.Context())
 	var first atomic.Bool
@@ -673,17 +680,17 @@ func TestSession_aStopThatEndsAfterTheFirstReportLosesTheOthers(t *testing.T) {
 	if !strings.Contains(f.logs.String(), "sessions=2") || !strings.Contains(f.logs.String(), "reports_written=1") {
 		t.Errorf("no warning with the 2 sessions not attempted: %s", f.logs.String())
 	}
-	lostNames := 0
+	keptNames := 0
 	for _, id := range []string{"s1", "s2", "s3"} {
-		if lostIn(f.logs.String(), id) {
-			lostNames++
+		if keptIn(f.logs.String(), id) {
+			keptNames++
 		}
 	}
-	if lostNames != 2 {
-		t.Errorf("%d sessions named as lost, want 2: %s", lostNames, f.logs.String())
+	if keptNames != 2 {
+		t.Errorf("%d sessions named as kept, want 2: %s", keptNames, f.logs.String())
 	}
-	if n := f.events(lostEvent); n != 1 {
-		t.Errorf("lost events = %d, want one for the 2 sessions", n)
+	if n := f.events(lostEvent); n != 0 {
+		t.Errorf("lost events = %d, want none", n)
 	}
 }
 
@@ -710,7 +717,7 @@ func TestSession_closeExpiredWithASlowMonitorWritesTheFallbackInTheGrace(t *test
 	}
 }
 
-func TestSession_closeLosesOnlyWhatTheMonitorStillHolds(t *testing.T) {
+func TestSession_closeKeepsOnlyWhatTheMonitorStillHolds(t *testing.T) {
 	f := newRetention(t, Config{})
 	f.hcc.GenerateReportFunc = workingGenerator
 	for _, id := range []string{"s1", "s2", "s3"} {
@@ -729,23 +736,23 @@ func TestSession_closeLosesOnlyWhatTheMonitorStillHolds(t *testing.T) {
 		t.Fatal(err)
 	}
 	logs := f.logs.String()
-	if lostIn(logs, first.session.ID) {
-		t.Errorf("%s was written but is named as lost: %s", first.session.ID, logs)
+	if keptIn(logs, first.session.ID) {
+		t.Errorf("%s was written but is named as kept: %s", first.session.ID, logs)
 	}
 	for _, cs := range held.sessions[1:] {
-		if !lostIn(logs, cs.session.ID) {
-			t.Errorf("%s is held and not named as lost: %s", cs.session.ID, logs)
+		if !keptIn(logs, cs.session.ID) {
+			t.Errorf("%s is held and not named as kept: %s", cs.session.ID, logs)
 		}
 	}
 	if got := f.reports(t); len(got) != 1 {
 		t.Errorf("reports = %v, want the one written before the stop", got)
 	}
-	if !strings.Contains(logs, "failures=2") {
+	if !strings.Contains(logs, "kept=2") {
 		t.Errorf("the summary does not count the 2 held sessions: %s", logs)
 	}
 }
 
-func TestSession_aBatchTakenAfterTheStopIsLostCountedAndNotifiedOnce(t *testing.T) {
+func TestSession_aBatchTakenAfterTheStopIsKeptCountedAndNotifiedOnce(t *testing.T) {
 	f := newRetention(t, Config{})
 	f.hcc.GenerateReportFunc = blockedGenerator
 	f.p.closeAllSessions(t.Context(), t.Context())
@@ -756,11 +763,11 @@ func TestSession_aBatchTakenAfterTheStopIsLostCountedAndNotifiedOnce(t *testing.
 	late := takeHeld(f)
 	f.p.putBack(t.Context(), late, late.sessions)
 	logs := f.logs.String()
-	if !lostIn(logs, "s1") || !lostIn(logs, "s2") || !strings.Contains(logs, "arrived after the stop") {
+	if !keptIn(logs, "s1") || !keptIn(logs, "s2") || !strings.Contains(logs, "arrived after the stop") {
 		t.Errorf("the late sessions are not named and counted: %s", logs)
 	}
-	if n := f.events(lostEvent); n != 1 {
-		t.Errorf("lost events = %d, want one for both", n)
+	if n := f.events(pendingEvent); n != 1 {
+		t.Errorf("pending events = %d, want one for both", n)
 	}
 }
 
@@ -900,7 +907,7 @@ func TestSession_aFallbackCutByTheStopIsLeftToClose(t *testing.T) {
 	}
 }
 
-func TestSession_aFallbackThatFailsForAnotherReasonIsLostOnceAndNotRetried(t *testing.T) {
+func TestSession_aFallbackThatFailsForAnotherReasonIsKeptOnceAndNotRetried(t *testing.T) {
 	for range 20 {
 		f, held, cs := attemptFixture(t)
 		prev := closeReportFile
@@ -913,17 +920,17 @@ func TestSession_aFallbackThatFailsForAnotherReasonIsLostOnceAndNotRetried(t *te
 			return file.Close()
 		}
 		if !f.p.attempt(t.Context(), cs) {
-			t.Fatal("a session lost for good is done")
+			t.Fatal("a session kept on disk is done")
 		}
 		monitorGivesBack(t, f, held, cs, true)
-		if n := lostCount(f.logs.String(), "tom"); n != 1 {
-			t.Fatalf("tom named lost %d times, want once: %s", n, f.logs.String())
+		if n := keptCount(f.logs.String(), "tom"); n != 1 {
+			t.Fatalf("tom named kept %d times, want once: %s", n, f.logs.String())
 		}
-		if n := f.events(lostEvent); n != 1 {
-			t.Fatalf("lost events = %d, want 1", n)
+		if n := f.events(pendingEvent); n != 1 {
+			t.Fatalf("pending events = %d, want 1", n)
 		}
 		if got := f.reports(t); len(got) != 0 {
-			t.Fatalf("reports = %v, want none: Close must not retry a session lost for good", got)
+			t.Fatalf("reports = %v, want none: Close must not retry a session kept on disk", got)
 		}
 	}
 }
@@ -943,7 +950,7 @@ func (p *SessionPlugin) baseCtx() context.Context {
 
 // A monitor that outlived a Close with a deadline and returns after the plugin
 // was started again parks nothing in the new run, and its batch, which Close
-// reported lost, is not reported twice.
+// kept on disk, is not kept twice.
 func TestSession_aMonitorOfAnEarlierRunParksNothingInTheNewOne(t *testing.T) {
 	for range 5 {
 		f := newRetention(t, Config{})
@@ -956,8 +963,8 @@ func TestSession_aMonitorOfAnEarlierRunParksNothingInTheNewOne(t *testing.T) {
 			t.Fatal(err)
 		}
 		cancel()
-		if n := lostCount(f.logs.String(), "tom"); n != 1 {
-			t.Fatalf("tom named lost %d times by Close, want once: %s", n, f.logs.String())
+		if n := keptCount(f.logs.String(), "tom"); n != 1 {
+			t.Fatalf("tom named kept %d times by Close, want once: %s", n, f.logs.String())
 		}
 		f.p.resetRun()
 		f.p.putBack(t.Context(), held, held.sessions)
@@ -967,13 +974,13 @@ func TestSession_aMonitorOfAnEarlierRunParksNothingInTheNewOne(t *testing.T) {
 		if parked != 0 {
 			t.Fatalf("the old monitor parked %d sessions in the new run", parked)
 		}
-		if n := lostCount(f.logs.String(), "tom"); n != 1 {
-			t.Fatalf("tom named lost %d times, want once: %s", n, f.logs.String())
+		if n := keptCount(f.logs.String(), "tom"); n != 1 {
+			t.Fatalf("tom named kept %d times, want once: %s", n, f.logs.String())
 		}
 	}
 }
 
-// A batch of an earlier run that Close did not take is a late loss too: logged,
+// A batch of an earlier run that Close did not take is kept on disk too: logged,
 // counted and notified, never parked in the new run.
 func TestSession_anUntakenBatchOfAnEarlierRunIsLateNotParked(t *testing.T) {
 	f := newRetention(t, Config{})
@@ -987,11 +994,11 @@ func TestSession_anUntakenBatchOfAnEarlierRunIsLateNotParked(t *testing.T) {
 	if parked != 0 {
 		t.Fatalf("parked %d sessions of an earlier run", parked)
 	}
-	if !lostIn(f.logs.String(), "tom") || !strings.Contains(f.logs.String(), "arrived after the stop") {
+	if !keptIn(f.logs.String(), "tom") || !strings.Contains(f.logs.String(), "arrived after the stop") {
 		t.Errorf("the late batch is not logged and counted: %s", f.logs.String())
 	}
-	if n := f.events(lostEvent); n != 1 {
-		t.Errorf("lost events = %d, want one", n)
+	if n := f.events(pendingEvent); n != 1 {
+		t.Errorf("pending events = %d, want one", n)
 	}
 }
 
@@ -1001,7 +1008,7 @@ func TestSession_theMonitorOfAnEarlierRunEndsWithItsOwnChannels(t *testing.T) {
 	f := newRetention(t, Config{RemoveEmptyDirs: true})
 	f.p.tickEvery = time.Millisecond
 	oldStop, oldDone, oldCtx := f.p.stop, f.p.done, f.p.runCtx
-	go f.p.sessionMonitor(oldCtx, oldStop, oldDone, f.p.runGeneration())
+	go f.p.sessionMonitor(oldCtx, oldStop, oldDone, f.p.runGeneration(), false)
 	f.p.resetRun()
 	close(oldStop)
 	select {
@@ -1104,7 +1111,15 @@ func TestSession_initWaitsForThePreviousRunAndFailsIfItIsStuck(t *testing.T) {
 		t.Fatalf("Init after the previous run ended = %v", err)
 	}
 	p.closeMu.Lock()
-	known, parked, held, stopping := len(p.known), len(p.closing), p.held, p.stopping
+	// A session the old run kept on disk comes back recovered: that is not
+	// carried over.
+	parked := 0
+	for _, cs := range p.closing {
+		if !cs.recovered {
+			parked++
+		}
+	}
+	known, held, stopping := len(p.known), p.held, p.stopping
 	p.closeMu.Unlock()
 	if known != 0 || parked != 0 || held != nil || stopping {
 		t.Errorf("the new run carries the old one: known %d, closing %d, held %v, stopping %v", known, parked, held, stopping)

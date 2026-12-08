@@ -29,7 +29,7 @@ func (f *retentionFixture) deposit(user, name string) string {
 
 func (f *retentionFixture) spoolFiles(t *testing.T) []string {
 	t.Helper()
-	files, err := filepath.Glob(filepath.Join(f.p.workDir, datamodel.SessionSpoolDir, "*.jsonl"))
+	files, err := filepath.Glob(filepath.Join(f.p.spoolDir(), "*.jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -441,6 +441,10 @@ type Connector struct {
 	extractChan  chan archiveToAnalyze
 	analysisChan chan fileToAnalyze
 
+	busyDispatch atomic.Int32
+	busyExtract  atomic.Int32
+	busyAnalysis atomic.Int32
+
 	action                 Action
 	archiveStatus          *archiveStatusHandler
 	loadedPlugins          []plugins.Plugin
@@ -578,7 +582,27 @@ func (c *Connector) Start() (err error) {
 	for range c.config.ExtractWorkers {
 		c.extractWg.Go(func() { c.extractWorker() })
 	}
+	go c.logBusyWorkers()
 	return
+}
+
+const busyWorkersLogPeriod = 30 * time.Second
+
+func (c *Connector) logBusyWorkers() {
+	ticker := time.NewTicker(busyWorkersLogPeriod)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-c.stopWorker:
+			return
+		case <-ticker.C:
+			logger.Debug("busy workers",
+				slog.Int("dispatch_busy", int(c.busyDispatch.Load())), slog.Int("dispatch_workers", c.config.Workers), slog.Int("dispatch_queue", len(c.dispatchChan)),
+				slog.Int("extract_busy", int(c.busyExtract.Load())), slog.Int("extract_workers", c.config.ExtractWorkers), slog.Int("extract_queue", len(c.extractChan)),
+				slog.Int("analysis_busy", int(c.busyAnalysis.Load())), slog.Int("analysis_workers", c.config.Workers), slog.Int("analysis_queue", len(c.analysisChan)),
+			)
+		}
+	}
 }
 
 // ExtractFile can be used to override xtract.ExtractFile method
@@ -1013,7 +1037,9 @@ func (c *Connector) dispatchWorker() {
 			c.drainQueues()
 			return
 		case sub := <-c.dispatchChan:
+			c.busyDispatch.Add(1)
 			c.dispatchFile(sub)
+			c.busyDispatch.Add(-1)
 		}
 	}
 }
@@ -1028,7 +1054,10 @@ func (c *Connector) extractWorker() {
 			return
 		case archive := <-c.extractChan:
 			archiveLogger := logger.With(slog.String("file", archive.location))
-			if err := c.tryExtract(archive); err != nil {
+			c.busyExtract.Add(1)
+			err := c.tryExtract(archive)
+			c.busyExtract.Add(-1)
+			if err != nil {
 				if errors.Is(err, errAbandonedInFlight) {
 					// Members are still in flight: the last of them ends the archive and
 					// the file, with its detection or with the retry.
@@ -1071,7 +1100,9 @@ func (c *Connector) analysisWorker() {
 			c.drainQueues()
 			return
 		case input := <-c.analysisChan:
+			c.busyAnalysis.Add(1)
 			c.processFile(input)
+			c.busyAnalysis.Add(-1)
 		}
 	}
 }

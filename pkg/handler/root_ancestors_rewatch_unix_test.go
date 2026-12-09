@@ -39,7 +39,7 @@ func TestMonitor_rootBackUnderAnUnsafeAncestorStaysLostWithAWarning(t *testing.T
 	f.m = m
 
 	f.removeRoot(t)
-	if err := os.Chmod(share, groupSharedMode); err != nil {
+	if err := os.Chmod(share, groupSharedMode); err != nil { //nolint:gosec // G302: the loose mode is the case under test
 		t.Fatal(err)
 	}
 	if err := os.Mkdir(f.root, privateMode); err != nil {
@@ -73,7 +73,7 @@ func TestMonitor_rootBackUnderAnUnsafeAncestorStaysLostWithAWarning(t *testing.T
 		}
 	}
 
-	if err := os.Chmod(share, privateMode); err != nil {
+	if err := os.Chmod(share, privateMode); err != nil { //nolint:gosec // G302: a folder needs its execute bit to be used
 		t.Fatal(err)
 	}
 	f.waitBack(t)

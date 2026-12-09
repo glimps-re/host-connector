@@ -167,14 +167,14 @@ func TestReadPluginsConfig_unsafeFileRefused(t *testing.T) {
 		t.Skip("the ownership rules differ for root")
 	}
 	dir := t.TempDir()
-	if err := os.Chmod(dir, modeOwnerOnly); err != nil {
+	if err := os.Chmod(dir, modeOwnerOnly); err != nil { //nolint:gosec // G302: a folder needs its execute bit to be used
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "plugins.yml")
 	if err := os.WriteFile(path, []byte("fake:\n  file: /x/fake.so\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(path, modeWritableByOthersPlugins); err != nil {
+	if err := os.Chmod(path, modeWritableByOthersPlugins); err != nil { //nolint:gosec // G302: the loose mode is the case under test
 		t.Fatal(err)
 	}
 	if _, err := readPluginsConfig(path); err == nil {

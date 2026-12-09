@@ -27,7 +27,7 @@ const privateMode os.FileMode = 0o700
 func Base(t testing.TB, check func(path string) error) string {
 	t.Helper()
 	base := t.TempDir()
-	if err := os.Chmod(base, privateMode); err != nil {
+	if err := os.Chmod(base, privateMode); err != nil { //nolint:gosec // G302: a folder needs its execute bit to be used
 		t.Fatal(err)
 	}
 	first := check(filepath.Join(base, "probe"))

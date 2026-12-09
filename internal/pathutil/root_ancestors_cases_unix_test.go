@@ -91,7 +91,7 @@ func TestCheckRootAncestors_relativePath(t *testing.T) {
 	base := trustedtest.Base(t, CheckRootAncestors)
 	share := mkdirAllMode(t, privateMode, base, "share")
 	mkdirs(t, filepath.Join(share, "in"), filepath.Join(share, "dept", "in"))
-	if err := os.Chmod(share, groupWritable); err != nil {
+	if err := os.Chmod(share, groupWritable); err != nil { //nolint:gosec // G302: the loose mode is the case under test
 		t.Fatal(err)
 	}
 	t.Chdir(base)

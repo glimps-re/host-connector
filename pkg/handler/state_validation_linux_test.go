@@ -129,7 +129,7 @@ func TestOpenState_locationAndRights(t *testing.T) {
 			if err := os.WriteFile(path, nil, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Chmod(path, worldWritable); err != nil {
+			if err := os.Chmod(path, worldWritable); err != nil { //nolint:gosec // G302: the loose mode is the case under test
 				t.Fatal(err)
 			}
 			return path

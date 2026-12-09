@@ -436,7 +436,7 @@ func TestNewMonitorHandoff_keptRootIsNotWalkedAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if err := os.Chmod(locked, ownerRWX); err != nil {
+		if err := os.Chmod(locked, ownerRWX); err != nil { //nolint:gosec // G302: restores owner access so t.TempDir can clean it
 			t.Error(err)
 		}
 	})
@@ -816,7 +816,7 @@ func TestNewMonitorHandoff_rootWithoutIdentityIsWalkedAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if err := os.Chmod(locked, ownerRWX); err != nil {
+		if err := os.Chmod(locked, ownerRWX); err != nil { //nolint:gosec // G302: restores owner access so t.TempDir can clean it
 			t.Error(err)
 		}
 	})

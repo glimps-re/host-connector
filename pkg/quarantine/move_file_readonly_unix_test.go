@@ -19,11 +19,11 @@ func TestMoveFile_CrossDeviceSourceNotRemovableLeavesNoCopy(t *testing.T) {
 	if err := os.WriteFile(src, []byte("content"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(srcDir, readOnlyDir); err != nil {
+	if err := os.Chmod(srcDir, readOnlyDir); err != nil { //nolint:gosec // G302: a read-only folder is the case under test
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if err := os.Chmod(srcDir, writableDir); err != nil {
+		if err := os.Chmod(srcDir, writableDir); err != nil { //nolint:gosec // G302: restores owner access so t.TempDir can clean it
 			t.Error(err)
 		}
 	})

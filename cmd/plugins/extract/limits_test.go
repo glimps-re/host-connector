@@ -488,11 +488,15 @@ func TestGuard_unreadableOutputIsABreach(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(sub, "f"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	info, err := os.Stat(sub)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Chmod(sub, 0); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if err := os.Chmod(sub, modeScript); err != nil {
+		if err := os.Chmod(sub, info.Mode().Perm()); err != nil {
 			t.Error(err)
 		}
 	})

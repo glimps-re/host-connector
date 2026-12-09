@@ -126,7 +126,7 @@ func Start(t *testing.T, g *gmalware.GMalware, opt Options) *Instance {
 	root := t.TempDir()
 	// The connector refuses a move destination or an export below a folder
 	// others can write, and t.TempDir follows the umask.
-	if err := os.Chmod(root, privateDir); err != nil {
+	if err := os.Chmod(root, privateDir); err != nil { //nolint:gosec // G302: a folder needs its execute bit to be used
 		t.Fatal(err)
 	}
 	in := &Instance{

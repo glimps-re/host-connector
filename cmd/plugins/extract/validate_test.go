@@ -104,7 +104,7 @@ func TestSevenZipExtractPlugin_unsafeBinaryIsNeverRun(t *testing.T) {
 	if err := os.WriteFile(binary, []byte(script), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(binary, modeWritableByOthers); err != nil {
+	if err := os.Chmod(binary, modeWritableByOthers); err != nil { //nolint:gosec // G302: the loose mode is the case under test
 		t.Fatal(err)
 	}
 	hcc := newMockContext(t)
@@ -132,7 +132,7 @@ func TestSevenZipExtractPlugin_linkedBinaryIsNeverRun(t *testing.T) {
 	if err := os.WriteFile(target, []byte("#!/bin/sh\necho ran > "+witness+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(target, modeExecutableOwner); err != nil {
+	if err := os.Chmod(target, modeExecutableOwner); err != nil { //nolint:gosec // G302: the fake binary must be executable
 		t.Fatal(err)
 	}
 	link := filepath.Join(dir, "7zzs")

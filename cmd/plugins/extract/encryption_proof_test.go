@@ -401,7 +401,7 @@ func recordingWrapper(t *testing.T, target, record string) string {
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(path, modeScript); err != nil {
+	if err := os.Chmod(path, modeScript); err != nil { //nolint:gosec // G302: the fake 7z must be executable
 		t.Fatal(err)
 	}
 	return path

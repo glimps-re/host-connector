@@ -23,14 +23,14 @@ func TestOpenPlugin_refusesAnUnsafeFileBeforeOpeningIt(t *testing.T) {
 		t.Skip("the ownership rules differ for root")
 	}
 	dir := t.TempDir()
-	if err := os.Chmod(dir, modeOwnerOnlyDir); err != nil {
+	if err := os.Chmod(dir, modeOwnerOnlyDir); err != nil { //nolint:gosec // G302: a folder needs its execute bit to be used
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "evil.so")
 	if err := os.WriteFile(path, []byte("not a shared object"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(path, modeWritableByOthersFile); err != nil {
+	if err := os.Chmod(path, modeWritableByOthersFile); err != nil { //nolint:gosec // G302: the loose mode is the case under test
 		t.Fatal(err)
 	}
 	_, err := openPlugin(path)
@@ -41,7 +41,7 @@ func TestOpenPlugin_refusesAnUnsafeFileBeforeOpeningIt(t *testing.T) {
 
 func TestValidationContext_orphanPurge(t *testing.T) {
 	base := t.TempDir()
-	if err := os.Chmod(base, modeOwnerOnlyDir); err != nil {
+	if err := os.Chmod(base, modeOwnerOnlyDir); err != nil { //nolint:gosec // G302: a folder needs its execute bit to be used
 		t.Fatal(err)
 	}
 	live, err := NewValidationContext(base)

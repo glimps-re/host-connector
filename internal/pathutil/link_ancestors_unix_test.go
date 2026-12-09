@@ -133,13 +133,13 @@ func TestAncestorChecksSystemLinkUnderShareAsRoot(t *testing.T) {
 			base := trustedtest.Base(t, c.base)
 			share := filepath.Join(base, "share")
 			path := linkLayouts[0].layout(t, base, share)
-			if err := os.Chmod(filepath.Join(share, "cur"), systemDir); err != nil {
+			if err := os.Chmod(filepath.Join(share, "cur"), systemDir); err != nil { //nolint:gosec // G302: the loose mode is the case under test
 				t.Fatal(err)
 			}
 			if err := c.base(path); err != nil {
 				t.Fatalf("below a root link in a root folder of a private share: %v", err)
 			}
-			if err := os.Chmod(share, openToAll); err != nil {
+			if err := os.Chmod(share, openToAll); err != nil { //nolint:gosec // G302: the loose mode is the case under test
 				t.Fatal(err)
 			}
 			if err := c.base(path); !errors.Is(err, ErrUnsafeAncestor) {
@@ -153,7 +153,7 @@ func TestCheckRootAncestorsSuggestsAFolderDirectlyInTheShare(t *testing.T) {
 	base := trustedtest.Base(t, CheckRootAncestors)
 	share := filepath.Join(base, "share")
 	mkdirs(t, filepath.Join(share, "dept", "in"))
-	if err := os.Chmod(share, groupWritable); err != nil {
+	if err := os.Chmod(share, groupWritable); err != nil { //nolint:gosec // G302: the loose mode is the case under test
 		t.Fatal(err)
 	}
 	err := CheckRootAncestors(filepath.Join(share, "dept", "in"))
@@ -169,7 +169,7 @@ func TestAncestorRefusalOfANonPrintableFolderGivesNoCommand(t *testing.T) {
 	base := trustedtest.Base(t, CheckRootAncestors)
 	share := filepath.Join(base, "sh\nare\x1b[31m")
 	mkdirs(t, filepath.Join(share, "dept", "in"))
-	if err := os.Chmod(share, groupWritable); err != nil {
+	if err := os.Chmod(share, groupWritable); err != nil { //nolint:gosec // G302: the loose mode is the case under test
 		t.Fatal(err)
 	}
 	err := CheckRootAncestors(filepath.Join(share, "dept", "in"))

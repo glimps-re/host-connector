@@ -20,8 +20,9 @@ import (
 	"github.com/glimps-re/host-connector/pkg/plugins"
 )
 
-// Mode of the fake 7z scripts: named constant, the scripts are test fixtures.
-const modeScript os.FileMode = 0o700
+// modeScript is the mode of the fake 7z scripts and of the copied 7z binary:
+// owner read and execute only, nothing writes a fixture once it is in place.
+const modeScript os.FileMode = 0o500
 
 func fakeSevenZip(t *testing.T, body string) *sevenZipExtract {
 	t.Helper()
@@ -29,7 +30,7 @@ func fakeSevenZip(t *testing.T, body string) *sevenZipExtract {
 	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(path, modeScript); err != nil {
+	if err := os.Chmod(path, modeScript); err != nil { //nolint:gosec // G302: the fake 7z must be executable
 		t.Fatal(err)
 	}
 	return &sevenZipExtract{sevenZipPath: path, logger: slog.New(slog.DiscardHandler)}

@@ -7,7 +7,7 @@ require (
 	github.com/dustin/go-humanize v1.0.1
 	github.com/fsnotify/fsnotify v1.10.1
 	github.com/gabriel-vasile/mimetype v1.4.13
-	github.com/glimps-re/connector-integration v0.9.2-0.20261207134453-ce58a96bb2e4
+	github.com/glimps-re/connector-integration v0.10.0
 	github.com/glimps-re/go-gdetect v1.6.6
 	github.com/glimps-re/htmltopdf v0.2.0
 	github.com/glimps-re/rfsnotify v0.2.0

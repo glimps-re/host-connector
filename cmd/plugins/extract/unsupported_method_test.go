@@ -12,9 +12,6 @@ import (
 	"github.com/glimps-re/host-connector/pkg/plugins"
 )
 
-// fakeSevenZipMode is the mode of a fake 7z script: a test fixture.
-const fakeSevenZipMode os.FileMode = 0o700
-
 // "Unsupported Method" and the data errors of an encrypted member only suggest
 // an encryption: 7-Zip says them for a corrupted member, or a compression it does
 // not know. Whole labels count, never what follows them.
@@ -58,7 +55,7 @@ func failingSevenZip(t *testing.T, stderr, encrypted string) *SevenZipExtractPlu
 	if err := os.WriteFile(script, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(script, fakeSevenZipMode); err != nil {
+	if err := os.Chmod(script, modeScript); err != nil { //nolint:gosec // G302: the fake 7z must be executable
 		t.Fatal(err)
 	}
 	logger := slog.New(slog.DiscardHandler)

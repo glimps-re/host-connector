@@ -294,7 +294,7 @@ func sevenZip(t *testing.T) string {
 	if err = out.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err = os.Chmod(bin, modeExecutable); err != nil {
+	if err = os.Chmod(bin, modeExecutable); err != nil { //nolint:gosec // G302: the fake binary must be executable
 		t.Fatal(err)
 	}
 	return bin

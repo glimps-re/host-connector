@@ -25,7 +25,7 @@ func TestMonitor_walkRootUnreadableDirIsPartial(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if err := os.Chmod(locked, ownerRWX); err != nil {
+		if err := os.Chmod(locked, ownerRWX); err != nil { //nolint:gosec // G302: restores owner access so t.TempDir can clean it
 			t.Errorf("could not restore permissions: %v", err)
 		}
 	})
@@ -133,7 +133,7 @@ func TestMonitor_walkRootCapsTheUnreadableList(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() {
-			if err := os.Chmod(dir, ownerRWX); err != nil {
+			if err := os.Chmod(dir, ownerRWX); err != nil { //nolint:gosec // G302: restores owner access so t.TempDir can clean it
 				t.Errorf("could not restore permissions: %v", err)
 			}
 		})

@@ -39,7 +39,7 @@ func TestValidationContext_refusesAnOutputDirOthersCanRedirect(t *testing.T) {
 	if err := os.Mkdir(shared, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(shared, openToAll); err != nil {
+	if err := os.Chmod(shared, openToAll); err != nil { //nolint:gosec // G302: the loose mode is the case under test
 		t.Fatal(err)
 	}
 	for _, refused := range []string{link, filepath.Join(link, "exports"), filepath.Join(shared, "exports")} {

@@ -308,7 +308,7 @@ func TestMonitor_walkRootCapsTheUnreadableFolders(t *testing.T) {
 					t.Fatal(err)
 				}
 				t.Cleanup(func() {
-					if err := os.Chmod(d, ownerRWX); err != nil {
+					if err := os.Chmod(d, ownerRWX); err != nil { //nolint:gosec // G302: restores owner access so t.TempDir can clean it
 						t.Errorf("could not restore %s: %v", d, err)
 					}
 				})

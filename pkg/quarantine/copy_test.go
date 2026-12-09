@@ -329,7 +329,7 @@ func TestCopyVerified_setuidAndSetgidDoNotFollowTheCopy(t *testing.T) {
 		t.Skip("no permission bits")
 	}
 	f := newCopyFixture(t, "program", 0o755)
-	if err := os.Chmod(f.srcPath, 0o755|os.ModeSetuid|os.ModeSetgid); err != nil {
+	if err := os.Chmod(f.srcPath, 0o755|os.ModeSetuid|os.ModeSetgid); err != nil { //nolint:gosec // G302: the loose mode is the case under test
 		t.Fatal(err)
 	}
 	if err := copyVerifiedTo(t.Context(), t, f.src, f.dst("x.bin"), f.staging, shaHex("program")); err != nil {

@@ -292,7 +292,7 @@ func TestMonitor_rootBackButUnwatchableIsWarnedOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if err := os.Chmod(locked, ownerRWX); err != nil {
+		if err := os.Chmod(locked, ownerRWX); err != nil { //nolint:gosec // G302: restores owner access so t.TempDir can clean it
 			t.Error(err)
 		}
 	})
@@ -302,7 +302,7 @@ func TestMonitor_rootBackButUnwatchableIsWarnedOnce(t *testing.T) {
 	if got := f.console.count(slog.LevelWarn, unwatchable); got != 1 {
 		t.Errorf("unwatchable lines = %d, want 1 per loss", got)
 	}
-	if err := os.Chmod(locked, ownerRWX); err != nil {
+	if err := os.Chmod(locked, ownerRWX); err != nil { //nolint:gosec // G302: a folder needs its execute bit to be used
 		t.Fatal(err)
 	}
 	f.waitBack(t)

@@ -27,7 +27,7 @@ func rootUnderOpenGrandparent(t *testing.T) (root, refusal string) {
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(open, openToAll); err != nil {
+	if err := os.Chmod(open, openToAll); err != nil { //nolint:gosec // G302: the loose mode is the case under test
 		t.Fatal(err)
 	}
 	return root, "chmod go-w " + open

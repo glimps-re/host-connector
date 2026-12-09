@@ -27,7 +27,7 @@ func TestRootUnderUnsafeAncestorRefused(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := os.Chmod(share, groupSharedMode); err != nil {
+	if err := os.Chmod(share, groupSharedMode); err != nil { //nolint:gosec // G302: the loose mode is the case under test
 		t.Fatal(err)
 	}
 	if err := checkWatchRoots([]string{accepted}); err != nil {

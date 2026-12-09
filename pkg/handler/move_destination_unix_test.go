@@ -36,7 +36,7 @@ func TestPrepare_refusesAMoveDestinationOthersCanRedirect(t *testing.T) {
 	if err := os.Mkdir(shared, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(shared, groupWritable); err != nil {
+	if err := os.Chmod(shared, groupWritable); err != nil { //nolint:gosec // G302: the loose mode is the case under test
 		t.Fatal(err)
 	}
 	tests := []struct {

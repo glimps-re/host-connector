@@ -395,11 +395,11 @@ func TestOutcome_moveFromAReadOnlyDepositFolderIsFinalAndNotReopened(t *testing.
 	if err := os.WriteFile(file, []byte("some content"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(dir, dirReadOnly); err != nil {
+	if err := os.Chmod(dir, dirReadOnly); err != nil { //nolint:gosec // G302: a read-only folder is the case under test
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if err := os.Chmod(dir, dirOwnerRWX); err != nil {
+		if err := os.Chmod(dir, dirOwnerRWX); err != nil { //nolint:gosec // G302: restores owner access so t.TempDir can clean it
 			t.Error(err)
 		}
 	})

@@ -18,8 +18,6 @@ import (
 	"github.com/glimps-re/host-connector/pkg/plugins"
 )
 
-const scriptMode os.FileMode = 0o700
-
 // Interrupt kills the 7-Zip running: the extraction returns an error at once,
 // long before the script would have ended.
 func TestSevenZipExtractPlugin_InterruptCutsARunningExtraction(t *testing.T) {
@@ -27,7 +25,7 @@ func TestSevenZipExtractPlugin_InterruptCutsARunningExtraction(t *testing.T) {
 	if err := os.WriteFile(script, []byte("#!/bin/sh\nsleep 60\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(script, scriptMode); err != nil {
+	if err := os.Chmod(script, modeScript); err != nil { //nolint:gosec // G302: the fake 7z must be executable
 		t.Fatal(err)
 	}
 	logger := slog.New(slog.DiscardHandler)
@@ -81,7 +79,7 @@ func TestSevenZipExtract_anInterruptedRunWithALinkRefusalIsNotASuccess(t *testin
 	if err := os.WriteFile(script, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(script, scriptMode); err != nil {
+	if err := os.Chmod(script, modeScript); err != nil { //nolint:gosec // G302: the fake 7z must be executable
 		t.Fatal(err)
 	}
 	sze := &sevenZipExtract{sevenZipPath: script, logger: slog.New(slog.DiscardHandler)}
@@ -117,7 +115,7 @@ func TestSevenZipExtractPlugin_noSevenZipIsLeftAfterInterrupt(t *testing.T) {
 	if err := os.WriteFile(script, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(script, scriptMode); err != nil {
+	if err := os.Chmod(script, modeScript); err != nil { //nolint:gosec // G302: the fake 7z must be executable
 		t.Fatal(err)
 	}
 	logger := slog.New(slog.DiscardHandler)

@@ -169,7 +169,7 @@ func NewValidationContext(base string) (*ValidationContext, error) {
 	// Not 0700 until the lock is held, like the work directory: the purge of
 	// orphans only considers 0700 directories, so it cannot take a directory
 	// whose lock is created but not yet held.
-	if err = os.Chmod(dir, validationDirOpen); err != nil {
+	if err = os.Chmod(dir, validationDirOpen); err != nil { //nolint:gosec // G302: 0750 until the lock is held keeps the orphan purge off this folder
 		return nil, errors.Join(err, os.RemoveAll(dir))
 	}
 	// The lock marks the directory as alive: the purge of orphan work
@@ -178,7 +178,7 @@ func NewValidationContext(base string) (*ValidationContext, error) {
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("cannot lock the validation directory: %w", err), os.RemoveAll(dir))
 	}
-	if err = os.Chmod(dir, validationDirPrivate); err != nil {
+	if err = os.Chmod(dir, validationDirPrivate); err != nil { //nolint:gosec // G302: a folder needs its execute bit to be used
 		return nil, errors.Join(err, lock.Close(), os.RemoveAll(dir))
 	}
 	return &ValidationContext{dir: dir, lock: lock}, nil

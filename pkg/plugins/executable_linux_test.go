@@ -27,7 +27,7 @@ func makeBinary(t *testing.T, dir, name string, mode fs.FileMode) string {
 	if err := os.MkdirAll(dir, modeDirOwner); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(dir, modeDirOwner); err != nil {
+	if err := os.Chmod(dir, modeDirOwner); err != nil { //nolint:gosec // G302: a folder needs its execute bit to be used
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, name)
@@ -54,11 +54,11 @@ func TestCheckExecutable(t *testing.T) {
 	fileOthers := makeBinary(t, filepath.Join(base, "fileothers"), "tool", modeExecOthersW)
 	fileGroup := makeBinary(t, filepath.Join(base, "filegroup"), "tool", modeExecGroupWrite)
 	dirOthers := makeBinary(t, filepath.Join(base, "dirothers"), "tool", modeExecOwner)
-	if err := os.Chmod(filepath.Dir(dirOthers), modeDirOthersWrite); err != nil {
+	if err := os.Chmod(filepath.Dir(dirOthers), modeDirOthersWrite); err != nil { //nolint:gosec // G302: the loose mode is the case under test
 		t.Fatal(err)
 	}
 	dirGroup := makeBinary(t, filepath.Join(base, "dirgroup"), "tool", modeExecOwner)
-	if err := os.Chmod(filepath.Dir(dirGroup), modeDirGroupWrite); err != nil {
+	if err := os.Chmod(filepath.Dir(dirGroup), modeDirGroupWrite); err != nil { //nolint:gosec // G302: the loose mode is the case under test
 		t.Fatal(err)
 	}
 
@@ -150,7 +150,7 @@ func TestCheckPluginFile_checksTheResolvedDirectory(t *testing.T) {
 	}
 	base := t.TempDir()
 	target := makeBinary(t, filepath.Join(base, "targetdir"), "plugin.so", modePlain)
-	if err := os.Chmod(filepath.Dir(target), modeDirOthersWrite); err != nil {
+	if err := os.Chmod(filepath.Dir(target), modeDirOthersWrite); err != nil { //nolint:gosec // G302: the loose mode is the case under test
 		t.Fatal(err)
 	}
 	// A path that reaches the file only through the directory writable by

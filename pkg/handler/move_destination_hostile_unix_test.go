@@ -51,7 +51,7 @@ func TestPrepare_moveDestinationHostileLayouts(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if err := os.Chmod(base, privateMode); err != nil {
+			if err := os.Chmod(base, privateMode); err != nil { //nolint:gosec // G302: a folder needs its execute bit to be used
 				t.Fatal(err)
 			}
 			conf := validConf(t, t.TempDir())

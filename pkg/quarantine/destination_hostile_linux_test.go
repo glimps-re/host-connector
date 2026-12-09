@@ -508,7 +508,7 @@ func TestOpenStaging_hostileEntries(t *testing.T) {
 			if err := os.Mkdir(staging, 0o700); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Chmod(staging, groupReadable); err != nil {
+			if err := os.Chmod(staging, groupReadable); err != nil { //nolint:gosec // G302: the loose mode is the case under test
 				t.Fatal(err)
 			}
 		}},

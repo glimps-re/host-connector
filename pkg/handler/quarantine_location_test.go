@@ -26,7 +26,7 @@ const (
 
 func TestCheckQuarantineLocation(t *testing.T) {
 	base := t.TempDir()
-	if err := os.Chmod(base, modeOwnerOnly); err != nil {
+	if err := os.Chmod(base, modeOwnerOnly); err != nil { //nolint:gosec // G302: a folder needs its execute bit to be used
 		t.Fatal(err)
 	}
 	watched := filepath.Join(base, "in")
@@ -41,7 +41,7 @@ func TestCheckQuarantineLocation(t *testing.T) {
 	if err := os.Mkdir(groupWritable, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(groupWritable, modeGroupWritable); err != nil {
+	if err := os.Chmod(groupWritable, modeGroupWritable); err != nil { //nolint:gosec // G302: the loose mode is the case under test
 		t.Fatal(err)
 	}
 	safe := filepath.Join(base, "safe")

@@ -206,21 +206,21 @@ func TestCheckLocation(t *testing.T) {
 	if err := os.Mkdir(groupWritable, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(groupWritable, modeGroupWritable); err != nil {
+	if err := os.Chmod(groupWritable, modeGroupWritable); err != nil { //nolint:gosec // G302: the loose mode is the case under test
 		t.Fatal(err)
 	}
 	othersWritable := filepath.Join(base, "others")
 	if err := os.Mkdir(othersWritable, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(othersWritable, modeOthersWritable); err != nil {
+	if err := os.Chmod(othersWritable, modeOthersWritable); err != nil { //nolint:gosec // G302: the loose mode is the case under test
 		t.Fatal(err)
 	}
 	readableByGroup := filepath.Join(base, "readable")
 	if err := os.Mkdir(readableByGroup, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(readableByGroup, modeGroupReadable); err != nil {
+	if err := os.Chmod(readableByGroup, modeGroupReadable); err != nil { //nolint:gosec // G302: the loose mode is the case under test
 		t.Fatal(err)
 	}
 	file := filepath.Join(base, "file")

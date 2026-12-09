@@ -80,7 +80,7 @@ func TestCopyAndDelete_neverOverwritesNorKeepsSetuid(t *testing.T) {
 	if err := os.Remove(dst); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(src, 0o755|fs.ModeSetuid); err != nil {
+	if err := os.Chmod(src, 0o755|fs.ModeSetuid); err != nil { //nolint:gosec // G302: the loose mode is the case under test
 		t.Fatal(err)
 	}
 	if err := copyAndDelete(src, dst); err != nil {
@@ -155,7 +155,7 @@ func TestOpenStaging(t *testing.T) {
 		if err := os.Mkdir(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Chmod(dir, stagingTooOpen); err != nil {
+		if err := os.Chmod(dir, stagingTooOpen); err != nil { //nolint:gosec // G302: the loose mode is the case under test
 			t.Fatal(err)
 		}
 		if _, err := OpenStaging(openTestRoot(t, base)); !errors.Is(err, ErrStagingUnsafe) {

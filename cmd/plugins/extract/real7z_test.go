@@ -38,7 +38,7 @@ func realPlugin(t *testing.T) *SevenZipExtractPlugin {
 	if err := out.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(bin, modeScript); err != nil {
+	if err := os.Chmod(bin, modeScript); err != nil { //nolint:gosec // G302: the copied 7z binary must be executable
 		t.Fatal(err)
 	}
 	sze := &sevenZipExtract{sevenZipPath: bin, logger: slog.New(slog.DiscardHandler)}
@@ -136,7 +136,7 @@ func realSevenZipForBench(b *testing.B) *sevenZipExtract {
 	if err := os.WriteFile(bin, SevenZip, 0o600); err != nil {
 		b.Fatal(err)
 	}
-	if err := os.Chmod(bin, modeScript); err != nil {
+	if err := os.Chmod(bin, modeScript); err != nil { //nolint:gosec // G302: the copied 7z binary must be executable
 		b.Fatal(err)
 	}
 	return &sevenZipExtract{sevenZipPath: bin, logger: slog.New(slog.DiscardHandler)}

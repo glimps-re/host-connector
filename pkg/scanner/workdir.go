@@ -51,7 +51,7 @@ func newWorkDir(base string) (*workDir, error) {
 	w := &workDir{path: path}
 	// The purge only takes 0o700 directories: keeping it 0o750 until the lock
 	// is held keeps a concurrent start from removing this one.
-	if err = os.Chmod(path, dirUnlocked); err != nil {
+	if err = os.Chmod(path, dirUnlocked); err != nil { //nolint:gosec // G302: 0750 until the lock is held keeps the orphan purge off this folder
 		return nil, errors.Join(fmt.Errorf("prepare work dir: %w", err), os.RemoveAll(path))
 	}
 	lock, err := createWorkDirLock(filepath.Join(path, workDirLock))
@@ -59,7 +59,7 @@ func newWorkDir(base string) (*workDir, error) {
 		return nil, errors.Join(fmt.Errorf("lock work dir: %w", err), os.RemoveAll(path))
 	}
 	w.lock = lock
-	if err = os.Chmod(path, dirPrivate); err != nil {
+	if err = os.Chmod(path, dirPrivate); err != nil { //nolint:gosec // G302: a folder needs its execute bit to be used
 		return nil, errors.Join(fmt.Errorf("secure work dir: %w", err), w.close())
 	}
 	if err = os.Mkdir(filepath.Join(path, extractDirName), 0o700); err != nil {

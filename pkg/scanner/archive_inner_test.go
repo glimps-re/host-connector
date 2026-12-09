@@ -344,7 +344,7 @@ func TestRecursiveExtract_subArchiveWithoutTempDirKeepsArchiveInError(t *testing
 		if err := root.WriteFile("inner.zip", innerBytes, 0o600); err != nil {
 			return 0, nil, err
 		}
-		if err := os.Chmod(c.work.extractDir(), readOnlyDir); err != nil {
+		if err := os.Chmod(c.work.extractDir(), readOnlyDir); err != nil { //nolint:gosec // G302: a read-only folder is the case under test
 			return 0, nil, err
 		}
 		return uint64(len(innerBytes)), []string{member}, nil
@@ -360,7 +360,7 @@ func TestRecursiveExtract_subArchiveWithoutTempDirKeepsArchiveInError(t *testing
 		return nil
 	}}
 	t.Cleanup(func() {
-		if err := os.Chmod(c.work.extractDir(), ownerDir); err != nil {
+		if err := os.Chmod(c.work.extractDir(), ownerDir); err != nil { //nolint:gosec // G302: restores owner access so t.TempDir can clean it
 			t.Logf("restore permissions: %v", err)
 		}
 		c.Close(t.Context())

@@ -57,7 +57,7 @@ func TestInit_neverTakesA7zzsFromPATH(t *testing.T) {
 	if err := os.WriteFile(fake, []byte("#!/bin/sh\necho ran >> "+witness+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(fake, modeScript); err != nil {
+	if err := os.Chmod(fake, modeScript); err != nil { //nolint:gosec // G302: the fake 7z must be executable
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))

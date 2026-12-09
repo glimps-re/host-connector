@@ -208,11 +208,11 @@ func TestRemoveEmptyDirs_countsTheFailuresAndNotTheVanishedFolders(t *testing.T)
 	session := filepath.Join(root, "tom")
 	locked := filepath.Join(session, "locked")
 	mkdirs(t, filepath.Join(locked, "empty"), filepath.Join(session, "gone"))
-	if err := os.Chmod(locked, readOnlyDir); err != nil {
+	if err := os.Chmod(locked, readOnlyDir); err != nil { //nolint:gosec // G302: a read-only folder is the case under test
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if err := os.Chmod(locked, ownerDir); err != nil {
+		if err := os.Chmod(locked, ownerDir); err != nil { //nolint:gosec // G302: restores owner access so t.TempDir can clean it
 			t.Error(err)
 		}
 	})

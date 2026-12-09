@@ -492,7 +492,7 @@ func TestStateRestart_lostPlaceKeepsTheRows(t *testing.T) {
 				}
 			},
 			restore: func(t *testing.T, r *stateRig) {
-				if err := os.Chmod(r.owner, sharedDir); err != nil {
+				if err := os.Chmod(r.owner, sharedDir); err != nil { //nolint:gosec // G302: the loose mode is the case under test
 					t.Fatal(err)
 				}
 			},
@@ -511,7 +511,7 @@ func TestStateRestart_lostPlaceKeepsTheRows(t *testing.T) {
 			r.assertCounts(1, paths...)
 			r.waitStored(paths...)
 			t.Cleanup(func() {
-				if err := os.Chmod(r.owner, sharedDir); err != nil && !os.IsNotExist(err) {
+				if err := os.Chmod(r.owner, sharedDir); err != nil && !os.IsNotExist(err) { //nolint:gosec // G302: the loose mode is the case under test
 					t.Error(err)
 				}
 				if _, err := os.Stat(r.root); err != nil {

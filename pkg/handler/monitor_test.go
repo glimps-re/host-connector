@@ -312,7 +312,7 @@ func TestMonitor_periodicalScanContinuesAfterWalkError(t *testing.T) {
 		t.Fatalf("could not chmod, error: %v", err)
 	}
 	t.Cleanup(func() {
-		if err := os.Chmod(locked, ownerRWX); err != nil {
+		if err := os.Chmod(locked, ownerRWX); err != nil { //nolint:gosec // G302: restores owner access so t.TempDir can clean it
 			t.Errorf("could not restore permissions, error: %v", err)
 		}
 	})

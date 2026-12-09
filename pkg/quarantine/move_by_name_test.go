@@ -109,10 +109,10 @@ func TestPathMoveHostile_aRemovalRefusedTakesTheDestinationBack(t *testing.T) {
 	f := newCopyFixture(t, "", 0o600)
 	src := byNameSource(t, "analyzed")
 	dir := filepath.Dir(src.Path)
-	if err := os.Chmod(dir, readOnlyDir); err != nil {
+	if err := os.Chmod(dir, readOnlyDir); err != nil { //nolint:gosec // G302: a read-only folder is the case under test
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.Chmod(dir, writableDir) })
+	t.Cleanup(func() { _ = os.Chmod(dir, writableDir) }) //nolint:gosec // G302: restores owner access so t.TempDir can clean it
 	if _, err := byName(t, src, testTarget(t, f.dst("f.bin"), f.staging), 3); !errors.Is(err, ErrSourceNotRemovable) {
 		t.Fatalf("error = %v, want ErrSourceNotRemovable", err)
 	}

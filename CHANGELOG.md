@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- unanalyzable files: `extract_error: as_file` only logs its warning and no longer raises the console error `extract-error-as-file`; a banner raised by an earlier version is resolved at the next configuration applied
+
 ## [v0.2.0]
 
 ### Security

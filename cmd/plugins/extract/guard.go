@@ -32,8 +32,11 @@ type limitHit struct {
 	offender string
 	// size is the size of the offender when it was seen.
 	size int64
-	// budget is set when the whole output went past the byte or file budget.
+	// budget is set when the whole output went past the byte or file budget;
+	// files and total are what was measured then.
 	budget bool
+	files  int
+	total  int64
 	// broken is set when the output folder could not be measured.
 	broken bool
 	// completed is set when 7z had finished by itself, without error: the other
@@ -80,7 +83,7 @@ func (g *guard) measure() *limitHit {
 		if d.IsDir() {
 			dirs++
 			if files > g.maxFiles || extractrule.TooManyEntries(files+dirs, g.maxFiles) {
-				hit = &limitHit{budget: true}
+				hit = &limitHit{budget: true, files: files, total: total}
 				return fs.SkipAll
 			}
 			return nil
@@ -103,7 +106,7 @@ func (g *guard) measure() *limitHit {
 			hit = &limitHit{offender: filepath.ToSlash(rel), size: info.Size()}
 			return fs.SkipAll
 		case total > g.maxTotal || files > g.maxFiles:
-			hit = &limitHit{budget: true}
+			hit = &limitHit{budget: true, files: files, total: total}
 			return fs.SkipAll
 		}
 		return nil

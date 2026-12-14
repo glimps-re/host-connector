@@ -2334,7 +2334,7 @@ func Test_Connector_recursiveExtract(t *testing.T) {
 				depth: 0,
 			},
 			wantFilesSent: []fileToAnalyze{
-				{filename: "archive_level_0.zip", limitSkipped: true},
+				{filename: "archive_level_0.zip", limitSkipped: extractLimitError("depth:1 >= recursive_extract_max_depth:1")},
 			},
 		},
 		{
@@ -2457,7 +2457,7 @@ func Test_Connector_recursiveExtract(t *testing.T) {
 				{filename: "level4/file_5-2.txt"},
 				{filename: "level5/file_6-1.txt"},
 				{filename: "level5/file_6-2.txt"},
-				{filename: "level5/level6.zip", limitSkipped: true},
+				{filename: "level5/level6.zip", limitSkipped: extractLimitError("depth:6 >= recursive_extract_max_depth:6")},
 			},
 		},
 		{

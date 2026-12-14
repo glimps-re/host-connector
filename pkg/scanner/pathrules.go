@@ -47,7 +47,7 @@ func (o *ongoing) rulesTimeLeft() time.Duration {
 // the skip was withdrawn (the members of the archive could not be listed), nor,
 // with forbidden paths set, for an archive that the limits did not let list.
 func (c *Connector) skipAllowed(f fileToAnalyze) bool {
-	return !f.noSkip && (!f.limitSkipped || !c.config.PathFilter.hasForbidden())
+	return !f.noSkip && (f.limitSkipped == nil || !c.config.PathFilter.hasForbidden())
 }
 
 // skippedArchive handles an archive that a skipped path covers. It is not
@@ -73,7 +73,7 @@ func (c *Connector) skippedArchive(archive fileToAnalyze, totalFiles *int, archi
 		maxFiles := c.config.RecursiveExtractMaxFiles - *totalFiles
 		if maxFiles <= 0 {
 			archiveLogger.Debug("no budget of the extraction is left to list a skipped archive")
-			return true, false, c.sendForAnalyze(file.limited(), archiveLogger)
+			return true, false, c.sendForAnalyze(file.limited(extractLimitError(fmt.Sprintf("total extracted files:%d >= recursive_extract_max_files:%d", *totalFiles, c.config.RecursiveExtractMaxFiles))), archiveLogger)
 		}
 		*totalFiles++
 		names, known, listErr := c.listedNames(archive, maxFiles, archiveLogger)

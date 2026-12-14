@@ -49,7 +49,7 @@ func TestE2E_anArchiveBeyondTheDepthFollowsTheStricterPolicy(t *testing.T) {
 		harness.File{Path: "ok.txt", Content: []byte(strings.Repeat("a member beside a deep archive ", 20))},
 		archive(t, "inner.zip", zipOf, harness.File{Path: "x.txt", Content: []byte(strings.Repeat("a member too deep to be opened ", 20))}),
 	)
-	inError := harness.Outcome{In: harness.Input, Error: "1 extracted file(s) in error, first: inner.zip: an extracted file cannot be analyzed: the limits of the extraction left the archive unopened"}
+	inError := harness.Outcome{In: harness.Input, Error: "1 extracted file(s) in error, first: inner.zip: an extracted file cannot be analyzed: depth:1 >= recursive_extract_max_depth:1"}
 	mitigated := harness.Outcome{In: harness.Quarantine, Malware: datamodel.TooBig}
 	passed := harness.Outcome{In: harness.Output, NotAnalyzedMembers: &harness.MemberList{Reason: datamodel.NotAnalyzedExtractLimit, Count: 1, Includes: "inner.zip"}}
 	for _, tt := range []struct {

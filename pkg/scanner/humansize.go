@@ -38,3 +38,37 @@ func tooBigError(size, limit int64) error {
 	}
 	return fmt.Errorf("%w: size %s exceeds max_file_size %s", errFileTooBig, s, l)
 }
+
+var metricUnits = [...]string{"KB", "MB", "GB", "TB", "PB", "EB"}
+
+// metricSize formats a byte count as the configuration writes it, in base-10
+// units with at most one decimal ("512B", "1.5KB", "5GB"). The decimal is
+// truncated, not rounded. A negative count is printed as plain bytes.
+func metricSize(n int64) string {
+	if n < 1000 {
+		return strconv.FormatInt(n, 10) + "B"
+	}
+	unit := 0
+	div := int64(1000)
+	for n/div >= 1000 && unit < len(metricUnits)-1 {
+		div *= 1000
+		unit++
+	}
+	tenths := n / (div / 10)
+	whole, frac := tenths/10, tenths%10
+	s := strconv.FormatInt(whole, 10)
+	if frac != 0 {
+		s += "." + strconv.FormatInt(frac, 10)
+	}
+	return s + metricUnits[unit]
+}
+
+// metricSizePair is size and limit formatted by metricSize, in exact bytes when
+// the rounded sizes would print equal while size is over limit.
+func metricSizePair(size, limit int64) (string, string) {
+	s, l := metricSize(size), metricSize(limit)
+	if s == l {
+		s, l = strconv.FormatInt(size, 10)+"B", strconv.FormatInt(limit, 10)+"B"
+	}
+	return s, l
+}

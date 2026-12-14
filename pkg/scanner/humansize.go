@@ -64,7 +64,7 @@ func metricSize(n int64) string {
 }
 
 // metricSizePair is size and limit formatted by metricSize, in exact bytes when
-// the rounded sizes would print equal while size is over limit.
+// the truncated sizes would print equal while size is over limit.
 func metricSizePair(size, limit int64) (string, string) {
 	s, l := metricSize(size), metricSize(limit)
 	if s == l {

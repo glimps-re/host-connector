@@ -359,7 +359,7 @@ func overBudgetExtraction(result extractResult) plugins.Extraction {
 		skipped = append(skipped, f)
 	}
 	count := datamodel.AddCount(len(result.withinBudget), result.skipped.count)
-	return plugins.Extraction{Skipped: skipped, SkippedCount: count}
+	return plugins.Extraction{Skipped: skipped, SkippedCount: count, LimitsReached: result.skipped.reached}
 }
 
 // linksOf lists the links of an archive, named relative to the output folder

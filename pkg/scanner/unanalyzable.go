@@ -288,13 +288,6 @@ func (c *Connector) applyLimitSkips(extraction plugins.Extraction, count int, re
 	return nil
 }
 
-// extractTotals gives the totals extracted beside their limits, for an
-// extraction the limits cut short without telling which one.
-func (c *Connector) extractTotals(totalFiles int, totalSize int64) string {
-	s, l := metricSizePair(totalSize, c.config.RecursiveExtractMaxSize)
-	return fmt.Sprintf("total extracted files:%d, recursive_extract_max_files:%d, total extracted size:%s, recursive_extract_max_size:%s", totalFiles, c.config.RecursiveExtractMaxFiles, s, l)
-}
-
 // budgetLeft gives what was left of the budget given to an extraction beside its
 // limit, for the limits reached (both when the extractor did not tell).
 func (c *Connector) budgetLeft(budget plugins.ExtractLimits, reached plugins.LimitsReached) string {

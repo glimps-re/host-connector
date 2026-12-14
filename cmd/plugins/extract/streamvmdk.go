@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 
 	"github.com/glimps-re/host-connector/internal/extractrule"
+	"github.com/glimps-re/host-connector/pkg/datamodel"
 	"github.com/glimps-re/host-connector/pkg/plugins"
 )
 
@@ -630,7 +631,11 @@ func (p *SevenZipExtractPlugin) extractStreamVMDK(ctx context.Context, f *os.Fil
 	}
 	name := extractrule.TruncateName(filepath.Base(archiveLocation))
 	if limits.MaxFiles < 1 || limits.MaxTotalSize < 1 {
-		return p.vmdkOutcome(archiveLocation, name, errVMDKOverBudget)
+		return plugins.Extraction{
+			Skipped:       []datamodel.NotAnalyzedFile{{FileName: name, Reason: datamodel.NotAnalyzedExtractLimit}},
+			SkippedCount:  1,
+			LimitsReached: plugins.LimitsReached{Files: limits.MaxFiles < 1, Size: limits.MaxTotalSize < 1},
+		}, nil
 	}
 	// The conversion and the 7z pass can each write up to the budget.
 	ctx, cancel := context.WithTimeout(ctx, archiveTimeoutFor(size, 2*min(limits.MaxTotalSize, math.MaxInt64/2)))

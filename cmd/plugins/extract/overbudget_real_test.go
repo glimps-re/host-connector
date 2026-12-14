@@ -89,6 +89,9 @@ func TestCheckOnly_aListingOverTheBudgetGivesEveryMemberBackAsSkipped(t *testing
 			if got.SkippedCount != tt.wantCount || len(got.Skipped) != tt.wantListN {
 				t.Errorf("SkippedCount = %d, listed = %d, want %d and %d", got.SkippedCount, len(got.Skipped), tt.wantCount, tt.wantListN)
 			}
+			if got.LimitsReached != (plugins.LimitsReached{Files: true}) {
+				t.Errorf("LimitsReached = %+v, want files", got.LimitsReached)
+			}
 			for _, f := range got.Skipped {
 				if f.Reason != datamodel.NotAnalyzedExtractLimit {
 					t.Errorf("%q has reason %q, want extract-limit", f.FileName, f.Reason)

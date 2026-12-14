@@ -2051,7 +2051,7 @@ func (c *Connector) checkZipFamily(file fileToAnalyze, extractedFiles int, extra
 		file = file.named()
 		file.uncheckedMembers = extraction.Skipped
 		file.uncheckedCount = max(extraction.SkippedCount, len(extraction.Skipped))
-		fileLogger.Warn("zip-family document over the check limits: delivered with its members unchecked", slog.Int("members", file.uncheckedCount), slog.String("limits", c.extractTotals(extractedFiles, extractedSize)))
+		fileLogger.Warn("zip-family document over the check limits: delivered with its members unchecked", slog.Int("members", file.uncheckedCount), slog.String("limits", c.budgetLeft(plugins.ExtractLimits{MaxFiles: maxFiles, MaxTotalSize: maxSize}, extraction.LimitsReached)))
 		return c.sendForAnalyze(file, fileLogger)
 	case extractErr == nil:
 		return c.sendForAnalyze(file.named(), fileLogger)

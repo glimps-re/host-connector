@@ -1520,10 +1520,11 @@ func Test_Connector_checkBeforeExtract(t *testing.T) {
 		depth               int
 	}
 	tests := []struct {
-		name    string
-		fields  fields
-		args    args
-		wantErr bool
+		name        string
+		fields      fields
+		args        args
+		wantErr     bool
+		wantErrText string
 	}{
 		{
 			name: "ko max depth reached",
@@ -1540,7 +1541,8 @@ func Test_Connector_checkBeforeExtract(t *testing.T) {
 				totalExtractedFiles: new(0),
 				depth:               5,
 			},
-			wantErr: true,
+			wantErr:     true,
+			wantErrText: "depth:5 >= recursive_extract_max_depth:5",
 		},
 		{
 			name: "ko size below threshold",
@@ -1591,7 +1593,8 @@ func Test_Connector_checkBeforeExtract(t *testing.T) {
 				totalExtractedFiles: new(0),
 				depth:               0,
 			},
-			wantErr: true,
+			wantErr:     true,
+			wantErrText: "total extracted size:1001B > recursive_extract_max_size:1000B",
 		},
 		{
 			name: "ko totalExtractedFiles nil",
@@ -1625,7 +1628,8 @@ func Test_Connector_checkBeforeExtract(t *testing.T) {
 				totalExtractedFiles: new(51),
 				depth:               0,
 			},
-			wantErr: true,
+			wantErr:     true,
+			wantErrText: "total extracted files:51 > recursive_extract_max_files:50",
 		},
 		{
 			name: "ko file does not exist",
@@ -1717,6 +1721,9 @@ func Test_Connector_checkBeforeExtract(t *testing.T) {
 
 			if (err != nil) != tt.wantErr {
 				t.Errorf("checkBeforeExtract() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if tt.wantErrText != "" && (err == nil || err.Error() != tt.wantErrText) {
+				t.Errorf("checkBeforeExtract() error = %v, want %q", err, tt.wantErrText)
 			}
 		})
 	}

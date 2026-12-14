@@ -265,12 +265,9 @@ func markPolicySkipped(r *datamodel.Result, location string) {
 // it stays where it is, and nothing is let through unseen. With PolicyPass the
 // members are listed as not analyzed, with an exact count; with PolicyMitigate
 // the archive is malware with the reason TooBig, and they are listed too.
-// totalFiles and totalSize are the totals extracted, this archive included.
-func (c *Connector) applyLimitSkips(extraction plugins.Extraction, count int, result *datamodel.Result, location string, totalFiles int, totalSize int64) error {
-	limits := c.extractTotals(totalFiles, totalSize)
-	if isOverBudget(extraction) {
-		limits = c.budgetLeft(totalFiles, totalSize)
-	}
+// budget is the one given to the extraction.
+func (c *Connector) applyLimitSkips(extraction plugins.Extraction, count int, result *datamodel.Result, location string, budget plugins.ExtractLimits) error {
+	limits := c.budgetLeft(budget, extraction.LimitsReached)
 	policy := c.config.Unanalyzable.TooBig
 	if policy == PolicyError {
 		return fmt.Errorf("%w: %d members were left out by the limits of the extraction (%s)", errInnerPermanent, count, limits)
@@ -298,18 +295,20 @@ func (c *Connector) extractTotals(totalFiles int, totalSize int64) string {
 	return fmt.Sprintf("total extracted files:%d, recursive_extract_max_files:%d, total extracted size:%s, recursive_extract_max_size:%s", totalFiles, c.config.RecursiveExtractMaxFiles, s, l)
 }
 
-// isOverBudget tells whether the extraction is the one of the default extractor
-// over the budget (overBudget): it wrote nothing and could not list the members.
-func isOverBudget(extraction plugins.Extraction) bool {
-	return len(extraction.Skipped) == 1 && extraction.Skipped[0].FileName == unlistedMembers
-}
-
-// budgetLeft gives what was left of the budget beside its limits, for an
-// extraction that wrote nothing: the totals are the ones before it.
-func (c *Connector) budgetLeft(totalFiles int, totalSize int64) string {
-	files := c.config.RecursiveExtractMaxFiles - totalFiles
-	size := metricSize(c.config.RecursiveExtractMaxSize - totalSize)
-	return fmt.Sprintf("files left:%d of recursive_extract_max_files:%d, size left:%s of recursive_extract_max_size:%s", files, c.config.RecursiveExtractMaxFiles, size, metricSize(c.config.RecursiveExtractMaxSize))
+// budgetLeft gives what was left of the budget given to an extraction beside its
+// limit, for the limits reached (both when the extractor did not tell).
+func (c *Connector) budgetLeft(budget plugins.ExtractLimits, reached plugins.LimitsReached) string {
+	if !reached.Files && !reached.Size {
+		reached = plugins.LimitsReached{Files: true, Size: true}
+	}
+	var left []string
+	if reached.Files {
+		left = append(left, fmt.Sprintf("files left:%d of recursive_extract_max_files:%d", budget.MaxFiles, c.config.RecursiveExtractMaxFiles))
+	}
+	if reached.Size {
+		left = append(left, fmt.Sprintf("size left:%s of recursive_extract_max_size:%s", metricSize(budget.MaxTotalSize), metricSize(c.config.RecursiveExtractMaxSize)))
+	}
+	return strings.Join(left, ", ")
 }
 
 // boundLinks is the list of the links an extractor reported and their count,

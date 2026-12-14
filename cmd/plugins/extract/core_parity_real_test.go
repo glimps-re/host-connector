@@ -234,9 +234,6 @@ func TestCore_realSevenZipAndTheBuiltInExtractorEndTheSame(t *testing.T) {
 				}
 				if tt.budget {
 					viaPlugin.submitted, viaBuiltIn.submitted = nil, nil
-					// The detail of the limits differs: totals for 7-Zip, budget left for the built-in extractor.
-					viaPlugin.err, _, _ = strings.Cut(viaPlugin.err, " (")
-					viaBuiltIn.err, _, _ = strings.Cut(viaBuiltIn.err, " (")
 				}
 				if viaPlugin.String() != viaBuiltIn.String() {
 					t.Errorf("real 7-Zip: %s\nbuilt-in:    %s", viaPlugin, viaBuiltIn)

@@ -631,7 +631,7 @@ var ExtractFile plugins.ExtractFile = func(archiveLocation, outputDir string, li
 		return plugins.Extraction{}, nil
 	}
 	if limits.MaxFiles <= 0 || limits.MaxTotalSize <= 0 {
-		return overBudget(), nil
+		return overBudget(plugins.LimitsReached{Files: limits.MaxFiles <= 0, Size: limits.MaxTotalSize <= 0}), nil
 	}
 	xFile := &xtractr.XFile{
 		FilePath:  archiveLocation,
@@ -654,7 +654,7 @@ var ExtractFile plugins.ExtractFile = func(archiveLocation, outputDir string, li
 		// The last member written may be cut, and xtractr does not tell which:
 		// nothing written is kept.
 		emptyFolder(outputDir)
-		return overBudget(), nil
+		return overBudget(plugins.LimitsReached{Files: errors.Is(err, xtractr.ErrMaxFiles), Size: errors.Is(err, xtractr.ErrMaxBytes)}), nil
 	case isEnvironmentError(err, archiveLocation, outputDir):
 		return plugins.Extraction{}, err
 	}
@@ -736,11 +736,12 @@ func wroteAnything(outputDir string) (bool, error) {
 const unlistedMembers = "(members not listed)"
 
 // overBudget is the extraction of an archive whose members are over the
-// remaining budget.
-func overBudget() plugins.Extraction {
+// remaining budget, the limits reached.
+func overBudget(reached plugins.LimitsReached) plugins.Extraction {
 	return plugins.Extraction{
-		Skipped:      []datamodel.NotAnalyzedFile{{FileName: unlistedMembers, Reason: datamodel.NotAnalyzedExtractLimit}},
-		SkippedCount: 1,
+		Skipped:       []datamodel.NotAnalyzedFile{{FileName: unlistedMembers, Reason: datamodel.NotAnalyzedExtractLimit}},
+		SkippedCount:  1,
+		LimitsReached: reached,
 	}
 }
 
@@ -1671,7 +1672,7 @@ func (c *Connector) recursiveExtract(archive fileToAnalyze, depth int, totalExtr
 	if skipped > 0 {
 		// Members were left out by the limits of the extraction: they follow the
 		// policy of the files too big, and are never let through unseen.
-		if err = c.applyLimitSkips(extraction, skipped, &eStatus.result, archive.location, *totalExtractedFiles, *totalExtractedSize); err != nil {
+		if err = c.applyLimitSkips(extraction, skipped, &eStatus.result, archive.location, limits); err != nil {
 			return
 		}
 	}

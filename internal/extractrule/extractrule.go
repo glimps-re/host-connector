@@ -63,3 +63,11 @@ func FitsBudget(size int64, count int, total, maxFileSize int64, maxFiles int, m
 	size = max(size, 0)
 	return size <= maxFileSize && count < maxFiles && size <= maxTotal-total
 }
+
+// OverBudget tells which limits a member that does not fit the budget
+// (FitsBudget) is over: files once maxFiles members are selected, size when it
+// is over maxFileSize or what is left of maxTotal.
+func OverBudget(size int64, count int, total, maxFileSize int64, maxFiles int, maxTotal int64) (files, bytes bool) {
+	size = max(size, 0)
+	return count >= maxFiles, size > maxFileSize || size > maxTotal-total
+}

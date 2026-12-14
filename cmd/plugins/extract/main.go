@@ -167,6 +167,7 @@ func (p *SevenZipExtractPlugin) sevenZip(ctx context.Context, path, archiveLocat
 	}
 	extraction.Skipped = result.skipped.entries
 	extraction.SkippedCount = result.skipped.count
+	extraction.LimitsReached = result.skipped.reached
 	extraction.Links, extraction.LinksCount = linksOf(outputDir, result.symlinkFiles)
 	if len(result.anomalies) > 0 {
 		return p.anomalyOf(archiveLocation, result, extraction)
@@ -242,8 +243,9 @@ func (p *SevenZipExtractPlugin) vmdkOutcome(archiveLocation, skippedName string,
 		return plugins.Extraction{}, nil
 	case errors.Is(err, errVMDKOverBudget):
 		return plugins.Extraction{
-			Skipped:      []datamodel.NotAnalyzedFile{{FileName: skippedName, Reason: datamodel.NotAnalyzedExtractLimit}},
-			SkippedCount: 1,
+			Skipped:       []datamodel.NotAnalyzedFile{{FileName: skippedName, Reason: datamodel.NotAnalyzedExtractLimit}},
+			SkippedCount:  1,
+			LimitsReached: plugins.LimitsReached{Size: true},
 		}, nil
 	case errors.Is(err, plugins.ErrArchiveAnomaly):
 		return p.vmdkAnomalyResult(archiveLocation, err)

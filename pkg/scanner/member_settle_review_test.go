@@ -123,7 +123,7 @@ func TestEnforceBudget_aNegativeSizeDoesNotMakeRoom(t *testing.T) {
 	odd := putFile(t, out, "odd", "x")
 	big := putFile(t, out, "big", "0123456789")
 	members := []settledMember{{location: odd, size: -100}, {location: big, size: 10}}
-	kept, skipped, _, err := enforceBudget(out, members, plugins.ExtractLimits{MaxFileSize: 100, MaxFiles: 10, MaxTotalSize: 5})
+	kept, skipped, _, _, err := enforceBudget(out, members, plugins.ExtractLimits{MaxFileSize: 100, MaxFiles: 10, MaxTotalSize: 5})
 	if err != nil {
 		t.Fatal(err)
 	}

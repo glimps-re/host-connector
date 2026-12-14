@@ -363,7 +363,7 @@ func TestMitigation_theScoreIsNeverLowered(t *testing.T) {
 			t.Errorf("applyAnalysisErrorPolicy(score %d) = %d, want %d", score, got.Score, want)
 		}
 		res := datamodel.Result{Score: score}
-		if err := c.applyLimitSkips(plugins.Extraction{}, 1, &res, "/in/a.zip", 0, 0); err != nil || res.Score != want {
+		if err := c.applyLimitSkips(plugins.Extraction{}, 1, &res, "/in/a.zip", plugins.ExtractLimits{}); err != nil || res.Score != want {
 			t.Errorf("applyLimitSkips(score %d) = %d, %v, want %d", score, res.Score, err, want)
 		}
 	}
@@ -399,7 +399,7 @@ func TestApplyLimitSkips_theVolumeSaturates(t *testing.T) {
 		{FileName: "b.bin", Size: half, Reason: datamodel.NotAnalyzedTooBig},
 	}}
 	var result datamodel.Result
-	if err := c.applyLimitSkips(extraction, 2, &result, "/in/a.zip", 0, 0); err != nil {
+	if err := c.applyLimitSkips(extraction, 2, &result, "/in/a.zip", plugins.ExtractLimits{}); err != nil {
 		t.Fatal(err)
 	}
 	if result.FilteredVolume != math.MaxInt64 {

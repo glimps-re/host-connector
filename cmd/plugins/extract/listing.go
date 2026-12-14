@@ -17,6 +17,7 @@ import (
 
 	"github.com/glimps-re/host-connector/internal/extractrule"
 	"github.com/glimps-re/host-connector/pkg/datamodel"
+	"github.com/glimps-re/host-connector/pkg/plugins"
 )
 
 const (
@@ -163,6 +164,14 @@ type tableState struct {
 type skipList struct {
 	entries []datamodel.NotAnalyzedFile
 	count   int
+	// reached tells the limits that left the members out.
+	reached plugins.LimitsReached
+}
+
+// reach records limits that left members out.
+func (s *skipList) reach(files, size bool) {
+	s.reached.Files = s.reached.Files || files
+	s.reached.Size = s.reached.Size || size
 }
 
 func (s *skipList) add(name string, size int64, reason datamodel.NotAnalyzedReason) {
@@ -520,6 +529,7 @@ func (s *listSink) addLine(line string) error {
 	switch {
 	case !extractrule.FitsBudget(size, t.selectedCount, t.selectedSize, s.maxFileSize, s.maxFiles, s.maxTotal):
 		t.skipped.add(fp.Name, int64(fp.Size), datamodel.NotAnalyzedExtractLimit)
+		t.skipped.reach(extractrule.OverBudget(size, t.selectedCount, t.selectedSize, s.maxFileSize, s.maxFiles, s.maxTotal))
 		t.skippedHashes = append(t.skippedHashes, maphash.String(s.seed, fp.Name))
 	default:
 		t.selectedSize += max(size, 0)

@@ -16,7 +16,7 @@ func TestNotAnalyzedCount_stopsAtTheCeilingWhateverAPluginSet(t *testing.T) {
 		c.config.Unanalyzable.TooBig = PolicyPass
 		result := datamodel.Result{NotAnalyzedSubfilesCount: math.MaxInt}
 		extraction := plugins.Extraction{Skipped: []datamodel.NotAnalyzedFile{{FileName: "big.bin", Size: 10, Reason: datamodel.NotAnalyzedTooBig}}}
-		if err := c.applyLimitSkips(extraction, 3, &result, "a.zip", 0, 0); err != nil {
+		if err := c.applyLimitSkips(extraction, 3, &result, "a.zip", plugins.ExtractLimits{}); err != nil {
 			t.Fatal(err)
 		}
 		if result.NotAnalyzedSubfilesCount != datamodel.MaxFileCount {

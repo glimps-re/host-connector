@@ -141,7 +141,7 @@ func TestEnforceBudget_files(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			out := t.TempDir()
 			members := []settledMember{{location: putFile(t, out, "a", "a"), size: 1}, {location: putFile(t, out, "b", "b"), size: 1}, {location: putFile(t, out, "c", "c"), size: 1}}
-			kept, skipped, count, err := enforceBudget(out, members, plugins.ExtractLimits{MaxFileSize: 100, MaxFiles: maxFiles, MaxTotalSize: 100})
+			kept, skipped, count, _, err := enforceBudget(out, members, plugins.ExtractLimits{MaxFileSize: 100, MaxFiles: maxFiles, MaxTotalSize: 100})
 			want := max(maxFiles, 0)
 			if err != nil || len(kept) != want || len(skipped) != 3-want || count != 3-want {
 				t.Errorf("enforceBudget() = %d kept, %d skipped (count %d), %v, want %d kept", len(kept), len(skipped), count, err, want)
@@ -300,7 +300,7 @@ func TestDefaultExtractor_limits(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ExtractFile() error = %v, want none", err)
 			}
-			want := overBudget()
+			want := overBudget(plugins.LimitsReached{})
 			if len(got.Files) != 0 || !slices.Equal(got.Skipped, want.Skipped) || got.SkippedCount != 1 {
 				t.Errorf("ExtractFile() = %+v, want %+v", got, want)
 			}

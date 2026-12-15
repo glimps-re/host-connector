@@ -68,6 +68,27 @@ func TestFitsBudget(t *testing.T) {
 	}
 }
 
+func TestOverBudget(t *testing.T) {
+	tests := []struct {
+		name                         string
+		size, total, maxSize, maxTot int64
+		count, maxFiles              int
+		wantFiles, wantSize          bool
+	}{
+		{name: "member too big", size: 11, maxSize: 10, maxTot: 100, maxFiles: 2, wantSize: true},
+		{name: "files used up", size: 1, maxSize: 10, maxTot: 100, count: 2, maxFiles: 2, wantFiles: true},
+		{name: "total over", size: 6, total: 5, maxSize: 10, maxTot: 10, maxFiles: 5, wantSize: true},
+		{name: "both", size: 11, maxSize: 10, maxTot: 100, count: 2, maxFiles: 2, wantFiles: true, wantSize: true},
+		{name: "no budget", size: 0, maxSize: 0, maxTot: 0, maxFiles: 0, wantFiles: true},
+	}
+	for _, tt := range tests {
+		files, size := OverBudget(tt.size, tt.count, tt.total, tt.maxSize, tt.maxFiles, tt.maxTot)
+		if files != tt.wantFiles || size != tt.wantSize {
+			t.Errorf("%s: OverBudget = %t, %t, want %t, %t", tt.name, files, size, tt.wantFiles, tt.wantSize)
+		}
+	}
+}
+
 func TestLongComponent(t *testing.T) {
 	tests := []struct {
 		name string

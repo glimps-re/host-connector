@@ -141,11 +141,11 @@ type skipState struct {
 }
 
 func (ec *extractResult) saveSkips() skipState {
-	return skipState{skipped: skipList{entries: slices.Clone(ec.skipped.entries), count: ec.skipped.count}, dropped: ec.dropped}
+	return skipState{skipped: skipList{entries: slices.Clone(ec.skipped.entries), count: ec.skipped.count, reached: ec.skipped.reached}, dropped: ec.dropped}
 }
 
 func (ec *extractResult) restoreSkips(s skipState) {
-	ec.skipped = skipList{entries: slices.Clone(s.skipped.entries), count: s.skipped.count}
+	ec.skipped = skipList{entries: slices.Clone(s.skipped.entries), count: s.skipped.count, reached: s.skipped.reached}
 	ec.dropped = s.dropped
 }
 
@@ -899,6 +899,7 @@ func (sze *sevenZipExtract) extract(ctx context.Context, archivePath string, ext
 					return rmErr
 				}
 				extraction.drop(filepath.ToSlash(relPath), info.Size(), datamodel.NotAnalyzedExtractLimit)
+				extraction.skipped.reach(false, true)
 				return nil
 			}
 			producedBytes += info.Size()
@@ -916,7 +917,7 @@ func (sze *sevenZipExtract) extract(ctx context.Context, archivePath string, ext
 	// Counted, not matched by name: a name 7z sanitizes can hide behind a
 	// genuine file of the sanitized name.
 	if producedBytes > maxTotal {
-		sze.logger.Error("7z wrote more bytes than the extraction budget allows", slog.String("archive", sanitizeOutput(archivePath)))
+		sze.logger.Error("7z wrote more bytes than the extraction budget allows", slog.String("archive", sanitizeOutput(archivePath)), slog.Int64("written_bytes", producedBytes), slog.Int64("max_total_bytes", maxTotal))
 		for _, f := range extraction.extractedFiles {
 			if rmErr := removeInside(extractLocation, f.ArchivePath); rmErr != nil {
 				err = fmt.Errorf("%w: a file over the budget could not be removed: %w", errOutputFolder, rmErr)
@@ -924,6 +925,7 @@ func (sze *sevenZipExtract) extract(ctx context.Context, archivePath string, ext
 			}
 			extraction.drop(f.ArchivePath, int64(f.Size), datamodel.NotAnalyzedExtractLimit)
 		}
+		extraction.skipped.reach(false, true)
 		extraction.extractedFiles, produced = nil, 0
 	}
 	expected := t.selectedCount - removed - extraction.dropped
@@ -972,7 +974,7 @@ PASSWORD_LOOP:
 		aborted := false
 		for _, batch := range batches {
 			if aborted {
-				sze.abandon(extraction, batch, "7z was stopped before this member")
+				sze.abandon(extraction, batch, "7z was stopped before this member", plugins.LimitsReached{})
 				continue
 			}
 			var links []string
@@ -1020,12 +1022,15 @@ PASSWORD_LOOP:
 
 // abandon leaves the members that will not be extracted because a limit was
 // breached in the skipped list as extract-limit: the policy of the files too big
-// decides, nothing lets them through unseen.
-func (sze *sevenZipExtract) abandon(extraction *extractResult, names []string, why string) {
-	sze.logger.Warn("members left out", slog.String("reason", why), slog.Int("members", len(names)))
+// decides, nothing lets them through unseen. reached is the limits breached
+// (none for members left out after a breach already recorded), limit gives the
+// values measured and the limit breached.
+func (sze *sevenZipExtract) abandon(extraction *extractResult, names []string, why string, reached plugins.LimitsReached, limit ...any) {
+	sze.logger.Warn("members left out", append([]any{slog.String("reason", why), slog.Int("members", len(names))}, limit...)...)
 	for _, n := range names {
 		extraction.drop(n, 0, datamodel.NotAnalyzedExtractLimit)
 	}
+	extraction.skipped.reach(reached.Files, reached.Size)
 }
 
 // errOutputFolder is the failure of the host: the output folder of 7z cannot be
@@ -1084,19 +1089,22 @@ func (sze *sevenZipExtract) runBatch(ctx context.Context, pwd, archivePath, extr
 			if err = sze.removeRun(extractLocation, before); err != nil {
 				return nil, true, err
 			}
-			sze.abandon(extraction, remaining, "7z wrote more than the sizes announced by the archive")
+			sze.abandon(extraction, remaining, "7z wrote more than the sizes announced by the archive", hit.reached,
+				slog.Int("files", hit.files), slog.Int("max_files", lim.MaxFiles), slog.Int64("written_bytes", hit.total), slog.Int64("max_total_bytes", lim.MaxTotalSize))
 			return nil, true, nil
 		case !slices.Contains(remaining, hit.offender):
 			if err = sze.removeRun(extractLocation, before); err != nil {
 				return nil, true, err
 			}
-			sze.abandon(extraction, remaining, "a file written past the size limit cannot be matched to a member")
+			sze.abandon(extraction, remaining, "a file written past the size limit cannot be matched to a member", plugins.LimitsReached{Size: true},
+				slog.Int64("file_bytes", hit.size), slog.Int64("max_file_bytes", lim.MaxFileSize))
 			return nil, true, nil
 		case hit.completed:
 			if rmErr := removeInside(extractLocation, hit.offender); rmErr != nil {
 				return nil, true, fmt.Errorf("%w: a file past the size limit could not be removed: %w", errOutputFolder, rmErr)
 			}
 			extraction.drop(hit.offender, hit.size, datamodel.NotAnalyzedExtractLimit)
+			extraction.skipped.reach(false, true)
 			return links, false, nil
 		}
 		if err = sze.removeRun(extractLocation, before); err != nil {
@@ -1104,10 +1112,12 @@ func (sze *sevenZipExtract) runBatch(ctx context.Context, pwd, archivePath, extr
 		}
 		extraction.relaunches++
 		if relaunch >= maxRelaunches || extraction.relaunches > maxTotalRelaunches {
-			sze.abandon(extraction, remaining, "too many members written past the size limit")
+			sze.abandon(extraction, remaining, "too many members written past the size limit", plugins.LimitsReached{Size: true},
+				slog.Int("batch_relaunches", relaunch), slog.Int("max_relaunches", maxRelaunches), slog.Int("relaunches", extraction.relaunches), slog.Int("max_total_relaunches", maxTotalRelaunches))
 			return nil, true, nil
 		}
 		extraction.drop(hit.offender, hit.size, datamodel.NotAnalyzedExtractLimit)
+		extraction.skipped.reach(false, true)
 		remaining = slices.DeleteFunc(slices.Clone(remaining), func(n string) bool { return n == hit.offender })
 		if len(remaining) == 0 {
 			return nil, false, nil

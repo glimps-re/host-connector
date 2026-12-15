@@ -42,9 +42,8 @@ const (
 	// HostPluginRemovedError is HostPluginRemovedFilesize for the removed
 	// error_filter plugin.
 	HostPluginRemovedError events.ErrorEventType = "plugin-removed-error-filter"
-	// HostExtractErrorAsFile is raised at each configuration applied with
-	// unanalyzable_policy.extract_error set to as_file, and resolved by the next
-	// one that is not.
+	// HostExtractErrorAsFile is no longer raised; it is resolved at each
+	// configuration applied to clear a banner left by an earlier version.
 	HostExtractErrorAsFile events.ErrorEventType = "extract-error-as-file"
 )
 
@@ -855,22 +854,17 @@ func (h *Handler) reportMoveMode(ctx context.Context, conf *config.Config) {
 	}
 }
 
-// reportExtractErrorPolicy keeps the as_file policy of the damaged archives
-// visible for as long as it is in service: the content such an archive hides is
-// not analyzed.
+// reportExtractErrorPolicy warns while the as_file policy of the damaged archives
+// is in service: the content such an archive hides is not analyzed.
 func (h *Handler) reportExtractErrorPolicy(ctx context.Context, conf *config.Config) {
+	if e := eventHandler.NotifyResolution(ctx, "extract_error policy is no longer reported to the console", HostExtractErrorAsFile); e != nil {
+		logger.Warn("could not push resolution event to connector manager", slog.String("error", e.Error()))
+	}
 	if conf.UnanalyzablePolicy.ExtractError != scanner.PolicyAsFile {
-		if e := eventHandler.NotifyResolution(ctx, "damaged archives are kept in place", HostExtractErrorAsFile); e != nil {
-			logger.Warn("could not push resolution event to connector manager", slog.String("error", e.Error()))
-		}
 		return
 	}
-	msg := extractErrorAsFileWarning
-	logger.Warn(msg)
-	scanner.ConsoleLogger.Warn(msg)
-	if e := eventHandler.NotifyError(ctx, HostExtractErrorAsFile, errors.New(msg)); e != nil {
-		logger.Warn("could not push console error", slog.String("error", e.Error()))
-	}
+	logger.Warn(extractErrorAsFileWarning)
+	scanner.ConsoleLogger.Warn(extractErrorAsFileWarning)
 }
 
 // effectiveMoveMode is the mode of the move action that counts: the copy when the

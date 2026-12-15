@@ -1363,19 +1363,22 @@ func TestStreamVMDK_noBudgetMakesNoFolder(t *testing.T) {
 	}
 	p := realPlugin(t)
 	p.sze.workDir = filepath.Join(t.TempDir(), "never-created")
-	for name, edit := range map[string]func(*plugins.ExtractLimits){
-		"no total":  func(l *plugins.ExtractLimits) { l.MaxTotalSize = 0 },
-		"no files":  func(l *plugins.ExtractLimits) { l.MaxFiles = 0 },
-		"negative":  func(l *plugins.ExtractLimits) { l.MaxTotalSize = -1 },
-		"both zero": func(l *plugins.ExtractLimits) { l.MaxTotalSize, l.MaxFiles = 0, 0 },
+	for name, tt := range map[string]struct {
+		edit    func(*plugins.ExtractLimits)
+		reached plugins.LimitsReached
+	}{
+		"no total":  {func(l *plugins.ExtractLimits) { l.MaxTotalSize = 0 }, plugins.LimitsReached{Size: true}},
+		"no files":  {func(l *plugins.ExtractLimits) { l.MaxFiles = 0 }, plugins.LimitsReached{Files: true}},
+		"negative":  {func(l *plugins.ExtractLimits) { l.MaxTotalSize = -1 }, plugins.LimitsReached{Size: true}},
+		"both zero": {func(l *plugins.ExtractLimits) { l.MaxTotalSize, l.MaxFiles = 0, 0 }, plugins.LimitsReached{Files: true, Size: true}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			limits := openLimits
-			edit(&limits)
+			tt.edit(&limits)
 			ex, err := p.ExtractFile(path, t.TempDir(), limits)
 			want := []datamodel.NotAnalyzedFile{{FileName: "nobudget.vmdk", Reason: datamodel.NotAnalyzedExtractLimit}}
-			if err != nil || !slices.Equal(ex.Skipped, want) || ex.SkippedCount != 1 {
-				t.Errorf("%+v, error %v, want one extract-limit entry and no staging failure", ex, err)
+			if err != nil || !slices.Equal(ex.Skipped, want) || ex.SkippedCount != 1 || ex.LimitsReached != tt.reached {
+				t.Errorf("%+v, error %v, want one extract-limit entry with %+v and no staging failure", ex, err, tt.reached)
 			}
 		})
 	}

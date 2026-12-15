@@ -197,8 +197,8 @@ func (c *Connector) stateOf(input fileToAnalyze) (state unanalyzableState, ok bo
 	switch {
 	case input.encrypted:
 		return unanalyzableState{datamodel.NotAnalyzedEncrypted, c.config.Unanalyzable.Encrypted, input.encryptedFailure()}, true
-	case input.limitSkipped:
-		return unanalyzableState{datamodel.NotAnalyzedExtractLimit, c.limitSkippedPolicy(), errLimitSkipped}, true
+	case input.limitSkipped != nil:
+		return unanalyzableState{datamodel.NotAnalyzedExtractLimit, c.limitSkippedPolicy(), fmt.Errorf("%w: %w", errInnerPermanent, input.limitSkipped)}, true
 	case input.extractError:
 		return unanalyzableState{datamodel.NotAnalyzedExtractError, PolicyPass, nil}, true
 	}
@@ -265,10 +265,12 @@ func markPolicySkipped(r *datamodel.Result, location string) {
 // it stays where it is, and nothing is let through unseen. With PolicyPass the
 // members are listed as not analyzed, with an exact count; with PolicyMitigate
 // the archive is malware with the reason TooBig, and they are listed too.
-func (c *Connector) applyLimitSkips(extraction plugins.Extraction, count int, result *datamodel.Result, location string) error {
+// budget is the one given to the extraction.
+func (c *Connector) applyLimitSkips(extraction plugins.Extraction, count int, result *datamodel.Result, location string, budget plugins.ExtractLimits) error {
+	limits := c.budgetLeft(budget, extraction.LimitsReached)
 	policy := c.config.Unanalyzable.TooBig
 	if policy == PolicyError {
-		return fmt.Errorf("%w: %d members were left out by the limits of the extraction", errInnerPermanent, count)
+		return fmt.Errorf("%w: %d members were left out by the limits of the extraction (%s)", errInnerPermanent, count, limits)
 	}
 	reasons := map[datamodel.NotAnalyzedReason]bool{}
 	for _, f := range extraction.Skipped {
@@ -279,11 +281,27 @@ func (c *Connector) applyLimitSkips(extraction plugins.Extraction, count int, re
 	reason := strings.Join(sortedReasons(reasons), ",")
 	if policy == PolicyMitigate {
 		markMitigated(result, datamodel.TooBig)
-		logger.Warn("archive mitigated: members were left out by the limits of the extraction", slog.String("file", location), slog.Int("members", count), slog.String(logReasonKey, reason))
+		logger.Warn("archive mitigated: members were left out by the limits of the extraction", slog.String("file", location), slog.Int("members", count), slog.String(logReasonKey, reason), slog.String("limits", limits))
 		return nil
 	}
-	logger.Warn("archive passed with members left out by the limits of the extraction", slog.String("file", location), slog.Int("members", count), slog.String(logReasonKey, reason))
+	logger.Warn("archive passed with members left out by the limits of the extraction", slog.String("file", location), slog.Int("members", count), slog.String(logReasonKey, reason), slog.String("limits", limits))
 	return nil
+}
+
+// budgetLeft gives what was left of the budget given to an extraction beside its
+// limit, for the limits reached (both when the extractor did not tell).
+func (c *Connector) budgetLeft(budget plugins.ExtractLimits, reached plugins.LimitsReached) string {
+	if !reached.Files && !reached.Size {
+		reached = plugins.LimitsReached{Files: true, Size: true}
+	}
+	var left []string
+	if reached.Files {
+		left = append(left, fmt.Sprintf("files left:%d of recursive_extract_max_files:%d", budget.MaxFiles, c.config.RecursiveExtractMaxFiles))
+	}
+	if reached.Size {
+		left = append(left, fmt.Sprintf("size left:%s of recursive_extract_max_size:%s", metricSize(budget.MaxTotalSize), metricSize(c.config.RecursiveExtractMaxSize)))
+	}
+	return strings.Join(left, ", ")
 }
 
 // boundLinks is the list of the links an extractor reported and their count,

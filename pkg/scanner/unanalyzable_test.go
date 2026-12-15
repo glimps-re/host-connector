@@ -687,3 +687,25 @@ func TestNewConnector_theMoveModeCountsOnlyWhileTheMoveIsOn(t *testing.T) {
 		t.Error("pass with rename and the move on must be refused")
 	}
 }
+
+func TestBudgetLeft(t *testing.T) {
+	c := &Connector{config: Config{RecursiveExtractMaxFiles: 10000, RecursiveExtractMaxSize: 5_000_000_000}}
+	budget := plugins.ExtractLimits{MaxFiles: 2, MaxTotalSize: 1_200_000_000}
+	tests := []struct {
+		name    string
+		reached plugins.LimitsReached
+		want    string
+	}{
+		{"files", plugins.LimitsReached{Files: true}, "files left:2 of recursive_extract_max_files:10000"},
+		{"size", plugins.LimitsReached{Size: true}, "size left:1.2GB of recursive_extract_max_size:5GB"},
+		{"both", plugins.LimitsReached{Files: true, Size: true}, "files left:2 of recursive_extract_max_files:10000, size left:1.2GB of recursive_extract_max_size:5GB"},
+		{"not told", plugins.LimitsReached{}, "files left:2 of recursive_extract_max_files:10000, size left:1.2GB of recursive_extract_max_size:5GB"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := c.budgetLeft(budget, tt.reached); got != tt.want {
+				t.Errorf("budgetLeft = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}

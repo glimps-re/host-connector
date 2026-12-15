@@ -151,7 +151,7 @@ func TestRecursiveExtract_anOrdinaryArchiveOverTheLimitsIsStillLimitSkipped(t *t
 		t.Fatalf("recursiveExtract() error = %v", err)
 	}
 	got := <-c.analysisChan
-	if !got.limitSkipped || got.uncheckedCount != 0 {
-		t.Errorf("limitSkipped = %t, uncheckedCount = %d, want an archive left out by the limits", got.limitSkipped, got.uncheckedCount)
+	if got.limitSkipped == nil || got.uncheckedCount != 0 {
+		t.Errorf("limitSkipped = %v, uncheckedCount = %d, want an archive left out by the limits", got.limitSkipped, got.uncheckedCount)
 	}
 }

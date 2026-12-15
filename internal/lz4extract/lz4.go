@@ -62,6 +62,9 @@ var errLZ4Layout = fmt.Errorf("%w: the LZ4 frames do not cover the file exactly"
 // errLZ4OverBudget stops a decompression whose output would exceed its budget.
 var errLZ4OverBudget = errors.New("the LZ4 member is over the extraction budget")
 
+// errLZ4NoFileLeft is errLZ4OverBudget when no file is left in the budget.
+var errLZ4NoFileLeft = fmt.Errorf("%w: no file left", errLZ4OverBudget)
+
 // IsLZ4 tells whether head starts with the standard LZ4 frame magic (0x184D2204).
 // A skippable or legacy head is not LZ4 for the core.
 func IsLZ4(head []byte) bool {
@@ -312,6 +315,9 @@ func extract(ctx context.Context, r io.ReaderAt, size int64, archiveLocation, ou
 		// MaxFileSize does not apply to a check (plugins.ExtractLimits).
 		limits.MaxFileSize = math.MaxInt64
 	}
+	if files, _ := extractrule.OverBudget(0, 0, 0, limits.MaxFileSize, limits.MaxFiles, limits.MaxTotalSize); files {
+		return outcome(archiveLocation, member, errLZ4NoFileLeft)
+	}
 	if !extractrule.FitsBudget(0, 0, 0, limits.MaxFileSize, limits.MaxFiles, limits.MaxTotalSize) {
 		return outcome(archiveLocation, member, errLZ4OverBudget)
 	}
@@ -330,9 +336,11 @@ func outcome(archiveLocation, member string, err error) (plugins.Extraction, err
 	case err == nil:
 		return plugins.Extraction{}, nil
 	case errors.Is(err, errLZ4OverBudget):
+		files := errors.Is(err, errLZ4NoFileLeft)
 		return plugins.Extraction{
-			Skipped:      []datamodel.NotAnalyzedFile{{FileName: member, Reason: datamodel.NotAnalyzedExtractLimit}},
-			SkippedCount: 1,
+			Skipped:       []datamodel.NotAnalyzedFile{{FileName: member, Reason: datamodel.NotAnalyzedExtractLimit}},
+			SkippedCount:  1,
+			LimitsReached: plugins.LimitsReached{Files: files, Size: !files},
 		}, nil
 	case errors.Is(err, plugins.ErrArchiveAnomaly):
 		return anomaly(archiveLocation, err)

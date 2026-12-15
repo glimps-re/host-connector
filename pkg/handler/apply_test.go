@@ -419,9 +419,10 @@ func TestApply_warningsOnEverySuccessfulApplication(t *testing.T) {
 	}
 }
 
-// The rename and as_file warnings are raised at each configuration applied:
-// the first setup, an unchanged Configure (once, not twice) and a Start after a Stop.
-func TestApply_moveRenameAndExtractErrorAtEachApplication(t *testing.T) {
+// The rename warning is raised at each configuration applied: the first setup,
+// an unchanged Configure (once, not twice) and a Start after a Stop; as_file
+// raises no console error.
+func TestApply_moveRenameAtEachApplication(t *testing.T) {
 	rec := recordEvents(t)
 	conf := validConf(t, t.TempDir())
 	conf.Actions.Move = true
@@ -431,10 +432,11 @@ func TestApply_moveRenameAndExtractErrorAtEachApplication(t *testing.T) {
 	h := newRunningHandler(t, conf)
 	want := func(step string, n int) {
 		t.Helper()
-		for _, key := range []events.ErrorEventType{HostMoveRename, HostExtractErrorAsFile} {
-			if got := len(rec.find("error", key)); got != n {
-				t.Errorf("after %s: %s events = %d, want %d", step, key, got, n)
-			}
+		if got := len(rec.find("error", HostMoveRename)); got != n {
+			t.Errorf("after %s: %s events = %d, want %d", step, HostMoveRename, got, n)
+		}
+		if got := len(rec.find("error", HostExtractErrorAsFile)); got != 0 {
+			t.Errorf("after %s: %s events = %d, want 0", step, HostExtractErrorAsFile, got)
 		}
 	}
 	want("the first start", 1)

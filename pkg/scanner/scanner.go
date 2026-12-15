@@ -236,9 +236,10 @@ type fileToAnalyze struct {
 	archiveLocation    string
 	// encrypted is set by the extraction for a member whose password is unknown.
 	encrypted bool
-	// limitSkipped is set for an archive the limits of the extraction did not let
-	// open: the policy of the files too big decides, as for the members left out.
-	limitSkipped bool
+	// limitSkipped is the limit (an extractLimitError) that did not let an
+	// archive open, nil otherwise: the policy of the files too big decides, as for
+	// the members left out.
+	limitSkipped error
 	// extractError is set for an archive the extractor found damaged or
 	// inconsistent, under the policy PolicyAsFile: it is analyzed as a plain file.
 	extractError bool
@@ -630,7 +631,7 @@ var ExtractFile plugins.ExtractFile = func(archiveLocation, outputDir string, li
 		return plugins.Extraction{}, nil
 	}
 	if limits.MaxFiles <= 0 || limits.MaxTotalSize <= 0 {
-		return overBudget(), nil
+		return overBudget(plugins.LimitsReached{Files: limits.MaxFiles <= 0, Size: limits.MaxTotalSize <= 0}), nil
 	}
 	xFile := &xtractr.XFile{
 		FilePath:  archiveLocation,
@@ -653,7 +654,7 @@ var ExtractFile plugins.ExtractFile = func(archiveLocation, outputDir string, li
 		// The last member written may be cut, and xtractr does not tell which:
 		// nothing written is kept.
 		emptyFolder(outputDir)
-		return overBudget(), nil
+		return overBudget(plugins.LimitsReached{Files: errors.Is(err, xtractr.ErrMaxFiles), Size: errors.Is(err, xtractr.ErrMaxBytes)}), nil
 	case isEnvironmentError(err, archiveLocation, outputDir):
 		return plugins.Extraction{}, err
 	}
@@ -735,11 +736,12 @@ func wroteAnything(outputDir string) (bool, error) {
 const unlistedMembers = "(members not listed)"
 
 // overBudget is the extraction of an archive whose members are over the
-// remaining budget.
-func overBudget() plugins.Extraction {
+// remaining budget, the limits reached.
+func overBudget(reached plugins.LimitsReached) plugins.Extraction {
 	return plugins.Extraction{
-		Skipped:      []datamodel.NotAnalyzedFile{{FileName: unlistedMembers, Reason: datamodel.NotAnalyzedExtractLimit}},
-		SkippedCount: 1,
+		Skipped:       []datamodel.NotAnalyzedFile{{FileName: unlistedMembers, Reason: datamodel.NotAnalyzedExtractLimit}},
+		SkippedCount:  1,
+		LimitsReached: reached,
 	}
 }
 
@@ -1576,7 +1578,9 @@ func (c *Connector) recursiveExtract(archive fileToAnalyze, depth int, totalExtr
 		// An archive the limits do not let us open is left out, not analyzed as a
 		// plain file: submitting it whole would let its members through unseen.
 		// A type that could not be read counts as an archive, as everywhere.
-		file.limitSkipped = errors.Is(checkErr, errExtractLimit) && (archive.typeErr || (archive.mtype != nil && c.isKnownArchiveType(archive.mtype.String())))
+		if _, ok := errors.AsType[extractLimitError](checkErr); ok && (archive.typeErr || (archive.mtype != nil && c.isKnownArchiveType(archive.mtype.String()))) {
+			file.limitSkipped = checkErr
+		}
 		err = c.sendForAnalyze(file, archiveLogger)
 		return
 	}
@@ -1668,7 +1672,7 @@ func (c *Connector) recursiveExtract(archive fileToAnalyze, depth int, totalExtr
 	if skipped > 0 {
 		// Members were left out by the limits of the extraction: they follow the
 		// policy of the files too big, and are never let through unseen.
-		if err = c.applyLimitSkips(extraction, skipped, &eStatus.result, archive.location); err != nil {
+		if err = c.applyLimitSkips(extraction, skipped, &eStatus.result, archive.location, limits); err != nil {
 			return
 		}
 	}
@@ -1916,11 +1920,11 @@ func (c *Connector) sendForAnalyze(file fileToAnalyze, logger *slog.Logger) (err
 //   - type is an accepted extractable type
 //
 // returns an error if any of the conditions are not met; one that is a limit
-// wraps errExtractLimit. The size of the file does not matter: an archive is
+// is an extractLimitError. The size of the file does not matter: an archive is
 // extracted, or listed to find out it is encrypted, whatever extract_min_size.
 func (c *Connector) checkBeforeExtract(location string, mtype *mimetype.MIME, typeErr bool, totalExtractedSize *int64, totalExtractedFiles *int, depth int, logger *slog.Logger) (err error) {
 	if depth >= c.config.RecursiveExtractMaxDepth {
-		err = fmt.Errorf("%w: max depth reached: %d", errExtractLimit, depth)
+		err = extractLimitError(fmt.Sprintf("depth:%d >= recursive_extract_max_depth:%d", depth, c.config.RecursiveExtractMaxDepth))
 		return
 	}
 
@@ -1931,7 +1935,8 @@ func (c *Connector) checkBeforeExtract(location string, mtype *mimetype.MIME, ty
 	// because size is added to totalExtractedSize after extraction completes, the actual
 	// total may exceed RecursiveExtractMaxSize by up to one archive's extracted content.
 	if *totalExtractedSize > c.config.RecursiveExtractMaxSize {
-		err = fmt.Errorf("%w: total extracted size (%vB) reached limit (%vB)", errExtractLimit, *totalExtractedSize, c.config.RecursiveExtractMaxSize)
+		s, l := metricSizePair(*totalExtractedSize, c.config.RecursiveExtractMaxSize)
+		err = extractLimitError(fmt.Sprintf("total extracted size:%s > recursive_extract_max_size:%s", s, l))
 		return
 	}
 	if totalExtractedFiles == nil {
@@ -1939,7 +1944,7 @@ func (c *Connector) checkBeforeExtract(location string, mtype *mimetype.MIME, ty
 		return
 	}
 	if *totalExtractedFiles > c.config.RecursiveExtractMaxFiles {
-		err = fmt.Errorf("%w: total extracted files (%v) reached limit (%v)", errExtractLimit, *totalExtractedFiles, c.config.RecursiveExtractMaxFiles)
+		err = extractLimitError(fmt.Sprintf("total extracted files:%d > recursive_extract_max_files:%d", *totalExtractedFiles, c.config.RecursiveExtractMaxFiles))
 		return
 	}
 
@@ -1968,8 +1973,13 @@ func (c *Connector) checkBeforeExtract(location string, mtype *mimetype.MIME, ty
 	return
 }
 
-// errExtractLimit marks a limit of the extraction (depth, files, total size).
-var errExtractLimit = errors.New("limit of the extraction reached")
+// extractLimitError is a limit of the extraction (depth, files, total size)
+// reached: the value and the limit, "depth:10 >= recursive_extract_max_depth:10".
+type extractLimitError string
+
+func (e extractLimitError) Error() string {
+	return string(e)
+}
 
 // isKnownArchiveType tells whether a MIME type is one of an archive format: the
 // types to extract without application/octet-stream, which stands for any binary
@@ -2041,7 +2051,7 @@ func (c *Connector) checkZipFamily(file fileToAnalyze, extractedFiles int, extra
 		file = file.named()
 		file.uncheckedMembers = extraction.Skipped
 		file.uncheckedCount = max(extraction.SkippedCount, len(extraction.Skipped))
-		fileLogger.Warn("zip-family document over the check limits: delivered with its members unchecked", slog.Int("members", file.uncheckedCount))
+		fileLogger.Warn("zip-family document over the check limits: delivered with its members unchecked", slog.Int("members", file.uncheckedCount), slog.String("limits", c.budgetLeft(plugins.ExtractLimits{MaxFiles: maxFiles, MaxTotalSize: maxSize}, extraction.LimitsReached)))
 		return c.sendForAnalyze(file, fileLogger)
 	case extractErr == nil:
 		return c.sendForAnalyze(file.named(), fileLogger)
@@ -2057,11 +2067,11 @@ func (c *Connector) checkZipFamily(file fileToAnalyze, extractedFiles int, extra
 	return c.handleExtractFailure(file, extractErr, fileLogger)
 }
 
-// limited is the file as it goes on when the limits of the extraction did not let
+// limited is the file as it goes on when the limit of the extraction did not let
 // it open.
-func (f fileToAnalyze) limited() fileToAnalyze {
+func (f fileToAnalyze) limited(limit error) fileToAnalyze {
 	f = f.named()
-	f.limitSkipped = true
+	f.limitSkipped = limit
 	return f
 }
 
@@ -2602,10 +2612,6 @@ func (c *Connector) analyze(input fileToAnalyze, tooBig *bool) (result datamodel
 	}
 	return
 }
-
-// errLimitSkipped is the failure of an archive the limits of the extraction did
-// not let open, under the policy that fails.
-var errLimitSkipped = fmt.Errorf("%w: the limits of the extraction left the archive unopened", errInnerPermanent)
 
 // limitSkippedPolicy is the policy of an archive the limits of the extraction
 // did not let open: its content is unknown, and it may well be encrypted, so the

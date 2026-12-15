@@ -80,7 +80,7 @@ func TestE2E_T111_recreatedWatchedFolderIsWatchedAgain(t *testing.T) {
 }
 
 // A first start with move.mode rename and extract_error as_file: both
-// warnings must reach the console log and raise their error events.
+// warnings must reach the console log; only rename raises an error event.
 func TestE2E_T111_configurationWarningsAtTheFirstStart(t *testing.T) {
 	t.Parallel()
 	in := harness.Start(t, gmalware.New(t), harness.Options{Agent: true, Config: map[string]any{
@@ -93,10 +93,11 @@ func TestE2E_T111_configurationWarningsAtTheFirstStart(t *testing.T) {
 			t.Errorf("no WARN %q in the console log", w)
 		}
 	}
-	for _, typ := range []string{"host-move-rename", "extract-error-as-file"} {
-		if !slices.Contains(in.Console.ErrorTypes(), typ) {
-			t.Errorf("no error event %q, got %v", typ, in.Console.ErrorTypes())
-		}
+	if !slices.Contains(in.Console.ErrorTypes(), "host-move-rename") {
+		t.Errorf("no error event %q, got %v", "host-move-rename", in.Console.ErrorTypes())
+	}
+	if slices.Contains(in.Console.ErrorTypes(), "extract-error-as-file") {
+		t.Errorf("unexpected error event %q, got %v", "extract-error-as-file", in.Console.ErrorTypes())
 	}
 	if t.Failed() {
 		dumpConsoleLogs(t, in)
@@ -113,7 +114,7 @@ func TestE2E_T111_configurationWarningsAtAConfigure(t *testing.T) {
 				"unanalyzable_policy": map[string]any{"extract_error": "as_file"},
 			}, ""),
 		},
-		WantConsoleErrors: []string{"host-move-rename", "extract-error-as-file"},
+		WantConsoleErrors: []string{"host-move-rename"},
 	})
 	for _, w := range []string{moveRenameLog, extractAsFileLog} {
 		if !consoleLogHas(in, "WARN", w) {

@@ -983,8 +983,8 @@ func TestRecursiveExtract_aTypeThatCouldNotBeReadIsLeftOutByTheLimits(t *testing
 				t.Fatalf("recursiveExtract() error = %v", err)
 			}
 			got := <-c.analysisChan
-			if got.limitSkipped != tt.want {
-				t.Errorf("limitSkipped = %t, want %t", got.limitSkipped, tt.want)
+			if (got.limitSkipped != nil) != tt.want {
+				t.Errorf("limitSkipped = %v, want set %t", got.limitSkipped, tt.want)
 			}
 		})
 	}
@@ -1059,7 +1059,7 @@ func TestCheckZipFamily_noBudgetLeftAsksForAListingWithABudgetOfNothing(t *testi
 			if !asked.CheckOnly || asked.MaxFiles != tt.wantFiles || asked.MaxTotalSize != tt.wantSize {
 				t.Errorf("limits = %+v, want a check with %d files and %d bytes", asked, tt.wantFiles, tt.wantSize)
 			}
-			if got.limitSkipped {
+			if got.limitSkipped != nil {
 				t.Error("a document is never limitSkipped: it is analyzed whole")
 			}
 			if wantUnchecked := tt.wantFiles == 0 || tt.wantSize == 0; (got.uncheckedCount == 1) != wantUnchecked {
@@ -1078,8 +1078,8 @@ func TestCheckZipFamily_membersLeftOutByTheBudgetAreUncheckedNotAPolicyCase(t *t
 	}
 	t.Cleanup(func() { ExtractFile = prev })
 	got := checkedDocument(t, 0, 0)
-	if got.limitSkipped || got.uncheckedCount != 3 || len(got.uncheckedMembers) != 0 {
-		t.Errorf("limitSkipped = %t, uncheckedCount = %d, listed = %d, want a plain file with 3 unchecked members", got.limitSkipped, got.uncheckedCount, len(got.uncheckedMembers))
+	if got.limitSkipped != nil || got.uncheckedCount != 3 || len(got.uncheckedMembers) != 0 {
+		t.Errorf("limitSkipped = %v, uncheckedCount = %d, listed = %d, want a plain file with 3 unchecked members", got.limitSkipped, got.uncheckedCount, len(got.uncheckedMembers))
 	}
 }
 
@@ -1114,7 +1114,7 @@ func TestCheckZipFamily_theListOfMembersLeftOutIsEnoughToLeaveThemUnchecked(t *t
 	}
 	t.Cleanup(func() { ExtractFile = prev })
 	got := checkedDocument(t, 0, 0)
-	if got.limitSkipped || got.uncheckedCount != 1 || len(got.uncheckedMembers) != 1 || got.uncheckedMembers[0] != member {
+	if got.limitSkipped != nil || got.uncheckedCount != 1 || len(got.uncheckedMembers) != 1 || got.uncheckedMembers[0] != member {
 		t.Errorf("file = %+v, want a plain file with its member unchecked", got)
 	}
 }

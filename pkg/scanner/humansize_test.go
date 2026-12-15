@@ -63,3 +63,45 @@ func TestTooBigError(t *testing.T) {
 		})
 	}
 }
+
+func TestMetricSize(t *testing.T) {
+	tests := []struct {
+		in   int64
+		want string
+	}{
+		{0, "0B"},
+		{999, "999B"},
+		{1000, "1KB"},
+		{1500, "1.5KB"},
+		{999_950, "999.9KB"},
+		{1_000_000, "1MB"},
+		{5_000_000_000, "5GB"},
+		{5_050_000_000, "5GB"},
+		{math.MaxInt64, "9.2EB"},
+		{-5, "-5B"},
+	}
+	for _, tt := range tests {
+		if got := metricSize(tt.in); got != tt.want {
+			t.Errorf("metricSize(%d) = %q, want %q", tt.in, got, tt.want)
+		}
+	}
+}
+
+func TestMetricSizePair(t *testing.T) {
+	tests := []struct {
+		name                string
+		size, limit         int64
+		wantSize, wantLimit string
+	}{
+		{"units", 5_100_000_000, 5_000_000_000, "5.1GB", "5GB"},
+		{"same truncated value", 5_050_000_000, 5_000_000_000, "5050000000B", "5000000000B"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, l := metricSizePair(tt.size, tt.limit)
+			if s != tt.wantSize || l != tt.wantLimit {
+				t.Errorf("metricSizePair(%d, %d) = %q, %q, want %q, %q", tt.size, tt.limit, s, l, tt.wantSize, tt.wantLimit)
+			}
+		})
+	}
+}

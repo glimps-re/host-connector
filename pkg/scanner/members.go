@@ -64,13 +64,14 @@ func settleExtraction(outputDir string, limits plugins.ExtractLimits, e plugins.
 	// be longer, but not past the slack the extract plugin allows.
 	if extractrule.TooManyEntries(len(e.Files), limits.MaxFiles) {
 		emptyFolder(outputDir)
-		return overBudget(), nil
+		return overBudget(plugins.LimitsReached{Files: true}), nil
 	}
 	members, links, linkCount, err := splitExtracted(outputDir, e.Files)
 	var skipped []datamodel.NotAnalyzedFile
 	var skippedCount int
+	var reached plugins.LimitsReached
 	if err == nil {
-		members, skipped, skippedCount, err = enforceBudget(outputDir, members, limits)
+		members, skipped, skippedCount, reached, err = enforceBudget(outputDir, members, limits)
 	}
 	switch {
 	case err == nil:
@@ -85,6 +86,10 @@ func settleExtraction(outputDir string, limits plugins.ExtractLimits, e plugins.
 		LinksCount:   datamodel.AddCount(max(e.LinksCount, len(e.Links)), linkCount),
 		Skipped:      appendBounded(e.Skipped, skipped),
 		SkippedCount: datamodel.AddCount(max(e.SkippedCount, len(e.Skipped)), skippedCount),
+		LimitsReached: plugins.LimitsReached{
+			Files: e.LimitsReached.Files || reached.Files,
+			Size:  e.LimitsReached.Size || reached.Size,
+		},
 	}
 	var total int64
 	for _, m := range members {
@@ -239,8 +244,9 @@ func isOutputRoot(outputDir, entry string) bool {
 // once MaxFiles are kept, or that would bring the kept total over
 // MaxTotalSize, is removed from disk and returned as skipped with Reason
 // NotAnalyzedExtractLimit and its size (skipped bounded by
-// datamodel.MaxListedSubfiles, skippedCount exact).
-func enforceBudget(outputDir string, members []settledMember, limits plugins.ExtractLimits) (kept []settledMember, skipped []datamodel.NotAnalyzedFile, skippedCount int, err error) {
+// datamodel.MaxListedSubfiles, skippedCount exact), reached telling the limits
+// that removed them.
+func enforceBudget(outputDir string, members []settledMember, limits plugins.ExtractLimits) (kept []settledMember, skipped []datamodel.NotAnalyzedFile, skippedCount int, reached plugins.LimitsReached, err error) {
 	var root *os.Root
 	defer func() {
 		if root != nil {
@@ -255,21 +261,23 @@ func enforceBudget(outputDir string, members []settledMember, limits plugins.Ext
 			keptSize += m.bytes()
 			continue
 		}
+		files, size := extractrule.OverBudget(m.bytes(), len(kept), keptSize, limits.MaxFileSize, limits.MaxFiles, limits.MaxTotalSize)
+		reached.Files, reached.Size = reached.Files || files, reached.Size || size
 		if root == nil {
 			if root, err = os.OpenRoot(outputDir); err != nil {
-				return nil, nil, 0, err
+				return nil, nil, 0, reached, err
 			}
 		}
 		rel := innerName(outputDir, m.location)
 		if err = root.Remove(rel); err != nil {
-			return nil, nil, 0, atLocation(err, m.location)
+			return nil, nil, 0, reached, atLocation(err, m.location)
 		}
 		if len(skipped) < datamodel.MaxListedSubfiles {
 			skipped = append(skipped, datamodel.NotAnalyzedFile{FileName: shownName(rel), Size: m.bytes(), Reason: datamodel.NotAnalyzedExtractLimit})
 		}
 		skippedCount = datamodel.AddCount(skippedCount, 1)
 	}
-	return kept, skipped, skippedCount, nil
+	return kept, skipped, skippedCount, reached, nil
 }
 
 // atLocation is err with the path of a *fs.PathError replaced by location:

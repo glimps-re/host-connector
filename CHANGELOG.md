@@ -1,6 +1,13 @@
 # Changelog
 
-## [v0.2.0]
+## [Unreleased]
+
+### Changed
+
+- unanalyzable files: `extract_error: as_file` only logs its warning and no longer raises the console error `extract-error-as-file`; a banner raised by an earlier version is resolved at the next configuration applied
+- the errors of the limits of the extraction (console, report `error` field, logs) now give the values reached and the limits, sizes in the notation of the configuration (base 10, one decimal, exact bytes when both would read the same): an archive left unopened reads for example `an extracted file cannot be analyzed: depth:10 >= recursive_extract_max_depth:10` (also `total extracted size:5.1GB > recursive_extract_max_size:5GB`, `total extracted files:10001 > recursive_extract_max_files:10000`) instead of `an extracted file cannot be analyzed: the limits of the extraction left the archive unopened`; an archive with members left out names the limits that left them out and what was left of the budget given to it, for example `an extracted file cannot be analyzed: 3 members were left out by the limits of the extraction (files left:2 of recursive_extract_max_files:10000)` or `(size left:1.2GB of recursive_extract_max_size:5GB)`, both when the extractor does not tell (`plugins.Extraction.LimitsReached`, set by the built-in extractor, the LZ4 extractor and the extract plugin), and its `mitigate` and `pass` warnings, as the warning of a zip-family document over the check limits, carry the same `limits` field; the extract plugin logs the bytes, files or relaunches measured and their limit when it abandons members. Anything comparing these error texts exactly must accept the new text
+
+## [v1.6.0]
 
 ### Security
 

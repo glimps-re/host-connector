@@ -476,6 +476,34 @@ func TestGuard_budgetCountsFolders(t *testing.T) {
 	}
 }
 
+func TestGuard_namesTheLimitsReached(t *testing.T) {
+	tests := []struct {
+		name     string
+		sizes    []int
+		maxFiles int
+		maxTotal int64
+		want     plugins.LimitsReached
+	}{
+		{name: "files", sizes: []int{1, 1}, maxFiles: 1, maxTotal: mib, want: plugins.LimitsReached{Files: true}},
+		{name: "size", sizes: []int{6}, maxFiles: 10, maxTotal: 5, want: plugins.LimitsReached{Size: true}},
+		{name: "both", sizes: []int{3, 3}, maxFiles: 1, maxTotal: 5, want: plugins.LimitsReached{Files: true, Size: true}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for i, size := range tt.sizes {
+				if err := os.WriteFile(filepath.Join(dir, strconv.Itoa(i)), []byte(strings.Repeat("x", size)), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			g := &guard{dir: dir, maxFileSize: mib, maxTotal: tt.maxTotal, maxFiles: tt.maxFiles, logger: slog.New(slog.DiscardHandler)}
+			if hit := g.measure(); hit == nil || !hit.budget || hit.reached != tt.want {
+				t.Errorf("measure() = %+v, want a budget breach with %+v", hit, tt.want)
+			}
+		})
+	}
+}
+
 func TestGuard_unreadableOutputIsABreach(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root reads everything")

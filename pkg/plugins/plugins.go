@@ -73,6 +73,9 @@ type Extraction struct {
 	Skipped []datamodel.NotAnalyzedFile
 	// SkippedCount is the exact total of skipped members.
 	SkippedCount int
+	// LimitsReached tells which limits left out the members skipped with Reason
+	// NotAnalyzedExtractLimit. An extractor that cannot tell leaves it empty.
+	LimitsReached LimitsReached
 	// Links lists the symbolic links found in the archive, which are neither
 	// extracted nor followed, with Reason NotAnalyzedSymlink. The core lists them
 	// as not analyzed, applies no unanalyzable_policy to them, and bounds the list
@@ -85,6 +88,14 @@ type Extraction struct {
 	// not whole, over MaxFiles, with anything the extractor finds wrong in the
 	// archive), an empty non-nil slice that the archive holds no file.
 	Names []string
+}
+
+// LimitsReached tells which limits of an ExtractLimits left members out.
+type LimitsReached struct {
+	// Files is set when MaxFiles left members out.
+	Files bool
+	// Size is set when MaxTotalSize, or MaxFileSize, left members out.
+	Size bool
 }
 
 // ExtractLimits bounds one extraction; the values come from the global

@@ -141,10 +141,10 @@ func TestEnforceBudget_files(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			out := t.TempDir()
 			members := []settledMember{{location: putFile(t, out, "a", "a"), size: 1}, {location: putFile(t, out, "b", "b"), size: 1}, {location: putFile(t, out, "c", "c"), size: 1}}
-			kept, skipped, count, err := enforceBudget(out, members, plugins.ExtractLimits{MaxFileSize: 100, MaxFiles: maxFiles, MaxTotalSize: 100})
+			kept, skipped, count, reached, err := enforceBudget(out, members, plugins.ExtractLimits{MaxFileSize: 100, MaxFiles: maxFiles, MaxTotalSize: 100})
 			want := max(maxFiles, 0)
-			if err != nil || len(kept) != want || len(skipped) != 3-want || count != 3-want {
-				t.Errorf("enforceBudget() = %d kept, %d skipped (count %d), %v, want %d kept", len(kept), len(skipped), count, err, want)
+			if err != nil || len(kept) != want || len(skipped) != 3-want || count != 3-want || reached != (plugins.LimitsReached{Files: true}) {
+				t.Errorf("enforceBudget() = %d kept, %d skipped (count %d), reached %+v, %v, want %d kept, reached files", len(kept), len(skipped), count, reached, err, want)
 			}
 		})
 	}
@@ -287,21 +287,24 @@ func TestAppendBounded(t *testing.T) {
 
 func TestDefaultExtractor_limits(t *testing.T) {
 	archive := writeArchive(t, "three.tar", tarOf(t, tarFile("a", "aaaa"), tarFile("b", "bbbb"), tarFile("c", "cccc")))
-	tests := map[string]plugins.ExtractLimits{
-		"no file left":          {MaxFileSize: 100, MaxFiles: 0, MaxTotalSize: 100},
-		"no byte left":          {MaxFileSize: 100, MaxFiles: 10, MaxTotalSize: 0},
-		"xtractr reaches files": {MaxFileSize: 100, MaxFiles: 2, MaxTotalSize: 100},
-		"xtractr reaches bytes": {MaxFileSize: 100, MaxFiles: 10, MaxTotalSize: 6},
+	tests := map[string]struct {
+		limits  plugins.ExtractLimits
+		reached plugins.LimitsReached
+	}{
+		"no file left":          {plugins.ExtractLimits{MaxFileSize: 100, MaxFiles: 0, MaxTotalSize: 100}, plugins.LimitsReached{Files: true}},
+		"no byte left":          {plugins.ExtractLimits{MaxFileSize: 100, MaxFiles: 10, MaxTotalSize: 0}, plugins.LimitsReached{Size: true}},
+		"xtractr reaches files": {plugins.ExtractLimits{MaxFileSize: 100, MaxFiles: 2, MaxTotalSize: 100}, plugins.LimitsReached{Files: true}},
+		"xtractr reaches bytes": {plugins.ExtractLimits{MaxFileSize: 100, MaxFiles: 10, MaxTotalSize: 6}, plugins.LimitsReached{Size: true}},
 	}
-	for name, limits := range tests {
+	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			out := freshOut(t)
-			got, err := ExtractFile(archive, out, limits)
+			got, err := ExtractFile(archive, out, tt.limits)
 			if err != nil {
 				t.Fatalf("ExtractFile() error = %v, want none", err)
 			}
-			want := overBudget()
-			if len(got.Files) != 0 || !slices.Equal(got.Skipped, want.Skipped) || got.SkippedCount != 1 {
+			want := overBudget(tt.reached)
+			if len(got.Files) != 0 || !slices.Equal(got.Skipped, want.Skipped) || got.SkippedCount != 1 || got.LimitsReached != want.LimitsReached {
 				t.Errorf("ExtractFile() = %+v, want %+v", got, want)
 			}
 			if left, readErr := os.ReadDir(out); readErr != nil || len(left) != 0 {

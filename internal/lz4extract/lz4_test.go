@@ -150,20 +150,26 @@ func corruptContentChecksum(sample []byte) []byte {
 
 func TestExtractLZ4OverBudget(t *testing.T) {
 	archive, outputDir := writeArchive(t, "test.lz4", readTestdata(t, "test.lz4"))
-	for name, limits := range map[string]plugins.ExtractLimits{
-		"no file left":       {MaxFileSize: 1 << 30, MaxFiles: 0, MaxTotalSize: 1 << 30},
-		"one byte short":     {MaxFileSize: 1 << 30, MaxFiles: 1, MaxTotalSize: testLZ4Size - 1},
-		"member over limit":  {MaxFileSize: testLZ4Size - 1, MaxFiles: 1, MaxTotalSize: 1 << 30},
-		"check one byte off": {MaxFiles: 1, MaxTotalSize: testLZ4Size - 1, CheckOnly: true},
+	for name, tt := range map[string]struct {
+		limits  plugins.ExtractLimits
+		reached plugins.LimitsReached
+	}{
+		"no file left":       {plugins.ExtractLimits{MaxFileSize: 1 << 30, MaxFiles: 0, MaxTotalSize: 1 << 30}, plugins.LimitsReached{Files: true}},
+		"one byte short":     {plugins.ExtractLimits{MaxFileSize: 1 << 30, MaxFiles: 1, MaxTotalSize: testLZ4Size - 1}, plugins.LimitsReached{Size: true}},
+		"member over limit":  {plugins.ExtractLimits{MaxFileSize: testLZ4Size - 1, MaxFiles: 1, MaxTotalSize: 1 << 30}, plugins.LimitsReached{Size: true}},
+		"check one byte off": {plugins.ExtractLimits{MaxFiles: 1, MaxTotalSize: testLZ4Size - 1, CheckOnly: true}, plugins.LimitsReached{Size: true}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got, err := Extract(context.Background(), archive, outputDir, limits)
+			got, err := Extract(context.Background(), archive, outputDir, tt.limits)
 			if err != nil {
 				t.Fatalf("error = %v, want none", err)
 			}
 			want := []datamodel.NotAnalyzedFile{{FileName: "test", Reason: datamodel.NotAnalyzedExtractLimit}}
 			if len(got.Files) != 0 || got.SkippedCount != 1 || !slices.Equal(got.Skipped, want) {
 				t.Fatalf("extraction = %+v, want test skipped as extract-limit", got)
+			}
+			if got.LimitsReached != tt.reached {
+				t.Errorf("LimitsReached = %+v, want %+v", got.LimitsReached, tt.reached)
 			}
 			if left := outputEntries(t, outputDir); len(left) != 0 {
 				t.Fatalf("left %v", left)
